@@ -1,0 +1,59 @@
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use clap::Parser;
+use tokio::net::TcpListener;
+
+/// Serves a vault over HTTP. Make a key for each computer with `pdm key-add`.
+#[derive(Parser)]
+#[command(name = "pdm-server", version)]
+struct Cli {
+    /// The vault folder
+    #[arg(long, env = "PDM_VAULT")]
+    vault: PathBuf,
+    /// Address to listen on. The connection is not encrypted, so only listen beyond this machine
+    /// on an encrypted network such as Tailscale
+    #[arg(long, env = "PDM_LISTEN", default_value = "127.0.0.1:7300")]
+    listen: SocketAddr,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    // Also brings an older vault up to date before the first request.
+    vault::Vault::open(&cli.vault)?;
+    let listener = TcpListener::bind(cli.listen)
+        .await
+        .with_context(|| format!("listening on {}", cli.listen))?;
+    println!(
+        "Serving {} on http://{}",
+        cli.vault.display(),
+        listener.local_addr()?
+    );
+    axum::serve(listener, pdm_server::app(cli.vault))
+        .with_graceful_shutdown(stop_requested())
+        .await?;
+    Ok(())
+}
+
+/// Ctrl+C, or a stop from the Linux service manager. Requests in progress are finished first.
+async fn stop_requested() {
+    let ctrl_c = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                () = ctrl_c => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+    }
+    ctrl_c.await;
+}

@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use crate::db::{Db, Tx};
 use crate::error::{Error, IoContext, Result};
 use crate::store::{Store, sync_dir};
-use crate::{Actor, CheckIn, Checksum, FileInfo, LogEntry, Reference, UsedVersion, Version, name};
+use crate::{
+    Actor, CheckIn, Checksum, FileInfo, KeyInfo, LogEntry, Reference, UsedVersion, Version, name,
+};
 
 const DATABASE: &str = "vault.db";
 /// Named differently so that a backup can't be opened, and changed, as if it were the vault.
@@ -274,6 +276,46 @@ impl Vault {
     /// The change log after entry `after`, oldest first. Pass 0 for all of it.
     pub fn log(&self, after: i64) -> Result<Vec<LogEntry>> {
         self.db.read(|tx| tx.log(after))
+    }
+
+    /// Makes a key that lets one computer in over the network. This is the only time it is shown.
+    pub fn add_key(&self, actor: &Actor, can_write: bool) -> Result<String> {
+        // Two version 4 UUIDs hold 244 random bits from the operating system.
+        let key = format!(
+            "pdm_{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        self.db.write(|tx| {
+            if tx
+                .keys()?
+                .iter()
+                .any(|k| k.actor.computer == actor.computer)
+            {
+                return Err(Error::KeyExists(actor.computer.clone()));
+            }
+            tx.insert_key(&Checksum::of_bytes(key.as_bytes()), actor, can_write)
+        })?;
+        Ok(key)
+    }
+
+    pub fn revoke_key(&self, computer: &str) -> Result<()> {
+        if self.db.write(|tx| tx.revoke_key(computer))? {
+            Ok(())
+        } else {
+            Err(Error::NoSuchKey(computer.to_owned()))
+        }
+    }
+
+    pub fn keys(&self) -> Result<Vec<KeyInfo>> {
+        self.db.read(|tx| tx.keys())
+    }
+
+    /// Who a key belongs to, or `None` if it is wrong or revoked.
+    pub fn authenticate(&self, key: &str) -> Result<Option<KeyInfo>> {
+        // A plain hash is enough because keys are long and random, unlike passwords.
+        let hash = Checksum::of_bytes(key.as_bytes());
+        self.db.read(|tx| tx.key(&hash))
     }
 
     /// Re-reads every stored file against its checksum, and checks the database.

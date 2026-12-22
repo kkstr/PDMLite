@@ -100,6 +100,18 @@ enum Command {
     },
     /// Show the change log
     Log,
+    /// Make a key that lets a computer use the vault through pdm-server
+    KeyAdd {
+        /// The computer's name, which will hold its check-outs
+        name: String,
+        /// Only let it read
+        #[arg(long)]
+        read_only: bool,
+    },
+    /// List the computers that have a key
+    KeyList,
+    /// Stop a computer's key from working
+    KeyRevoke { name: String },
     /// Re-read every stored file and report any damage
     Verify,
     /// Make a complete, checked copy of the vault in a new folder
@@ -279,6 +291,32 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     entry.seq, entry.at, entry.user, entry.computer, entry.action, entry.file_name
                 );
             }
+        }
+        Command::KeyAdd { name, read_only } => {
+            let actor = Actor {
+                computer: name,
+                ..actor()?
+            };
+            let key = vault.add_key(&actor, !read_only)?;
+            eprintln!("Key for {}. It can't be shown again:", actor.computer);
+            println!("{key}");
+        }
+        Command::KeyList => {
+            for key in vault.keys()? {
+                let access = if key.can_write {
+                    "read and write"
+                } else {
+                    "read only"
+                };
+                println!(
+                    "{}  {}  {access}  since {}",
+                    key.actor.computer, key.actor.user, key.created_at
+                );
+            }
+        }
+        Command::KeyRevoke { name } => {
+            vault.revoke_key(&name)?;
+            println!("The key for {name} no longer works");
         }
         Command::Verify => return Ok(report(&vault.verify()?)),
         Command::Backup { to } => {

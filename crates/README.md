@@ -1,9 +1,11 @@
-# Vault core and command line
+# Vault core, command line and server
 
-Build step 2 of the [spec](../docs/spec.md#build-order). There is no server yet: `pdm` works on the vault folder directly.
+Build step 2 of the [spec](../docs/spec.md#build-order), plus the first version of the server. `pdm` works on the vault
+folder directly, and can be used on the server's machine while the server is running.
 
 - `vault` is the library. The rules are in `vault.rs`, all SQL is in `db.rs`, and file contents are handled in `store.rs`.
 - `pdm` is the command line. `working.rs` looks after the working folder, and later moves to the Windows helper.
+- `pdm-server` is the server. It turns web requests into calls on the library and has no rules of its own.
 
 ## Try it
 
@@ -58,3 +60,38 @@ backup is a full copy, so old ones have to be removed by hand.
 
 `pdm verify` re-reads every stored file. If it reports one as damaged or missing, copy the file with the same name from
 the `objects` folder of an earlier backup. Backups stop with an error until that is done, rather than copy the damage.
+
+## Server
+
+```powershell
+pdm key-add LAPTOP              # prints the key once; add --read-only for a key that can't change anything
+cargo run -p pdm-server         # serves PDM_VAULT on http://127.0.0.1:7300
+```
+
+It only listens on its own machine unless started with `--listen`. The connection isn't encrypted, so use `--listen`
+only with an address on an encrypted network such as Tailscale. Put backups and `pdm verify` on a timer; the server
+doesn't run them.
+
+Send the key as `Authorization: Bearer KEY`. It decides which computer a check-out belongs to. Paths start with
+`/api/v1`, except `/health`, which needs no key. Refusals come back as `{"error": "..."}`.
+
+| Request | Does |
+| --- | --- |
+| `GET /files`, `GET /files?deleted=true` | Lists files |
+| `GET /files/NAME` | Latest version number and who has it checked out |
+| `GET /files/NAME/versions` | History, newest first |
+| `GET /files/NAME/versions/N/content` | Downloads a version. A download that ends early must be thrown away |
+| `GET /files/NAME/versions/N/references`, `.../where-used` | What it was built from, and what was built from it |
+| `POST /files/NAME/add`, `.../check-in` | Uploads a version, as described below |
+| `POST /files/NAME/check-out`, `.../undo-check-out?force=true` | Takes or lets go of a file |
+| `POST /files/NAME/delete`, `.../recover` | Hides a file or brings it back |
+| `GET /log?after=N` | Changes after entry N, oldest first |
+
+An upload is one line of JSON, a line break, and then the file's bytes. `checksum` is the SHA-256 of the file and is
+required. `references` can be left out if the last version had none, and `version` in a reference if the latest is meant.
+
+```json
+{"checksum": "ab12...", "comment": "Thicker flange", "references": [{"name": "Bracket.SLDPRT", "version": 2, "quantity": 4}]}
+```
+
+If the reply to an upload is lost, sending it again is safe: it is refused, because the file is no longer checked out.

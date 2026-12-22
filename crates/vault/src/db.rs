@@ -9,12 +9,18 @@ use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
 };
 
-use crate::{Actor, Checkout, Checksum, Error, FileInfo, LogEntry, Result, UsedVersion, Version};
+use crate::{
+    Actor, Checkout, Checksum, Error, FileInfo, KeyInfo, LogEntry, Result, UsedVersion, Version,
+};
 
 /// Marks the database file as a PDMLite vault ("PDML").
 const APPLICATION_ID: i32 = 0x5044_4D4C;
 /// Entry N takes a vault from schema version N to N + 1.
-const MIGRATIONS: &[&str] = &[include_str!("schema_1.sql"), include_str!("schema_2.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("schema_1.sql"),
+    include_str!("schema_2.sql"),
+    include_str!("schema_3.sql"),
+];
 
 pub(crate) struct Db(Connection);
 
@@ -365,6 +371,46 @@ impl Tx<'_> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn insert_key(&self, hash: &Checksum, actor: &Actor, can_write: bool) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO keys (key_hash, user, computer, can_write) VALUES (?1, ?2, ?3, ?4)",
+            params![hash, actor.user, actor.computer, can_write],
+        )?;
+        Ok(())
+    }
+
+    /// Keys that still work.
+    pub fn keys(&self) -> Result<Vec<KeyInfo>> {
+        let mut query = self.0.prepare(
+            "SELECT user, computer, can_write, created_at FROM keys
+             WHERE revoked_at IS NULL ORDER BY computer",
+        )?;
+        let rows = query.query_map([], key_info)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn key(&self, hash: &Checksum) -> Result<Option<KeyInfo>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT user, computer, can_write, created_at FROM keys
+                 WHERE key_hash = ?1 AND revoked_at IS NULL",
+                [hash],
+                key_info,
+            )
+            .optional()?)
+    }
+
+    /// Returns whether there was a working key to revoke.
+    pub fn revoke_key(&self, computer: &str) -> Result<bool> {
+        let changed = self.0.execute(
+            "UPDATE keys SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE computer = ?1 AND revoked_at IS NULL",
+            [computer],
+        )?;
+        Ok(changed > 0)
+    }
+
     /// The checksum of every stored file the history needs.
     pub fn checksums(&self) -> Result<Vec<Checksum>> {
         let mut query = self
@@ -373,6 +419,17 @@ impl Tx<'_> {
         let rows = query.query_map([], |row| row.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+}
+
+fn key_info(row: &Row) -> rusqlite::Result<KeyInfo> {
+    Ok(KeyInfo {
+        actor: Actor {
+            user: row.get(0)?,
+            computer: row.get(1)?,
+        },
+        can_write: row.get(2)?,
+        created_at: row.get(3)?,
+    })
 }
 
 /// Reads a row selected with `FILES`.
