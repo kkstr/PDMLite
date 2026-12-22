@@ -11,7 +11,7 @@ The build order, what has to be answered before each stage, and what finishes it
 
 ```mermaid
 flowchart TD
-    Q1{{"To decide: SOLIDWORKS version and licence"}} --> S1
+    Q1["Decided: SOLIDWORKS 2026, student version"] --> S1
     Q3{{"To decide: four states or a review step, and part number format"}} --> S3
     S1["1. SOLIDWORKS trial"] -->|"real part, assembly and drawing survive the round trip"| S2["2. Vault core"]
     S2 -->|"restored backup matches the original"| S3["3. Workflow, revisions and data cards"]
