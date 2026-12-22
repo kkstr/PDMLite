@@ -192,7 +192,9 @@ fn only_working_keys_get_in() {
         ("GET", "/files/a/versions/1/where-used"),
         ("GET", "/files/a/versions/1/card"),
         ("GET", "/files/a/revisions"),
+        ("GET", "/files/a/used-by"),
         ("GET", "/log"),
+        ("POST", "/relocate"),
         ("POST", "/files/a/move"),
         ("POST", "/files/a/release"),
         ("POST", "/files/a/new-revision"),
@@ -231,6 +233,67 @@ fn only_working_keys_get_in() {
             .windows(s.key.len())
             .any(|bytes| bytes == s.key.as_bytes())
     );
+}
+
+#[test]
+fn a_part_is_renamed_together_with_its_assembly() {
+    let s = start();
+    let add = |name: &str, header: Value, content: &[u8]| {
+        let reply = s.json(
+            "POST",
+            &format!("/files/{name}/add"),
+            &upload(header, content),
+        );
+        assert_eq!(reply.0, 200, "{}", reply.1);
+    };
+    add("P.SLDPRT", json!({"checksum": sum(b"p")}), b"p");
+    let uses = json!([{"name": "P.SLDPRT", "quantity": 1}]);
+    for name in ["A.SLDASM", "B.SLDASM"] {
+        add(
+            name,
+            json!({"checksum": sum(b"old"), "references": uses}),
+            b"old",
+        );
+    }
+    let (_, users) = s.json("GET", "/files/P.SLDPRT/used-by", b"");
+    assert_eq!(users[1]["name"], "B.SLDASM");
+
+    let moves = json!([{"name": "P.SLDPRT", "new_name": "Ø 1.SLDPRT", "folder": "Jigs"}]);
+    let (status, reply) = s.json(
+        "POST",
+        "/relocate",
+        &upload(json!({"moves": moves, "updates": []}), b""),
+    );
+    assert_eq!(status, 409);
+    let error = reply["error"].as_str().unwrap();
+    assert!(error.contains("A.SLDASM, B.SLDASM"), "{error}");
+
+    let updates = json!([
+        {"name": "A.SLDASM", "version": 1, "checksum": sum(b"first"), "size": 5},
+        {"name": "B.SLDASM", "version": 1, "checksum": sum(b"second one"), "size": 10},
+    ]);
+    let body = upload(
+        json!({"moves": moves, "updates": updates}),
+        b"firstsecond one",
+    );
+    let (status, reply) = s.json("POST", "/relocate", &body);
+    assert_eq!(
+        (status, &reply[0]["folder"]),
+        (200, &json!("Jigs")),
+        "{reply}"
+    );
+    let (_, content) = s.send(
+        &s.key,
+        "GET",
+        "/api/v1/files/B.SLDASM/versions/2/content",
+        b"",
+    );
+    assert_eq!(content, b"second one");
+    // The old name still finds it, for whoever has an old link or an old copy.
+    let (_, file) = s.json("GET", "/files/p.sldprt", b"");
+    assert_eq!(file["name"], "Ø 1.SLDPRT");
+    assert_eq!(s.json("POST", "/files/P.SLDPRT/check-out", b"").0, 409);
+    assert_eq!(s.json("POST", "/relocate", b"not json").0, 400);
 }
 
 #[test]
@@ -327,8 +390,9 @@ fn a_damaged_file_is_never_a_complete_download() {
         s.key
     );
     let complete = |reply: &[u8]| {
-        let split = reply.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
-        reply.len() - split == content.len()
+        // The connection can be cut before even the headers are sent, which is no download either.
+        let split = reply.windows(4).position(|w| w == b"\r\n\r\n");
+        split.is_some_and(|at| reply.len() - at - 4 == content.len())
     };
     let get = || {
         let mut stream = TcpStream::connect(s.address).unwrap();

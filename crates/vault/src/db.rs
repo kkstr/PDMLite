@@ -23,6 +23,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_2.sql"),
     include_str!("schema_3.sql"),
     include_str!("schema_4.sql"),
+    include_str!("schema_5.sql"),
 ];
 
 pub(crate) struct Db(Connection);
@@ -158,7 +159,9 @@ const FILES: &str = "
     SELECT f.uid, f.name, (SELECT max(number) FROM versions WHERE file_id = f.id),
            f.deleted_at IS NOT NULL, c.user, c.computer, c.at, f.id,
            f.state, (SELECT max(revision) FROM revisions WHERE file_id = f.id),
-           f.part_number, f.folder
+           f.part_number, f.folder,
+           (SELECT group_concat(n.name, '/') FROM former_names n
+            WHERE n.file_id = f.id AND n.name_key <> f.name_key)
     FROM files f LEFT JOIN checkouts c ON c.file_id = f.id";
 
 impl Tx<'_> {
@@ -178,6 +181,34 @@ impl Tx<'_> {
             [uid, name, key],
         )?;
         Ok(self.0.last_insert_rowid())
+    }
+
+    /// The present name of the file that used to have this name.
+    pub fn renamed(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT f.name FROM former_names n JOIN files f ON f.id = n.file_id
+                 WHERE n.name_key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn rename(&self, file: i64, name: &str, key: &str) -> Result<()> {
+        // Already there if the file has given up this name before.
+        self.0.execute(
+            "INSERT INTO former_names (name_key, name, file_id)
+             SELECT name_key, name, id FROM files WHERE id = ?1 AND name_key <> ?2
+             ON CONFLICT DO NOTHING",
+            params![file, key],
+        )?;
+        self.0.execute(
+            "UPDATE files SET name = ?2, name_key = ?3 WHERE id = ?1",
+            params![file, name, key],
+        )?;
+        Ok(())
     }
 
     pub fn files(&self, deleted: bool) -> Result<Vec<FileInfo>> {
@@ -289,23 +320,20 @@ impl Tx<'_> {
         Ok(())
     }
 
-    /// The name of a file, not deleted, whose latest version uses any version of this one.
-    pub fn current_user(&self, file: i64) -> Result<Option<String>> {
-        Ok(self
-            .0
-            .query_row(
-                "SELECT p.name
+    /// Every file, deleted or not, whose latest version uses any version of this one.
+    pub fn current_users(&self, file: i64) -> Result<Vec<FileInfo>> {
+        let mut query = self.0.prepare(&format!(
+            "{FILES} WHERE f.id IN (
+                 SELECT p.file_id
                  FROM versions c
                  JOIN version_references r ON r.child_id = c.id
-                 JOIN versions v ON v.id = r.parent_id
-                 JOIN files p ON p.id = v.file_id
-                 WHERE c.file_id = ?1 AND p.deleted_at IS NULL
-                     AND v.number = (SELECT max(number) FROM versions WHERE file_id = p.id)
-                 ORDER BY p.name_key LIMIT 1",
-                [file],
-                |row| row.get(0),
-            )
-            .optional()?)
+                 JOIN versions p ON p.id = r.parent_id
+                 WHERE c.file_id = ?1
+                     AND p.number = (SELECT max(number) FROM versions WHERE file_id = p.file_id))
+             ORDER BY f.name_key"
+        ))?;
+        let rows = query.query_map([file], file_info)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn insert_version(
@@ -359,10 +387,32 @@ impl Tx<'_> {
 
     pub fn insert_reference(&self, parent: i64, child: i64, quantity: u32) -> Result<()> {
         self.0.execute(
-            "INSERT INTO version_references (parent_id, child_id, quantity) VALUES (?1, ?2, ?3)",
+            "INSERT INTO version_references (parent_id, child_id, quantity, child_name)
+             SELECT ?1, v.id, ?3, f.name FROM versions v JOIN files f ON f.id = v.file_id
+             WHERE v.id = ?2",
             params![parent, child, quantity],
         )?;
         Ok(())
+    }
+
+    /// The version rows that a version was built from, each with the name its content uses for it
+    /// and the quantity.
+    pub fn reference_rows(&self, parent: i64) -> Result<Vec<(i64, String, u32)>> {
+        let mut query = self.0.prepare(
+            "SELECT child_id, child_name, quantity FROM version_references
+             WHERE parent_id = ?1 ORDER BY child_name",
+        )?;
+        let rows = query.query_map([parent], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// A version by its row, with the row of its file.
+    pub fn version_row(&self, id: i64) -> Result<(i64, Version)> {
+        Ok(self.0.query_row(
+            &format!("SELECT {VERSION}, v.file_id FROM versions v WHERE v.id = ?1"),
+            [id],
+            |row| Ok((row.get(8)?, version(row)?.1)),
+        )?)
     }
 
     /// What a version was built from.
@@ -445,10 +495,19 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// Logs a rename or a move. `was` is the name or folder that the file had before.
+    pub fn insert_log_was(&self, actor: &Actor, action: &str, file: i64, was: &str) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO log (user, computer, action, file_id, was) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![actor.user, actor.computer, action, file, was],
+        )?;
+        Ok(())
+    }
+
     /// The change log after entry `after`, oldest first.
     pub fn log(&self, after: i64) -> Result<Vec<LogEntry>> {
         let mut query = self.0.prepare(
-            "SELECT l.seq, l.at, l.user, l.computer, l.action, f.uid, f.name, v.number
+            "SELECT l.seq, l.at, l.user, l.computer, l.action, f.uid, f.name, v.number, l.was
              FROM log l JOIN files f ON f.id = l.file_id LEFT JOIN versions v ON v.id = l.version_id
              WHERE l.seq > ?1 ORDER BY l.seq",
         )?;
@@ -462,6 +521,7 @@ impl Tx<'_> {
                 file_uid: row.get(5)?,
                 file_name: row.get(6)?,
                 version: row.get(7)?,
+                was: row.get(8)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -542,6 +602,11 @@ fn file_info(row: &Row) -> rusqlite::Result<FileInfo> {
             .get::<_, Option<u32>>(10)?
             .map(|number| format!("P-{number:05}")),
         folder: row.get(11)?,
+        // No file name can contain the separator.
+        former_names: row
+            .get::<_, Option<String>>(12)?
+            .map(|names| names.split('/').map(str::to_owned).collect())
+            .unwrap_or_default(),
         checkout: match user {
             None => None,
             Some(user) => Some(Checkout {

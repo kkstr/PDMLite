@@ -68,6 +68,70 @@ namespace PdmLite
             }
         }
 
+        public bool AskName(RelocationQuestion question)
+        {
+            string type = Path.GetExtension(question.FileName);
+            using (Form form = NewForm("Rename or move " + question.FileName, 560, 400))
+            {
+                form.FormBorderStyle = FormBorderStyle.Sizable;
+                form.MinimumSize = form.Size;
+                float scale = form.CreateGraphics().DpiX / 96f;
+                TextBox name = new TextBox { Text = Path.GetFileNameWithoutExtension(question.FileName), Dock = DockStyle.Fill };
+                ComboBox folder = new ComboBox { Text = question.OldFolder, Dock = DockStyle.Fill };
+                foreach (string known in question.Folders) if (known != "") folder.Items.Add(known);
+                CheckBox drawing = new CheckBox { Text = "Do the same with its drawing, " + question.Drawing, Checked = question.WithDrawing, AutoSize = true };
+                Label about = new Label { AutoSize = true, MaximumSize = new Size((int)(535 * scale), 0), Margin = new Padding(3, 8, 3, 3) };
+                FileIcons icons = new FileIcons((int)(18 * scale));
+                ListView list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, SmallImageList = icons.List };
+                object[] columns = { "File", 250, "State", 86, "Note", 185 };
+                for (int i = 0; i < columns.Length; i += 2) list.Columns.Add((string)columns[i], (int)((int)columns[i + 1] * scale));
+                new Theme(false).Apply(list);
+
+                TableLayoutPanel rows = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3 };
+                rows.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+                rows.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                Padding low = new Padding(3, 7, 3, 3);
+                rows.Controls.Add(new Label { Text = "Name", AutoSize = true, Margin = low }, 0, 0);
+                rows.Controls.Add(name, 1, 0);
+                rows.Controls.Add(new Label { Text = type, AutoSize = true, Margin = low }, 2, 0);
+                rows.Controls.Add(new Label { Text = "Folder", AutoSize = true, Margin = low }, 0, 1);
+                rows.Controls.Add(folder, 1, 1);
+                if (question.Drawing != "") { rows.Controls.Add(drawing, 1, 2); rows.SetColumnSpan(drawing, 2); }
+                rows.Controls.Add(about, 0, 3);
+                rows.SetColumnSpan(about, 3);
+                rows.Controls.Add(list, 0, 4);
+                rows.SetColumnSpan(list, 3);
+                for (int i = 0; i < 4; i++) rows.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                rows.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+                form.Controls.Add(rows);
+                Button ok = AddButtons(form, "Rename or move");
+
+                Action update = delegate
+                {
+                    question.NewName = name.Text.Trim() + type;
+                    question.Folder = folder.Text.Trim();
+                    question.WithDrawing = drawing.Checked && question.Drawing != "";
+                    ok.Enabled = name.Text.Trim() != "" && question.Moves().Count > 0;
+                    List<Answer> users = question.Users();
+                    about.Text = !ok.Enabled ? "Type a new name, or pick or type another folder." : users.Count == 0 ? "No other file has to change." :
+                        "These use it, so they get a new version with the new path. Their state and revision stay the same. Files that are open are closed and opened again.";
+                    list.Items.Clear();
+                    foreach (Answer user in users)
+                        list.Items.Add(new ListViewItem(new[] { user.Text("name"), FileStatus.StateName(user.Text("state")),
+                            user.Has("checkout") ? "Checked out, check it in first" : user.Is("deleted") ? "Deleted" : "" })
+                            { ImageKey = icons.For(FileStatus.KindOf(user.Text("name")), "") });
+                };
+                name.TextChanged += delegate { update(); };
+                folder.TextChanged += delegate { update(); };
+                drawing.CheckedChanged += delegate { update(); };
+                update();
+                form.AcceptButton = ok;
+                form.Shown += delegate { name.Focus(); name.SelectAll(); };
+                return ShowForm(form) == DialogResult.OK;
+            }
+        }
+
         /// <summary>The test replaces this to look at a dialog without showing it.</summary>
         public Func<Form, DialogResult> ShowForm = delegate(Form form) { return form.ShowDialog(); };
 

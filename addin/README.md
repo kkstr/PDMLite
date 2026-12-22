@@ -3,7 +3,7 @@
 Build step 5 of the [spec](../docs/spec.md#build-order): check in, check out and release without leaving SOLIDWORKS. The same
 installer puts the vault in File Explorer.
 
-> **Partly tested.** The code behind the buttons passed 33 checks in SOLIDWORKS 2026 on 2026-12-23. The installer, menu,
+> **Partly tested.** The code behind the buttons passed 93 checks in SOLIDWORKS 2026 on 2026-12-23. The installer, menu,
 > panel and dialogs have not been tried yet. Use new parts or copies until you trust it.
 
 ## Install
@@ -56,7 +56,19 @@ assembly, its new and changed parts are ticked too, and a release includes the p
   its number when it is added, so the number is in the file from the second check-in.
 - Toolbox parts count as parts the assembly uses, so they have to be in the vault too.
 - New files get the same folder in the vault as they have in the vault folder on this computer.
-- There is no rename yet. Renaming a file outside the vault makes it a new file.
+
+### Rename or move
+
+Choose **Rename or move** in the panel's right-click menu, the PDMLite tab or File Explorer. Type a new name, pick or type a
+folder, or both. The window lists the assemblies and drawings that use the file.
+
+- Those get a new version with the new path in it. Their state and revision stay the same, also when they are released.
+- It is refused, and nothing changes, while the file or anything that uses it is checked out or has unsaved work.
+- The drawing with the same name comes along, unless you untick it.
+- Files that are open are closed and opened again. If SOLIDWORKS isn't running, it is started in the background when needed.
+- The old name stays reserved, so old versions keep working. The file itself can have it back.
+- Assemblies that aren't in the vault are only updated if they are open.
+- F2 and dragging in File Explorer don't work on vault files. On a file that is checked out they only make a new file.
 
 ## The vault in File Explorer
 
@@ -70,7 +82,7 @@ the parts an assembly uses. Shift+F10 on a selected file goes straight to that l
 - Checking in a SOLIDWORKS file needs SOLIDWORKS to read its properties. It is used if it's running, and otherwise started
   in the background for the occasion. Other files, such as PDFs, go straight in.
 - Vault files can't be renamed, moved or deleted here unless they are checked out, because assemblies would lose their
-  parts. Move one on the server with `sudo pdmlite move NAME FOLDER`, and it moves here too.
+  parts. Use **PDMLite > Rename or move** instead.
 - A downloaded file stays at its version until you check it out or get the latest, as in SOLIDWORKS PDM.
 - Copies with changes that aren't in the vault are never replaced, moved or removed.
 - `pdm-explorer.exe` keeps the folder up to date, starting when you sign in. While it isn't running, or the server isn't, only
@@ -81,7 +93,7 @@ the parts an assembly uses. Shift+F10 on a selected file goes straight to that l
 
 - `CadFile.cs` reads and writes the open file, `VaultActions.cs` holds the actions, and `Helper.cs` runs `pdm-helper.exe`.
   `Addin.cs` is the menu and toolbar tab, `Panel.cs` the panel, `Windows.cs` the dialogs, and `Icons.cs` draws the
-  icons. `FileTree.cs` and `FileStatus.cs` work out what is listed. `Menu.cs` is the program behind the Explorer menu.
+  icons. `Relocator.cs` renames and moves. `FileTree.cs` and `FileStatus.cs` work out what is listed. `Menu.cs` is the program behind the Explorer menu.
 - The folder itself is in `crates/helper/src/explorer.rs`, on the Windows Cloud Files API. Its test runs with `cargo test`, only
   on Windows.
 - `test/run.ps1` runs the actions, from the add-in and from the Explorer menu, in a hidden SOLIDWORKS against a temporary vault. Run `cargo build` first, and close

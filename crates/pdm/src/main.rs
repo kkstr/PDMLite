@@ -4,6 +4,7 @@ mod rotate;
 
 use std::env;
 use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 
@@ -11,7 +12,8 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use jiff::Timestamp;
 use vault::{
-    Action, Actor, CARD_FIELDS, Card, CheckIn, Health, Reference, UsedVersion, Vault, Version,
+    Action, Actor, CARD_FIELDS, Card, CheckIn, Health, Move, Reference, Relocation, UsedVersion,
+    Vault, Version,
 };
 
 #[derive(Parser)]
@@ -98,8 +100,11 @@ enum Command {
     },
     /// Show every release of a file
     Revisions { name: String },
-    /// Show a file under another folder, such as Projects/Bracket. Use "" for the top level
+    /// Move a file that nothing uses to another folder, such as Projects/Bracket. Use "" for the
+    /// top level. Move other files from SOLIDWORKS or File Explorer, which update what uses them
     Move { name: String, folder: String },
+    /// Rename a file that nothing uses. Its old name stays reserved
+    Rename { name: String, new_name: String },
     /// Hide a file from the vault. Nothing is lost, and `recover` brings it back
     Delete { name: String },
     /// Bring back a deleted file with its whole history
@@ -344,6 +349,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let folder = vault.move_to(&actor()?, &name, &folder)?;
             println!("{name} is now in /{folder}");
         }
+        Command::Rename { name, new_name } => {
+            let file = vault.file(&name)?;
+            let change = Relocation {
+                moves: vec![Move {
+                    name,
+                    new_name,
+                    folder: file.folder,
+                }],
+                updates: Vec::new(),
+            };
+            vault.relocate(&actor()?, &change, io::empty())?;
+            println!("{} is now called {}", file.name, change.moves[0].new_name);
+        }
         Command::Delete { name } => {
             vault.delete(&actor()?, &name)?;
             println!("Deleted {name}. Use \"pdm recover\" to bring it back");
@@ -390,8 +408,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Log => {
             for entry in vault.log(0)? {
                 let version = entry.version.map_or(String::new(), |v| format!(" v{v}"));
+                let was = entry.was.map_or(String::new(), |was| match &*entry.action {
+                    "move" => format!("  was in /{was}"),
+                    _ => format!("  was {was}"),
+                });
                 println!(
-                    "{}  {}  {} on {}  {}  {}{version}",
+                    "{}  {}  {} on {}  {}  {}{version}{was}",
                     entry.seq, entry.at, entry.user, entry.computer, entry.action, entry.file_name
                 );
             }

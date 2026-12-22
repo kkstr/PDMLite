@@ -169,6 +169,7 @@ namespace PdmLite
                 FillStates(states.DropDownItems);
                 _theme.Apply(states.DropDown);
                 menu.Items.Add(states);
+                AddItem(menu.Items, "rename", "Rename or move...", "rename", Possible("rename"));
                 menu.Items.Add(new ToolStripSeparator());
                 AddItem(menu.Items, "show", "Show in File Explorer", "show", true);
             };
@@ -202,6 +203,7 @@ namespace PdmLite
         public bool Possible(string action)
         {
             List<FileStatus> statuses = SelectedStatuses();
+            if (action == "rename" && statuses.Count > 1) return false;
             return statuses.Count > 0 && statuses.All(s => s.Refusal(action) == null);
         }
 

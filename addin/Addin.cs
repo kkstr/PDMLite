@@ -80,6 +80,7 @@ namespace PdmLite
             "Release", "Release", "release", "New revision", "NewRevision", "new-revision",
             "Minor edit", "MinorEdit", "minor-edit", "Finish minor edit", "FinishMinorEdit", "finish-minor-edit",
             "Retire", "Retire", "retire", "Reinstate", "Reinstate", "reinstate",
+            "Rename or move", "RenameOrMove", "rename",
             "Open from vault", "OpenFromVault", "open", "Show in File Explorer", "ShowInExplorer", "show",
             "Refresh", "RefreshPanel", "refresh", "Settings", "Settings", "settings"
         };
@@ -118,7 +119,7 @@ namespace PdmLite
                 if (tab == null) continue; // The menu has everything too.
                 AddButtons(group, places, tab, true, "check-out", "check-in", "undo-check-out", "get-latest");
                 AddButtons(group, places, tab, true, "release", "new-revision", "minor-edit", "finish-minor-edit");
-                AddButtons(group, places, tab, false, "open", "show", "refresh");
+                AddButtons(group, places, tab, false, "open", "rename", "show");
             }
         }
 
@@ -221,6 +222,7 @@ namespace PdmLite
         public void FinishMinorEdit() { Command("finish-minor-edit"); }
         public void Retire() { Command("retire"); }
         public void Reinstate() { Command("reinstate"); }
+        public void RenameOrMove() { Command("rename"); }
         public void OpenFromVault() { Command("open"); }
         public void ShowInExplorer() { Command("show"); }
         public void RefreshPanel() { Command("refresh"); }
@@ -235,6 +237,7 @@ namespace PdmLite
         public int CanFinishMinorEdit() { return Can("finish-minor-edit"); }
         public int CanRetire() { return Can("retire"); }
         public int CanReinstate() { return Can("reinstate"); }
+        public int CanRenameOrMove() { return Can("rename"); }
         public int CanShowInExplorer() { return _panel == null || _panel.Selected().Count > 0 ? 1 : 0; }
     }
 }

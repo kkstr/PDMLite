@@ -5,14 +5,21 @@
 
 ## Renaming needs SOLIDWORKS
 
-An assembly file stores the file names of its parts inside itself. If the vault alone renamed `Bracket.SLDPRT`, every
-assembly using it would open with a missing part. The server can't fix that, because it treats CAD files as opaque.
+**Built.** An assembly file stores the paths of its parts inside itself. If the vault alone renamed `Bracket.SLDPRT`, every
+assembly using it would open with a missing part, and the server can't fix that, because it treats CAD files as opaque.
 
-1. The add-in renames the part and updates the current assemblies through SOLIDWORKS, checking them in as new versions.
-2. Each recorded reference also stores the name the part had at that time. Fetching an old assembly then writes its
-   parts under the names that assembly expects.
+1. The helper gets fresh copies of every file whose latest version uses the renamed one.
+2. SOLIDWORKS changes the paths in those copies, and the add-in reads them back to check.
+3. The server takes the new name and folder and all the new versions in one step. If anything changed meanwhile, it
+   refuses and nothing has happened.
+4. The copies in the vault folder follow, and files that were open are opened again.
 
-The second point needs a schema change, which existing vaults can take without loss, since no file has been renamed yet.
+Each recorded reference also stores the name the part had at that time, so an old assembly comes with the names it expects.
+
+Known limits:
+
+- An assembly that isn't in the vault, and isn't open, isn't updated.
+- A file used only inside a virtual component isn't seen, because the vault doesn't record that use either.
 
 ## Server (before the web page, build step 4)
 
@@ -30,8 +37,7 @@ spec doesn't say when it should arrive. Its design is still open to change:
 ## Still to do
 
 - k tries the add-in's menu and panel, and the vault folder in File Explorer.
-- Moving a vault file in File Explorer, which needs SOLIDWORKS to update assemblies, like renaming.
-- Renaming, as described above.
+- k tries renaming and moving on copies.
 - Later, when k wants it: connect the nightly backup, and pick a provider for the encrypted cloud copy.
 - Try the add-in on nested assemblies, several configurations, virtual components and Toolbox parts.
 

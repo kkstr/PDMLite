@@ -215,6 +215,40 @@ fn files_are_listed_first_and_downloaded_when_opened() {
 }
 
 #[test]
+fn a_rename_in_the_vault_renames_the_file_here() {
+    let s = Setup::new("rename");
+    s.add("Old.SLDPRT", "", b"listed only");
+    s.add("Have.SLDPRT", "", b"downloaded");
+    s.wait("the listing", || {
+        s.path("Old.SLDPRT").exists() && s.path("Have.SLDPRT").exists()
+    });
+    assert_eq!(fs::read(s.path("Have.SLDPRT")).unwrap(), b"downloaded");
+    for name in ["Old.SLDPRT", "Have.SLDPRT"] {
+        let change = vault::Relocation {
+            moves: vec![vault::Move {
+                name: name.into(),
+                new_name: format!("New {name}"),
+                folder: "Jigs".into(),
+            }],
+            updates: Vec::new(),
+        };
+        s.vault()
+            .relocate(&s.actor("LAPTOP"), &change, &b""[..])
+            .unwrap();
+    }
+    let (listed, had) = (
+        s.path(r"Jigs\New Old.SLDPRT"),
+        s.path(r"Jigs\New Have.SLDPRT"),
+    );
+    s.wait("the new names", || listed.exists() && had.exists());
+    s.a_while();
+    assert!(!s.path("Old.SLDPRT").exists() && !s.path("Have.SLDPRT").exists());
+    assert!(online_only(&listed) && !online_only(&had));
+    assert_eq!(fs::read(&listed).unwrap(), b"listed only");
+    assert!(read_only(&listed) && read_only(&had));
+}
+
+#[test]
 fn work_in_the_folder_is_never_lost() {
     let mut s = Setup::new("work");
     for name in ["P.SLDPRT", "Q.SLDPRT", "R.SLDPRT"] {

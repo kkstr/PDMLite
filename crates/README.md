@@ -50,7 +50,8 @@ pdm release Bracket.SLDPRT            # revision 0
 pdm minor-edit Bracket.SLDPRT         # check out, fix, check in, then:
 pdm finish-minor-edit Bracket.SLDPRT  # still revision 0
 pdm new-revision Bracket.SLDPRT       # back to In Work; the next release is revision 1
-pdm move Bracket.SLDPRT Projects/Bracket
+pdm move Bracket.SLDPRT Projects/Bracket     # only files that nothing uses
+pdm rename Bracket.SLDPRT "Bracket left.SLDPRT"
 ```
 
 - A released or obsolete file can't be checked out, and a checked-out file can't change state.
@@ -115,7 +116,9 @@ Send the key as `Authorization: Bearer KEY`. It decides which computer a check-o
 | `POST /files/NAME/delete`, `.../recover` | Hides a file or brings it back |
 | `GET /files/NAME/versions/N/card`, `GET /files/NAME/revisions` | Data card of a version, and every release |
 | `POST /files/NAME/release`, `.../new-revision`, `.../minor-edit`, `.../finish-minor-edit`, `.../retire`, `.../reinstate` | Changes the state |
-| `POST /files/NAME/move` with `{"folder": "Projects/Bracket"}` | Shows it under another folder |
+| `POST /files/NAME/move` with `{"folder": "Projects/Bracket"}` | Moves a file that nothing uses to another folder |
+| `GET /files/NAME/used-by` | The files whose latest version uses this one, deleted ones included |
+| `POST /relocate` | Renames and moves files, and stores new versions of all that use them. See below |
 | `GET /log?after=N` | Changes after entry N, oldest first |
 
 An upload is one line of JSON, a line break, and then the file's bytes. `checksum` is the SHA-256 of the file and is
@@ -126,3 +129,14 @@ required. `card` holds data card fields to change, such as `{"Material": "S355"}
 ```
 
 If the reply to an upload is lost, sending it again is safe: it is refused, because the file is no longer checked out.
+
+`POST /relocate` works the same way. The line says what to rename or move, and which files use those and get new content.
+The new contents follow straight after each other, in the same order. All of it happens, or none. `version` is the version that the new content was
+made from, and must still be the latest.
+
+```json
+{"moves": [{"name": "Bracket.SLDPRT", "new_name": "Bracket left.SLDPRT", "folder": "Projects"}],
+ "updates": [{"name": "Frame.SLDASM", "version": 3, "checksum": "cd34...", "size": 47591}]}
+```
+
+It is shown on two lines here, but must be sent as one. `GET` requests also find a file by a name it had before.

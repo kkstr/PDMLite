@@ -14,11 +14,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, get, post};
 use axum::{Json, Router};
 use futures_util::TryStreamExt;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::io::{StreamReader, SyncIoBridge};
-use vault::{Action, Actor, Card, CheckIn, Checksum, Error, Reference, Vault, Version};
+use vault::{
+    Action, Actor, Card, CheckIn, Checksum, Error, FileInfo, Reference, Relocation, Vault, Version,
+};
 
 type Root = Arc<FsPath>;
 
@@ -59,6 +62,8 @@ pub fn app(vault: PathBuf) -> Router {
         )
         .route("/files/{name}/retire", change_state(Action::Retire))
         .route("/files/{name}/reinstate", change_state(Action::Reinstate))
+        .route("/files/{name}/used-by", get(used_by))
+        .route("/relocate", post(relocate))
         .route("/log", get(log));
     Router::new()
         .route(
@@ -100,8 +105,13 @@ impl From<Error> for Failure {
             | Error::ReferencesNotStated(_)
             | Error::NoSuchField(_)
             | Error::VaultField(_)
+            | Error::ListedTwice(_)
+            | Error::TypeChanged(_)
             | Error::ChecksumMismatch { .. } => StatusCode::BAD_REQUEST,
             Error::NameTaken(_)
+            | Error::Renamed { .. }
+            | Error::NeedsUpdates { .. }
+            | Error::Outdated(_)
             | Error::CheckedOut { .. }
             | Error::NotCheckedOut(_)
             | Error::Deleted(_)
@@ -210,7 +220,7 @@ async fn files(
     _: Caller,
     State(root): State<Root>,
     Query(query): Query<FilesQuery>,
-) -> Reply<Vec<vault::FileInfo>> {
+) -> Reply<Vec<FileInfo>> {
     with_vault(root, move |vault| {
         Ok(Json(if query.deleted {
             vault.deleted_files()?
@@ -223,11 +233,7 @@ async fn files(
     .await
 }
 
-async fn file(
-    _: Caller,
-    State(root): State<Root>,
-    Path(name): Path<String>,
-) -> Reply<vault::FileInfo> {
+async fn file(_: Caller, State(root): State<Root>, Path(name): Path<String>) -> Reply<FileInfo> {
     with_vault(root, move |vault| Ok(Json(vault.file(&name)?))).await
 }
 
@@ -356,7 +362,7 @@ struct UploadHeader {
 /// Far more than an assembly with ten thousand references needs.
 const MAX_HEADER: u64 = 8 * 1024 * 1024;
 
-fn read_header(body: &mut impl BufRead) -> Result<CheckIn, Failure> {
+fn read_header<T: DeserializeOwned>(body: &mut impl BufRead) -> Result<T, Failure> {
     let bad = |message: String| Failure(StatusCode::BAD_REQUEST, message);
     let mut line = Vec::new();
     body.by_ref()
@@ -366,27 +372,32 @@ fn read_header(body: &mut impl BufRead) -> Result<CheckIn, Failure> {
     if line.pop() != Some(b'\n') {
         return Err(bad("the upload must start with one line of JSON".into()));
     }
-    let header: UploadHeader = serde_json::from_slice(&line)
-        .map_err(|e| bad(format!("the first line of the upload is not right: {e}")))?;
-    Ok(CheckIn {
-        comment: header.comment,
-        expected: Some(header.checksum),
-        references: header.references,
-        card: header.card,
-    })
+    serde_json::from_slice(&line)
+        .map_err(|e| bad(format!("the first line of the upload is not right: {e}")))
 }
 
-async fn upload(
+impl From<UploadHeader> for CheckIn {
+    fn from(header: UploadHeader) -> Self {
+        Self {
+            comment: header.comment,
+            expected: Some(header.checksum),
+            references: header.references,
+            card: header.card,
+        }
+    }
+}
+
+async fn upload<H: DeserializeOwned, T: Send + 'static>(
     root: Root,
     body: Body,
-    store: impl FnOnce(&Vault, &mut dyn Read, &CheckIn) -> vault::Result<Version> + Send + 'static,
-) -> Reply<Version> {
+    store: impl FnOnce(&Vault, &mut dyn Read, H) -> vault::Result<T> + Send + 'static,
+) -> Reply<T> {
     let body = StreamReader::new(body.into_data_stream().map_err(io::Error::other));
     let body = SyncIoBridge::new(body);
     with_vault(root, move |vault| {
         let mut body = BufReader::new(body);
         let result =
-            read_header(&mut body).and_then(|details| Ok(Json(store(vault, &mut body, &details)?)));
+            read_header(&mut body).and_then(|details| Ok(Json(store(vault, &mut body, details)?)));
         if result.is_err() {
             // Closing the connection on a sender who is still busy would lose them the reason.
             let _ = io::copy(&mut body, &mut io::sink());
@@ -402,8 +413,8 @@ async fn add(
     Path(name): Path<String>,
     body: Body,
 ) -> Reply<Version> {
-    upload(root, body, move |vault, content, details| {
-        vault.add(&actor, &name, content, details)
+    upload(root, body, move |vault, content, details: UploadHeader| {
+        vault.add(&actor, &name, content, &details.into())
     })
     .await
 }
@@ -414,8 +425,29 @@ async fn check_in(
     Path(name): Path<String>,
     body: Body,
 ) -> Reply<Version> {
-    upload(root, body, move |vault, content, details| {
-        vault.check_in(&actor, &name, content, details)
+    upload(root, body, move |vault, content, details: UploadHeader| {
+        vault.check_in(&actor, &name, content, &details.into())
+    })
+    .await
+}
+
+/// Every file whose latest version uses this one, including deleted files.
+async fn used_by(
+    _: Caller,
+    State(root): State<Root>,
+    Path(name): Path<String>,
+) -> Reply<Vec<FileInfo>> {
+    with_vault(root, move |vault| Ok(Json(vault.users(&name)?))).await
+}
+
+/// The first line of the body is a `Relocation`. The content of its updates follows, in order.
+async fn relocate(
+    Caller(actor): Caller,
+    State(root): State<Root>,
+    body: Body,
+) -> Reply<Vec<FileInfo>> {
+    upload(root, body, move |vault, content, change: Relocation| {
+        vault.relocate(&actor, &change, content)
     })
     .await
 }

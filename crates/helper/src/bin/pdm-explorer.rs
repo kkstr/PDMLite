@@ -138,7 +138,7 @@ mod background {
         const PLACE: &str = r"Software\Classes\CLSID\{5B0C2F4E-7E0B-4C1C-9D55-2A6B7D3E9F01}";
         const THIS_PC: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{5B0C2F4E-7E0B-4C1C-9D55-2A6B7D3E9F01}";
         const ICON: &str = r"%SystemRoot%\system32\imageres.dll,187";
-        const ITEMS: [(&str, &str); 11] = [
+        const ITEMS: [(&str, &str); 12] = [
             ("get-latest", "Get latest version"),
             ("check-out", "Check out"),
             ("check-in", "Check in..."),
@@ -149,6 +149,7 @@ mod background {
             ("finish-minor-edit", "Finish minor edit"),
             ("retire", "Retire"),
             ("reinstate", "Reinstate"),
+            ("rename", "Rename or move..."),
             ("status", "Status"),
         ];
 

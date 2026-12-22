@@ -52,7 +52,10 @@ The first release is revision 0, and each later full release adds one. A minor e
 - Every check-in creates a new version. Old versions are never changed and can always be retrieved.
 - Each version of an assembly or drawing records exactly which versions of its parts it used.
 - Before check-in, the add-in warns about missing or never-added references.
-- Renaming or moving a file keeps its history and its links.
+- Renaming or moving a file keeps its history and its links. Assemblies and drawings store the full path of what they use,
+  so SOLIDWORKS changes it in each of them, and they get a new version in the same step. All of it happens, or none.
+- An old version of an assembly still comes with its parts under the names it expects. A name that a file gave up is
+  never given to another file.
 
 ### Data cards
 

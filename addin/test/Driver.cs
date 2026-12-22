@@ -32,6 +32,16 @@ namespace PdmLite.Test
         }
 
         public string PickFile(Helper helper) { return Pick; }
+
+        public string NewName, NewFolder, Updated;
+
+        public bool AskName(RelocationQuestion question)
+        {
+            question.NewName = NewName ?? question.FileName;
+            question.Folder = NewFolder ?? question.OldFolder;
+            Updated = string.Join(", ", question.Users().ConvertAll(user => user.Text("name")));
+            return true;
+        }
     }
 
     static class Driver
@@ -176,6 +186,146 @@ namespace PdmLite.Test
             FileNode tree = actions.ActiveTree();
             Check("The panel's tree", tree.Children.Count == 1 && tree.Children[0].Path == partPath, "");
             WhileOpen(helper, partPath);
+            Renamed(helper, folder);
+        }
+
+        /// <summary>A part with a drawing, in an assembly inside another assembly, gets a new name and folder.</summary>
+        static void Renamed(Helper helper, string folder)
+        {
+            _sw.CloseAllDocuments(true);
+            Robot user = new Robot();
+            VaultActions actions = new VaultActions(_sw, helper, user);
+            Func<string, string> at = delegate(string name) { return Path.Combine(folder, name); };
+            string part = at("Arm.SLDPRT"), other = at("Pin.SLDPRT"), sub = at("Lever.SLDASM"), top = at("Pedal.SLDASM"), drawing = at("Arm.SLDDRW");
+            foreach (string path in new[] { part, other })
+            {
+                IModelDoc2 block = New(swUserPreferenceStringValue_e.swDefaultTemplatePart, 0);
+                Block(block);
+                SaveAs(block, path);
+            }
+            IModelDoc2 assembly = New(swUserPreferenceStringValue_e.swDefaultTemplateAssembly, 0);
+            IComponent2 first = ((IAssemblyDoc)assembly).AddComponent5(part, 0, "", false, "", 0, 0, 0);
+            IComponent2 second = ((IAssemblyDoc)assembly).AddComponent5(other, 0, "", false, "", 0.2, 0, 0);
+            ((IAssemblyDoc)assembly).AddComponent5(part, 0, "", false, "", 0.4, 0, 0);
+            Mate(assembly, first, second);
+            SaveAs(assembly, sub);
+            Equal("Rename: the assembly has a mate", 1, Mates(assembly));
+            IModelDoc2 outer = New(swUserPreferenceStringValue_e.swDefaultTemplateAssembly, 0);
+            ((IAssemblyDoc)outer).AddComponent5(sub, 0, "", false, "", 0, 0, 0);
+            SaveAs(outer, top);
+            IModelDoc2 sheet = New(swUserPreferenceStringValue_e.swDefaultTemplateDrawing, 0);
+            if (((IDrawingDoc)sheet).CreateDrawViewFromModelView3(part, "*Front", 0.15, 0.15, 0) == null)
+                ((IDrawingDoc)sheet).CreateDrawViewFromModelView3(part, "*Current", 0.15, 0.15, 0);
+            SaveAs(sheet, drawing);
+            Activate(top);
+            actions.Do("check-in", null);
+            actions.Do("release", null);
+            Activate(drawing);
+            actions.Do("check-in", null);
+            Activate(top);
+
+            // Everything is open, as it would be at work.
+            user.NewName = "Ærm 2.SLDPRT";
+            user.NewFolder = @"Projects\Pedal box";
+            string newFolder = Path.Combine(folder, "Projects", "Pedal box");
+            string newPart = Path.Combine(newFolder, "Ærm 2.SLDPRT"), newDrawing = Path.Combine(newFolder, "Ærm 2.SLDDRW");
+            user.Told.Clear();
+            actions.Do("rename", new[] { part });
+            Equal("Rename: the files that use it are listed", "Arm.SLDDRW, Lever.SLDASM", user.Updated);
+            Check("Rename: nothing to complain about", user.Told.Count == 0, string.Join("; ", user.Told));
+            Check("Rename: the part and drawing have moved", File.Exists(newPart) && File.Exists(newDrawing) && !File.Exists(part) && !File.Exists(drawing), "");
+            Equal("Rename: the assembly in front is in front again", top, actions.ActivePath());
+            Check("Rename: the old name is gone from SOLIDWORKS", _sw.GetOpenDocumentByName(part) == null && _sw.GetOpenDocumentByName(newPart) != null, "");
+            foreach (FileStatus status in helper.Overview(new[] { newPart, newDrawing, sub, top }))
+                Equal("Rename: " + status.Name, status.Name == "Pedal.SLDASM" || status.Kind == "part" ? "1/1 " : "2/2 ", status.Version + " " + status.Warning);
+            Equal("Rename: the assembly is still released", "Released 0", helper.Overview(new[] { sub })[0].State + " " + helper.Overview(new[] { sub })[0].Revision);
+
+            // Fresh copies from the vault, with nothing left in memory.
+            _sw.CloseAllDocuments(true);
+            foreach (string path in new[] { newPart, newDrawing, sub, top, other })
+            {
+                File.SetAttributes(path, FileAttributes.Normal);
+                File.Delete(path);
+            }
+            user.Pick = "Pedal.SLDASM";
+            actions.OpenFromVault();
+            Check("Rename: it opens from the vault with the new part", File.Exists(newPart) && _sw.GetOpenDocumentByName(newPart) != null, "");
+            user.Pick = "Lever.SLDASM";
+            actions.OpenFromVault();
+            IModelDoc2 opened = (IModelDoc2)_sw.ActiveDoc;
+            Dictionary<string, int> used = new CadFile(_sw, opened).ReadReferences();
+            Check("Rename: the part is still there twice", used.Count == 2 && used.ContainsKey(newPart) && used[newPart] == 2, string.Join(", ", used));
+            Equal("Rename: so is the mate", 1, Mates(opened));
+            Check("Rename: which has no error", MateErrors(opened) == 0, MateErrors(opened).ToString());
+            user.Pick = "Ærm 2.SLDDRW";
+            actions.OpenFromVault();
+            IView view = (IView)((IView)((IDrawingDoc)_sw.ActiveDoc).GetFirstView()).GetNextView();
+            Equal("Rename: the drawing shows the new part", newPart, view.GetReferencedModelName());
+
+            // An assembly that isn't in the vault yet, but is open, and one with unsaved changes.
+            actions.Do("new-revision", new[] { sub });
+            actions.Do("check-out", new[] { sub });
+            user.NewName = "Not used.SLDPRT";
+            Refused("Rename: refused while an assembly is checked out", "Lever.SLDASM is checked out", delegate { actions.Do("rename", new[] { newPart }); });
+            actions.Do("undo-check-out", new[] { sub });
+            user.NewName = null;
+            user.NewFolder = "";
+            _sw.CloseAllDocuments(true);
+            new MenuActions(helper, user, _sw, null).Run("rename", newPart);
+            Equal("Rename: moving from Explorer updates the assembly too", at("Ærm 2.SLDPRT"),
+                CadFile.StoredPaths(_sw, sub).Find(path => Path.GetFileName(path) == "Ærm 2.SLDPRT"));
+
+            // A checked-out assembly that started to use the part since its last check-in.
+            string fresh = at("Fresh.SLDASM");
+            actions.Open(sub); // SOLIDWORKS only adds components that are open.
+            assembly = New(swUserPreferenceStringValue_e.swDefaultTemplateAssembly, 0);
+            Check("Rename: added an assembly", ((IAssemblyDoc)assembly).AddComponent5(sub, 0, "", false, "", 0, 0, 0) != null, "");
+            SaveAs(assembly, fresh);
+            user.Keep = true;
+            actions.Do("check-in", new[] { fresh });
+            user.Keep = false;
+            Check("Rename: added a part", ((IAssemblyDoc)assembly).AddComponent5(at("Ærm 2.SLDPRT"), 0, "", false, "", 0.5, 0, 0) != null, "");
+            user.NewName = "Arm 3.SLDPRT";
+            assembly.SetSaveFlag();
+            Refused("Rename: refused while there is unsaved work", "Save or close these first: Fresh.SLDASM", delegate { actions.Do("rename", new[] { at("Ærm 2.SLDPRT") }); });
+            new CadFile(_sw, assembly).Save();
+            actions.Do("rename", new[] { at("Ærm 2.SLDPRT") });
+            Check("Rename: work in progress follows", CadFile.StoredPaths(_sw, fresh).Contains(at("Arm 3.SLDPRT")), string.Join(", ", CadFile.StoredPaths(_sw, fresh)));
+            Equal("Rename: and is still open and editable", fresh, actions.ActivePath());
+            Check("Rename: with nothing lost", !((IModelDoc2)_sw.ActiveDoc).IsOpenedReadOnly() && new CadFile(_sw, (IModelDoc2)_sw.ActiveDoc).ReadReferences().Count == 2, "");
+        }
+
+        /// <summary>Makes a face of each block parallel.</summary>
+        static void Mate(IModelDoc2 assembly, IComponent2 first, IComponent2 second)
+        {
+            assembly.ClearSelection2(true);
+            foreach (IComponent2 component in new[] { first, second })
+            {
+                object bodies;
+                IBody2 body = (IBody2)((object[])component.GetBodies3((int)swBodyType_e.swSolidBody, out bodies))[0];
+                ((IEntity)((object[])body.GetFaces())[0]).Select4(true, null);
+            }
+            int error;
+            ((IAssemblyDoc)assembly).AddMate5((int)swMateType_e.swMatePARALLEL, (int)swMateAlign_e.swMateAlignCLOSEST, false,
+                0, 0, 0, 0, 0, 0, 0, 0, false, false, 0, out error);
+            assembly.ClearSelection2(true);
+        }
+
+        static List<IFeature> MateFeatures(IModelDoc2 assembly)
+        {
+            List<IFeature> mates = new List<IFeature>();
+            for (IFeature group = assembly.FirstFeature() as IFeature; group != null; group = group.GetNextFeature() as IFeature)
+                if (group.GetTypeName2() == "MateGroup")
+                    for (IFeature mate = group.GetFirstSubFeature() as IFeature; mate != null; mate = mate.GetNextSubFeature() as IFeature) mates.Add(mate);
+            return mates;
+        }
+
+        static int Mates(IModelDoc2 assembly) { return MateFeatures(assembly).Count; }
+
+        static int MateErrors(IModelDoc2 assembly)
+        {
+            bool warning;
+            return MateFeatures(assembly).FindAll(mate => mate.GetErrorCode2(out warning) != 0).Count;
         }
 
         /// <summary>A new assembly with a new part, handled together.</summary>

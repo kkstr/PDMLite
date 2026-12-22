@@ -211,6 +211,11 @@ pub fn tracked_version(path: &Path) -> Option<u32> {
     Some(local(path).ok()?.identity?.version)
 }
 
+/// Whether a file is only listed, with its content still on the server.
+pub fn is_online_only(path: &Path) -> bool {
+    local(path).is_ok_and(|local| local.online_only)
+}
+
 /// Everything about a file that decides what the folder shows.
 struct Known {
     latest: u32,
@@ -300,7 +305,10 @@ impl Folder {
 
         let mut problems = Vec::new();
         for file in &files {
-            let here = local_files.remove(&file.name.to_lowercase());
+            // Under a name it had before, it still has to be renamed here.
+            let here = std::iter::once(&file.name)
+                .chain(&file.former_names)
+                .find_map(|name| local_files.remove(&name.to_lowercase()));
             if let Err(e) = self.sync_file(file, here.unwrap_or_default(), &me) {
                 problems.push(format!("{}: {e:#}", file.name));
             }
@@ -350,13 +358,13 @@ impl Folder {
                 list(&folder, &file.name, &latest, held)?;
                 wanted
             }
-            // It moved in the vault, or was put here before it had a folder there.
+            // It was moved or renamed in the vault, or put here before it had a folder there.
             (None, Some(old)) => {
                 if held || !protected(&old) || self.version_of(&old, file)?.is_none() {
                     old
                 } else {
                     self.make_folders(&folder)?;
-                    move_protected(&old, &wanted)?;
+                    working::rename(&old, &wanted)?;
                     wanted
                 }
             }
@@ -503,14 +511,6 @@ fn walk(
         }
     }
     Ok(())
-}
-
-fn move_protected(from: &Path, to: &Path) -> Result<()> {
-    // Windows asks our own provider about this too, and that refuses for protected files.
-    working::set_writable(from, true)?;
-    let moved = fs::rename(from, to).with_context(|| format!("moving it to {}", to.display()));
-    working::set_writable(if moved.is_ok() { to } else { from }, false)?;
-    moved
 }
 
 fn identity(name: &str, version: &Version) -> Result<Vec<u8>> {

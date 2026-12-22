@@ -22,6 +22,7 @@ treated as agreed.
 | 2026-12-23 | Backups can wait, but there must be a way to connect them. | The server installs without them. `install.sh --backups FOLDER` turns them on later. Until then the vault is the only copy, so k keeps copies of any CAD file that matters. |
 | 2026-12-23 | The vault must be usable from Windows File Explorer, the way SOLIDWORKS PDM is. | The vault folder lists every file, downloads one when it is opened, and has the vault actions on the right-click menu. It sits under This PC, where a network drive would. |
 | 2026-12-23 | The add-in's interface should be like SOLIDWORKS PDM's. | A panel with the assembly's files, their versions and states, a toolbar tab, and dialogs that list every file they touch. |
+| 2026-12-23 | Renaming and moving update the assemblies that use the file, and keep references and history. | Done from SOLIDWORKS or File Explorer, because SOLIDWORKS has to change the paths inside the files. |
 
 ## Found out by testing
 
@@ -32,6 +33,8 @@ treated as agreed.
 | 2026-12-23 | The daily-use add-in's code passed 33 checks in a hidden SOLIDWORKS 2026 against a temporary vault. | Check-in, check-out, release and open from vault work on a part, an assembly with two instances and a drawing. The menu, panel and installer were not part of that test. |
 | 2026-12-23 | The Explorer menu's actions passed the same hidden SOLIDWORKS test, on open and closed files. | Checking in a closed CAD file from Explorer reads its card. Starting SOLIDWORKS just for that was not part of the test. |
 | 2026-12-23 | The new add-in's actions passed in a hidden SOLIDWORKS: an assembly checked in and released with its parts, and an open file reloaded with a newer version. | Get latest can replace files that are open. The panel, tab and dialogs were only looked at with sample data, outside SOLIDWORKS. |
+| 2026-12-23 | SOLIDWORKS can change the path of a part inside a closed assembly, even before the part is at its new place. | A rename can be prepared in copies and stored all at once. Tried on two small assemblies only. |
+| 2026-12-23 | Renaming and moving passed in a hidden SOLIDWORKS: a part and its drawing, used twice and mated in a released assembly inside another one, with everything open. | Mates, quantities, the drawing view, the state and the revision survive. Several configurations, virtual components and Toolbox parts were not part of it. |
 
 ## Open: waiting on k
 
@@ -69,6 +72,10 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
 - Details Claude chose for the add-in's interface (2026-12-23): checking in an assembly offers its new and changed parts, and
   releasing one offers the parts that aren't released yet, all ticked. Checking out a single file asks nothing. Get latest
   reloads files that are open. The dialogs stay light even when SOLIDWORKS is dark.
+- Details Claude chose for renaming and moving (2026-12-23): every file that uses the renamed one gets a new version, also when
+  it is Released or Obsolete, and that version keeps the state and revision of the one it replaces. The renamed file itself gets no
+  new version. It is all or nothing, and refused while any of the files is checked out. An old name is never given to another
+  file. The drawing with the same name comes along unless unticked.
 - Details Claude chose for the server (2026-12-23): backups at 02:30 keeping the newest 14, a damage check every Sunday, a
   backup before each upgrade, and warnings on the web page when one fails or is overdue. The encrypted cloud copy uses
   restic and is off until k picks a provider. Nothing about backups runs or warns until k connects them.

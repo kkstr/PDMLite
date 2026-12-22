@@ -14,7 +14,7 @@ namespace PdmLite
         public static readonly string[] Commands =
         {
             "check-out", "check-in", "undo-check-out", "get-latest", "release", "new-revision", "minor-edit",
-            "open", "show", "refresh", "settings", "retire", "vault"
+            "open", "show", "refresh", "settings", "retire", "vault", "rename"
         };
 
         static readonly Color Blue = Color.FromArgb(38, 120, 200), Green = Color.FromArgb(46, 150, 70),
@@ -128,6 +128,14 @@ namespace PdmLite
                             g.DrawLine(pen, 8 + 4 * (float)Math.Cos(a), 8 + 4 * (float)Math.Sin(a), 8 + 7 * (float)Math.Cos(a), 8 + 7 * (float)Math.Sin(a));
                         }
                         g.DrawEllipse(pen, 4.2f, 4.2f, 7.6f, 7.6f);
+                    }
+                    break;
+                case "rename":
+                    using (Pen pen = new Pen(Grey, 1.5f)) g.DrawRectangle(pen, 1, 4.5f, 14, 7);
+                    using (Pen pen = new Pen(Blue, 1.6f))
+                    {
+                        g.DrawLine(pen, 10, 1.8f, 10, 14.2f); g.DrawLine(pen, 7.8f, 1.8f, 12.2f, 1.8f); g.DrawLine(pen, 7.8f, 14.2f, 12.2f, 14.2f);
+                        g.DrawLine(pen, 3.5f, 8, 7.5f, 8);
                     }
                     break;
                 case "vault":

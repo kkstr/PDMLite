@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use vault::{FileInfo, State, UsedVersion, Version};
+use vault::{FileInfo, Move, Relocation, State, Update, UsedVersion, Version};
 use working::Source;
 
 use pdm_helper::client::{Client, UploadHeader};
@@ -57,6 +57,32 @@ enum Command {
     ChangeState { file: PathBuf, action: String },
     /// Put the latest version of a file, and all it uses, in the vault folder
     Open { name: String },
+    /// Show what renaming or moving a file involves
+    Relocation { name: String },
+    /// Get fresh copies of the files that use what will be renamed or moved, as JSON on standard
+    /// input. SOLIDWORKS then changes the paths in them
+    PrepareRelocation,
+    /// Rename and move, with those changed copies, given as JSON on standard input
+    Relocate,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RelocateRequest {
+    moves: Vec<Move>,
+    /// Empty when only preparing.
+    #[serde(default)]
+    users: Vec<ChangedUser>,
+}
+
+/// A file that uses what is renamed or moved.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangedUser {
+    name: String,
+    version: u32,
+    /// The changed copy.
+    copy: PathBuf,
 }
 
 /// What the add-in read from the open file.
@@ -136,6 +162,9 @@ fn run(cli: Cli) -> Result<Value> {
             Ok(json!(client.act::<FileInfo>(name, &action)?))
         }
         Command::Open { name } => open(&client, &settings, &name),
+        Command::Relocation { name } => relocation(&client, &settings, &name),
+        Command::PrepareRelocation => prepare_relocation(&client, &settings, &from_input()?),
+        Command::Relocate => relocate(&client, &settings, from_input()?),
     }
 }
 
@@ -201,7 +230,13 @@ fn overview(client: &Client, paths: &[PathBuf]) -> Result<Value> {
     let files: HashMap<String, FileInfo> = client
         .files()?
         .into_iter()
-        .map(|file| (file.name.to_lowercase(), file))
+        .flat_map(|file| {
+            let mut names = file.former_names.clone();
+            names.push(file.name.clone());
+            names
+                .into_iter()
+                .map(move |name| (name.to_lowercase(), file.clone()))
+        })
         .collect();
     let mut rows = Vec::new();
     for path in paths {
@@ -359,4 +394,197 @@ fn open(client: &Client, settings: &Settings, name: &str) -> Result<Value> {
         .file(name)?
         .context("the file vanished from the vault")?;
     Ok(json!({ "path": settings.place_for(&top.folder).join(top.name), "fetched": wanted.len() }))
+}
+
+fn local_path(settings: &Settings, file: &FileInfo) -> PathBuf {
+    settings.place_for(&file.folder).join(&file.name)
+}
+
+fn relocation(client: &Client, settings: &Settings, name: &str) -> Result<Value> {
+    let files = client.files()?;
+    let named = |name: &str| {
+        let mut files = files.iter();
+        files.find(|file| file.name.to_lowercase() == name.to_lowercase())
+    };
+    let file = named(name).with_context(|| format!("{name} is not in the vault"))?;
+    let mut folders: Vec<&str> = files.iter().map(|file| file.folder.as_str()).collect();
+    folders.sort_unstable();
+    folders.dedup();
+    // A drawing usually has the name of what it draws, so it may want to come along.
+    let stem = file.name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let drawing = named(&format!("{stem}.SLDDRW")).filter(|drawing| drawing.uid != file.uid);
+    let me = client.me()?.computer;
+    let held: Vec<PathBuf> = files
+        .iter()
+        .filter(|file| file.checkout.as_ref().is_some_and(|c| c.computer == me))
+        .map(|file| local_path(settings, file))
+        .filter(|path| path.exists())
+        .collect();
+    let drawing_users = match drawing {
+        Some(drawing) => client.used_by(&drawing.name)?,
+        None => Vec::new(),
+    };
+    Ok(json!({
+        "file": file,
+        "path": local_path(settings, file),
+        "folders": folders,
+        "users": client.used_by(&file.name)?,
+        "drawing": drawing,
+        "drawing_users": drawing_users,
+        // Being worked on here, so they may use the file without the vault knowing it yet.
+        "held": held,
+    }))
+}
+
+/// What a move changes, and everything that uses the files whose name or folder changes.
+fn affected(client: &Client, moves: &[Move]) -> Result<(Vec<FileInfo>, Vec<FileInfo>)> {
+    let mut moved = Vec::new();
+    let mut users: Vec<FileInfo> = Vec::new();
+    for step in moves {
+        let file = client
+            .file(&step.name)?
+            .with_context(|| format!("{} is not in the vault", step.name))?;
+        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+        // To Windows, a change between upper and lower case is no change.
+        if !same(&file.name, &step.new_name) || !same(&file.folder, &step.folder) {
+            for user in client.used_by(&file.name)? {
+                if !users.iter().any(|known| known.uid == user.uid) {
+                    users.push(user);
+                }
+            }
+        }
+        moved.push(file);
+    }
+    Ok((moved, users))
+}
+
+fn prepare_relocation(
+    client: &Client,
+    settings: &Settings,
+    request: &RelocateRequest,
+) -> Result<Value> {
+    let (moved, users) = affected(client, &request.moves)?;
+    let mut problems = Vec::new();
+    let mut named = HashSet::new();
+    for file in moved.iter().chain(&users) {
+        if !named.insert(&file.uid) {
+            continue;
+        }
+        let path = local_path(settings, file);
+        if let Some(held) = &file.checkout {
+            problems.push(format!(
+                "{} is checked out by {} on {}",
+                file.name, held.user, held.computer
+            ));
+        } else if path.try_exists()? && local_version(client, &file.name, &path)?.is_none() {
+            problems.push(format!(
+                "{} has changes that are not in the vault",
+                file.name
+            ));
+        }
+    }
+    if !problems.is_empty() {
+        bail!("sort these out first:\n{}", problems.join("\n"));
+    }
+
+    let staging = tempfile::Builder::new()
+        .prefix("pdmlite-rename-")
+        .tempdir()?;
+    let mut copies = Vec::new();
+    for user in &users {
+        let version = latest(client, &user.name)?;
+        let copy = working::place(client, &user.name, &version, staging.path(), true)?;
+        copies.push(json!({
+            "name": user.name,
+            "version": version.number,
+            "copy": copy,
+            "path": local_path(settings, user),
+        }));
+    }
+    let moves: Vec<_> = request
+        .moves
+        .iter()
+        .zip(&moved)
+        .map(|(step, file)| {
+            let to = settings.place_for(&step.folder).join(&step.new_name);
+            json!({ "from": local_path(settings, file), "to": to })
+        })
+        .collect();
+    // The add-in removes it once it is done with it.
+    Ok(json!({ "staging": staging.keep(), "moves": moves, "users": copies }))
+}
+
+fn relocate(client: &Client, settings: &Settings, request: RelocateRequest) -> Result<Value> {
+    let mut before = Vec::new();
+    for step in &request.moves {
+        let file = client.file(&step.name)?;
+        before.push(file.with_context(|| format!("{} is not in the vault", step.name))?);
+    }
+    let mut updates = Vec::new();
+    for user in &request.users {
+        let content = fs::File::open(&user.copy)
+            .with_context(|| format!("opening {}", user.copy.display()))?;
+        let (checksum, size) = vault::Checksum::of(content)?;
+        updates.push(Update {
+            name: user.name.clone(),
+            version: user.version,
+            checksum,
+            size,
+        });
+    }
+    let change = Relocation {
+        moves: request.moves,
+        updates,
+    };
+    let copies: Vec<PathBuf> = request.users.into_iter().map(|user| user.copy).collect();
+    let after = client.relocate(&change, &copies)?;
+
+    // The vault is right by now, so trouble with local copies is not a failure.
+    let mut problems = Vec::new();
+    for (old, new) in before.iter().zip(&after) {
+        let (from, to) = (local_path(settings, old), local_path(settings, new));
+        if let Err(e) = move_local(&from, &to) {
+            problems.push(format!("{}: {e:#}", from.display()));
+        }
+    }
+    for update in &change.updates {
+        // The name may be an old one by now, which still leads to the file.
+        if let Err(e) = refresh(client, settings, &update.name) {
+            problems.push(format!("{}: {e:#}", update.name));
+        }
+    }
+    Ok(json!({ "path": local_path(settings, &after[0]), "problems": problems }))
+}
+
+fn move_local(from: &Path, to: &Path) -> Result<()> {
+    if from == to || !from.try_exists()? {
+        return Ok(());
+    }
+    let same = from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase();
+    if to.try_exists()? && !same {
+        bail!("there already is a file at {}", to.display());
+    }
+    fs::create_dir_all(folder_of(to))?;
+    match working::rename(from, to) {
+        // The program behind the File Explorer folder may have been quicker.
+        Err(_) if !same && to.try_exists()? && !from.try_exists()? => Ok(()),
+        other => other,
+    }
+}
+
+/// Replaces a local copy, if there is one, by the latest version.
+fn refresh(client: &Client, settings: &Settings, name: &str) -> Result<()> {
+    let file = client
+        .file(name)?
+        .with_context(|| format!("{name} is not in the vault"))?;
+    let path = local_path(settings, &file);
+    #[cfg(windows)]
+    if pdm_helper::explorer::is_online_only(&path) {
+        return Ok(());
+    }
+    if !file.deleted && path.try_exists()? {
+        let version = latest(client, &file.name)?;
+        working::place(client, &file.name, &version, folder_of(&path), false)?;
+    }
+    Ok(())
 }

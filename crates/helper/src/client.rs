@@ -2,15 +2,17 @@
 
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use ureq::http::Response;
 use ureq::{Agent, Body, SendBody};
-use vault::{Actor, Card, FileInfo, UsedVersion, Version};
+use vault::{Actor, Card, FileInfo, Relocation, UsedVersion, Version};
 use working::Source;
+
+const TOO_OLD: &str = "the vault server is too old to rename or move files; upgrade it first";
 
 pub struct Client {
     agent: Agent,
@@ -129,6 +131,30 @@ impl Client {
     pub fn where_used(&self, name: &str, version: u32) -> Result<Vec<UsedVersion>> {
         let path = format!("/files/{}/versions/{version}/where-used", encode(name));
         self.need(name, &path)
+    }
+
+    /// Every file whose latest version uses this one, including deleted files.
+    pub fn used_by(&self, name: &str) -> Result<Vec<FileInfo>> {
+        self.get(&format!("/files/{}/used-by", encode(name)))?
+            .context(TOO_OLD)
+    }
+
+    /// Renames and moves files. `contents` are the new files for the updates, in the same order.
+    pub fn relocate(&self, change: &Relocation, contents: &[PathBuf]) -> Result<Vec<FileInfo>> {
+        let mut line = serde_json::to_vec(change)?;
+        line.push(b'\n');
+        let mut body: Box<dyn Read> = Box::new(io::Cursor::new(line));
+        for path in contents {
+            let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+            body = Box::new(body.chain(file));
+        }
+        let reply = self
+            .agent
+            .post(self.url("/relocate"))
+            .header("Authorization", self.auth())
+            .header("Content-Type", "application/octet-stream")
+            .send(SendBody::from_reader(&mut body));
+        parse(self.check(reply)?.context(TOO_OLD)?)
     }
 
     /// Runs an action that needs nothing but the file's name.
