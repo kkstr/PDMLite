@@ -11,6 +11,7 @@ treated as agreed.
 | 2026-12-22 | The core is written in Rust and deploys as a Linux server. | Robustness is a stated requirement, not a nice-to-have. |
 | 2026-12-22 | This is a brand new vault for k's personal use. | It doesn't replace or run alongside an existing PDM, so there is no migration. |
 | 2026-12-22 | No ERP connection for now, but make provisions for one. | Write no ERP code. Keep the four provisions under "Room for an ERP later" in the [spec](spec.md). |
+| 2026-12-22 | The planned Dell runs the vault, k's automation and the AI agents together. | The vault must share memory and disk with them. Agents still reach it only through its API. |
 
 ## Open: waiting on k
 
@@ -34,6 +35,5 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   second 512 GB SSD mirrored inside it, a TP-Link 16-port switch and a 6U open rack. No NAS. No rack UPS while testing.
 - From k's home setup notes: nightly USB backup plus an encrypted cloud copy, Tailscale for remote
   access with no open router ports, and CAD files worked on from the main PC's SSD.
-- The vault shares the Dell with k's automation, and agents reach it only through its API with a read-only key.
 - AI agents later, through the API: read-only to start, released files always read-only, deletes need k's approval.
 - One owner login, optional check-in comments, and revisions 0, 1, 2 set by the system.

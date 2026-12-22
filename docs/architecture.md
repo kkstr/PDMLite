@@ -82,8 +82,8 @@ The top two rack units are free. The bottom two are kept free for a rack UPS.
 
 ## How the vault connects to the rest of the home setup
 
-The Dell would also run k's automation, and the Windows PC sleeps until it is needed. The vault only meets the rest at
-the two arrows into it. Sharing the Dell and the read-only key are proposals, not k's decisions.
+The Dell also runs k's automation and AI agents, which k has decided, and the Windows PC sleeps until it is needed. The vault only meets the rest at
+the two arrows into it. The read-only key is a proposal.
 
 ```mermaid
 flowchart LR
