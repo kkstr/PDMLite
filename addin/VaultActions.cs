@@ -27,6 +27,12 @@ namespace PdmLite
 
         public VaultActions(ISldWorks sw, Helper helper, IUser user) { _sw = sw; _helper = helper; _user = user; }
 
+        public static bool IsCadFile(string path)
+        {
+            string type = Path.GetExtension(path).ToUpperInvariant();
+            return type == ".SLDPRT" || type == ".SLDASM" || type == ".SLDDRW";
+        }
+
         CadFile Active()
         {
             IModelDoc2 doc = _sw.ActiveDoc as IModelDoc2;
@@ -87,11 +93,14 @@ namespace PdmLite
                 file.SetReadOnly(true);
         }
 
+        /// <summary>"new-revision" becomes "New revision".</summary>
+        public static string Sentence(string action) { return char.ToUpper(action[0]) + action.Substring(1).Replace('-', ' '); }
+
         /// <summary>Release, new-revision, minor-edit, finish-minor-edit, retire or reinstate.</summary>
         public void ChangeState(string action)
         {
             CadFile file = Active();
-            if (!_user.Confirm(char.ToUpper(action[0]) + action.Substring(1).Replace('-', ' ') + ": " + file.Name + "?")) return;
+            if (!_user.Confirm(Sentence(action) + ": " + file.Name + "?")) return;
             _helper.Run("change-state", file.FilePath, action);
         }
 
@@ -99,7 +108,12 @@ namespace PdmLite
         {
             string name = _user.PickFile(_helper);
             if (name == null) return;
-            string path = _helper.Run("open", name).Text("path");
+            Open(_helper.Run("open", name).Text("path"));
+        }
+
+        /// <summary>Opens a local file in SOLIDWORKS and makes it the active one.</summary>
+        public void Open(string path)
+        {
             int type;
             switch (Path.GetExtension(path).ToUpperInvariant())
             {

@@ -106,6 +106,10 @@ impl Client {
         self.get(&format!("/files/{}", encode(name)))
     }
 
+    pub fn files(&self) -> Result<Vec<FileInfo>> {
+        self.need("the list of files", "/files")
+    }
+
     pub fn search(&self, text: &str) -> Result<Vec<FileInfo>> {
         self.need("search", &format!("/files?search={}", encode(text)))
     }
@@ -125,6 +129,32 @@ impl Client {
     /// Runs an action that needs nothing but the file's name.
     pub fn act<T: DeserializeOwned>(&self, name: &str, action: &str) -> Result<T> {
         self.post(name, action, SendBody::none())
+    }
+
+    pub fn move_to(&self, name: &str, folder: &str) -> Result<()> {
+        let reply = self
+            .agent
+            .post(self.url(&format!("/files/{}/move", encode(name))))
+            .header("Authorization", self.auth())
+            .send_json(serde_json::json!({ "folder": folder }));
+        self.check(reply)?
+            .with_context(|| format!("{name} is not in the vault"))?;
+        Ok(())
+    }
+
+    /// Downloads one version. The caller has to compare the checksum.
+    pub fn download(&self, name: &str, version: u32, to: &mut dyn Write) -> Result<()> {
+        let path = format!("/files/{}/versions/{version}/content", encode(name));
+        let reply = self
+            .agent
+            .get(self.url(&path))
+            .header("Authorization", self.auth())
+            .call();
+        let body = self
+            .check(reply)?
+            .with_context(|| format!("{name} v{version} is not in the vault"))?;
+        io::copy(&mut body.into_reader(), to).with_context(|| format!("downloading {name}"))?;
+        Ok(())
     }
 
     pub fn upload(
@@ -148,21 +178,7 @@ impl Source for Client {
     }
 
     fn read(&self, name: &str, version: &Version, to: &mut dyn Write) -> Result<()> {
-        let path = format!(
-            "/files/{}/versions/{}/content",
-            encode(name),
-            version.number
-        );
-        let reply = self
-            .agent
-            .get(self.url(&path))
-            .header("Authorization", self.auth())
-            .call();
-        let body = self
-            .check(reply)?
-            .with_context(|| format!("{name} v{} is not in the vault", version.number))?;
-        io::copy(&mut body.into_reader(), to).with_context(|| format!("downloading {name}"))?;
-        Ok(())
+        self.download(name, version.number, to)
     }
 }
 

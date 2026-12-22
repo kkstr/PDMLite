@@ -1,0 +1,7 @@
+//! What the Windows programs share: the connection to the server, the settings, and the vault
+//! folder in File Explorer.
+
+pub mod client;
+#[cfg(windows)]
+pub mod explorer;
+pub mod settings;

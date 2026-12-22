@@ -88,7 +88,7 @@ namespace PdmLite
             using (Form form = NewForm("PDMLite settings", 460, 250))
             {
                 TextBox[] boxes = { new TextBox { Text = server }, new TextBox { UseSystemPasswordChar = true }, new TextBox { Text = folder } };
-                string[] labels = { "Server address", "Key for this computer (from: pdm key-add NAME)", "Working folder on this computer" };
+                string[] labels = { "Server address", "Key for this computer (from: pdm key-add NAME)", "Vault folder on this computer, shown in File Explorer" };
                 TableLayoutPanel rows = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1 };
                 for (int i = 0; i < boxes.Length; i++)
                 {

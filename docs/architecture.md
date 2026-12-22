@@ -31,9 +31,11 @@ setup notes: Linux starts inside the main PC, under WSL2, and later moves to a s
 flowchart TB
     subgraph PC["Main Windows PC"]
         SW["SOLIDWORKS"] <--> ADD["Add-in, C#: vault buttons, reads and writes properties"]
-        SW <-->|"opens, saves"| WF[("Working folder")]
+        SW <-->|"opens, saves"| WF[("Vault folder")]
         ADD -->|commands| HELP["Desktop helper, Rust: moves files to and from the vault"]
         HELP <--> WF
+        EXP["File Explorer"] <--> WF
+        BG["pdm-explorer, Rust: lists the vault, downloads files when opened"] --> WF
         HELP -.-> DM["Later, if a key is available: Document Manager API"]
         WEB["Web browser"]
     end
@@ -49,6 +51,7 @@ flowchart TB
         COPY[("Nightly to 2 TB USB, plus an encrypted cloud copy")]
     end
     HELP <-->|"files, locks"| API
+    BG -->|"list, download"| API
     WEB -->|browse| PAGE
     DB <-->|"backup, restore"| COPY
     FS <-->|"backup, restore"| COPY

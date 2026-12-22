@@ -10,6 +10,7 @@ $ErrorActionPreference = 'Stop'
 $guid = '{3E1D6F0B-94C7-4E0A-8B52-7F6A2C9D1E58}'   # the same as AddinGuid in Addin.cs
 $target = Join-Path $env:ProgramFiles 'PDMLite'
 $dll = Join-Path $target 'PdmLite.dll'
+$explorer = Join-Path $target 'pdm-explorer.exe'
 $addinKey = "HKLM:\SOFTWARE\SolidWorks\Addins\$guid"
 $net = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319'
 $regasm = Join-Path $net 'RegAsm.exe'
@@ -21,7 +22,13 @@ function Find-Interop([string]$folder) {
     }
 }
 
+# Started by File Explorer, so that it runs as the signed-in user and without administrator rights.
+function Start-AsUser([string]$program) { & "$env:windir\explorer.exe" $program }
+
 function Remove-Addin {
+    # Only the copy that was installed. It is safe to stop at any moment.
+    Get-Process pdm-explorer -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $explorer } |
+        ForEach-Object { $_ | Stop-Process -Force; $_.WaitForExit() }
     if (Test-Path $dll) { & $regasm $dll /unregister /nologo /silent }
     if (Test-Path $addinKey) { Remove-Item $addinKey -Recurse }
     if (Test-Path $target) { Remove-Item $target -Recurse }
@@ -35,13 +42,17 @@ if (-not ([Security.Principal.WindowsPrincipal]$identity).IsInRole($admin)) {
 if (Get-Process SLDWORKS -ErrorAction SilentlyContinue) { throw 'Close SOLIDWORKS first, then run this again.' }
 
 if ($Uninstall) {
+    if (Test-Path $explorer) {
+        Get-Process pdm-explorer -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $explorer } | Stop-Process -Force
+        Start-Process $explorer '--remove' -Wait
+    }
     Remove-Addin
     Write-Host 'The add-in is removed. Your working folder and settings were left alone.' -ForegroundColor Green
     return
 }
 
-$helper = Join-Path (Split-Path $PSScriptRoot) 'target\release\pdm-helper.exe'
-if (-not (Test-Path $helper)) { throw 'Build the helper first. In the PDMLite folder, run: cargo build --release' }
+$built = 'pdm-helper.exe', 'pdm-explorer.exe' | ForEach-Object { Join-Path (Split-Path $PSScriptRoot) "target\release\$_" }
+if ($built | Where-Object { -not (Test-Path $_) }) { throw 'Build the programs first. In the PDMLite folder, run: cargo build --release' }
 
 # Look where SOLIDWORKS records its install folder, newest version first, then in the usual place.
 $folders = @()
@@ -65,15 +76,19 @@ Write-Host "Using SOLIDWORKS files from $interop"
 
 Remove-Addin
 New-Item $target -ItemType Directory | Out-Null
-Copy-Item $helper $target
+Copy-Item $built $target
 $references = 'sldworks', 'swconst', 'swpublished' | ForEach-Object {
     Copy-Item (Join-Path $interop "SolidWorks.Interop.$_.dll") $target
     '/reference:' + (Join-Path $target "SolidWorks.Interop.$_.dll")
 }
 $sources = Get-ChildItem (Join-Path $PSScriptRoot '*.cs') | ForEach-Object { $_.FullName }
+$menuSources = 'Helper.cs', 'CadFile.cs', 'VaultActions.cs', 'Windows.cs', 'Menu.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
 
-& (Join-Path $net 'csc.exe') /nologo /target:library /platform:x64 "/out:$dll" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll $references $sources
+$references += 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Web.Extensions.dll' | ForEach-Object { "/reference:$_" }
+& (Join-Path $net 'csc.exe') /nologo /target:library /platform:x64 "/out:$dll" $references $sources
 if ($LASTEXITCODE -ne 0) { throw 'The add-in did not build. Copy the text above into the chat with Claude.' }
+& (Join-Path $net 'csc.exe') /nologo /target:winexe /platform:x64 "/out:$(Join-Path $target 'PdmLite.Menu.exe')" $references $menuSources
+if ($LASTEXITCODE -ne 0) { throw 'The Explorer menu did not build. Copy the text above into the chat with Claude.' }
 
 # RegAsm warns that the add-in is unsigned. That is expected, because it was built on this PC.
 & $regasm $dll /codebase /nologo /silent
@@ -84,4 +99,5 @@ New-ItemProperty $addinKey -Name '(default)' -Value 1 -PropertyType DWord | Out-
 New-ItemProperty $addinKey -Name 'Title' -Value 'PDMLite' | Out-Null
 New-ItemProperty $addinKey -Name 'Description' -Value 'Check-in, check-out and release in the PDMLite vault' | Out-Null
 
-Write-Host 'Installed. Start SOLIDWORKS and look for Tools > PDMLite.' -ForegroundColor Green
+Start-AsUser $explorer
+Write-Host 'Installed. Start SOLIDWORKS and look for Tools > PDMLite, and for PDMLite under This PC in File Explorer.' -ForegroundColor Green
