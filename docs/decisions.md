@@ -29,6 +29,7 @@ treated as agreed.
 | 2026-12-22 | The SOLIDWORKS trial passed all 92 checks on k's PC: SOLIDWORKS 2026 (34.2.1), student licence. | A C# add-in loads in the student version. It can write, change and delete properties on parts, assemblies and drawings, and list the files they use. |
 | 2026-12-22 | The trial's part, assembly and drawing went through check-in, backup and restore. | They came back byte-for-byte identical. |
 | 2026-12-23 | The daily-use add-in's code passed 33 checks in a hidden SOLIDWORKS 2026 against a temporary vault. | Check-in, check-out, release and open from vault work on a part, an assembly with two instances and a drawing. The menu, panel and installer were not part of that test. |
+| 2026-12-23 | The Explorer menu's actions passed the same hidden SOLIDWORKS test, on open and closed files. | Checking in a closed CAD file from Explorer reads its card. Starting SOLIDWORKS just for that was not part of the test. |
 
 ## Open: waiting on k
 

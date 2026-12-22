@@ -155,6 +155,7 @@ namespace PdmLite.Test
             Check("With its part, twice", File.Exists(partPath) && used.ContainsKey(partPath) && used[partPath] == 2, string.Join(", ", used));
             Equal("The panel's text", "Released, revision 0|Version 1 is the latest|Part number P-00002",
                 VaultActions.Describe(helper, assemblyPath).Trim().Replace(Environment.NewLine, "|"));
+            WhileOpen(helper, partPath);
         }
 
         /// <summary>The same actions from the menu in File Explorer, on files that are open and files that aren't.</summary>
@@ -190,17 +191,22 @@ namespace PdmLite.Test
             File.WriteAllText(note, "two");
             menu.Run("check-in", note);
             Equal("Explorer: other files need no SOLIDWORKS", 2, helper.Run("status", note).Part("file").Number("latest_version"));
+        }
 
-            // Checked out through Explorer while SOLIDWORKS has it open.
-            menu.Run("status", openPart);
-            _sw.CloseDoc(((IModelDoc2)_sw.GetOpenDocumentByName(openPart)).GetTitle());
-            File.SetAttributes(openPart, FileAttributes.Normal);
-            File.Delete(openPart);
-            menu.Run("get-latest", openPart);
-            new VaultActions(_sw, helper, user).Open(openPart);
-            menu.Run("check-out", openPart);
+        /// <summary>The Explorer menu on a file that SOLIDWORKS has open.</summary>
+        static void WhileOpen(Helper helper, string path)
+        {
+            Robot user = new Robot();
+            MenuActions menu = new MenuActions(helper, user, _sw, null);
+            _sw.CloseAllDocuments(true);
+            File.SetAttributes(path, FileAttributes.Normal);
+            File.Delete(path);
+            menu.Run("get-latest", path);
+            Check("Explorer: get latest brings a file back", File.Exists(path), "");
+            new VaultActions(_sw, helper, user).Open(path);
+            menu.Run("check-out", path);
             Check("Explorer: SOLIDWORKS follows a check-out", !((IModelDoc2)_sw.ActiveDoc).IsOpenedReadOnly(), "");
-            menu.Run("undo-check-out", openPart);
+            menu.Run("undo-check-out", path);
             Check("Explorer: and undoing it", ((IModelDoc2)_sw.ActiveDoc).IsOpenedReadOnly(), "");
         }
 
