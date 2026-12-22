@@ -5,8 +5,8 @@ SOLIDWORKS 2026: does our own add-in load, and do file properties survive being 
 
 It creates its own part, assembly and drawing, so no existing CAD files are needed.
 
-> **Not run in SOLIDWORKS yet.** The code compiles against the SOLIDWORKS 2024 API files and its checks were tried
-> against a stand-in for SOLIDWORKS. `setup.ps1` has not been run on Windows.
+> **Passed on 2026-12-22.** All 92 checks passed in SOLIDWORKS 2026 (34.2.1) with a student licence. It used one simple
+> part, one assembly containing it and one drawing. Nested assemblies and several configurations are still untested.
 
 ## Run it
 
