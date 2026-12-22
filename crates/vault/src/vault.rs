@@ -62,7 +62,12 @@ impl Vault {
         let key = name::key(name);
         let allowed = |tx: &Tx| {
             if let Some((_, taken)) = tx.file(&key)? {
-                return Err(Error::NameTaken(taken));
+                // A deleted file keeps its name, so that recovering it can never fail.
+                return Err(if taken.deleted {
+                    Error::Deleted(taken.name)
+                } else {
+                    Error::NameTaken(taken.name)
+                });
             }
             resolve(tx, None, details.references.as_deref().unwrap_or_default())
         };
@@ -81,14 +86,8 @@ impl Vault {
     /// Reserves a file for the actor's computer and returns the version to work from.
     pub fn check_out(&self, actor: &Actor, name: &str) -> Result<Version> {
         self.db.write(|tx| {
-            let (file, name) = find(tx, name)?;
-            if let Some(held) = tx.checkout(file)? {
-                return Err(Error::CheckedOut {
-                    name,
-                    user: held.user,
-                    computer: held.computer,
-                });
-            }
+            let (file, name) = find_live(tx, name)?;
+            require_free(tx, file, &name)?;
             let (id, version) = find_version(tx, file, &name, None)?;
             tx.insert_checkout(file, actor)?;
             tx.insert_log(actor, "check_out", file, Some(id))?;
@@ -149,17 +148,89 @@ impl Vault {
         })
     }
 
-    pub fn files(&self) -> Result<Vec<FileInfo>> {
-        self.db.read(|tx| tx.files())
+    /// Hides a file without losing anything. Refused while it is checked out or in use.
+    pub fn delete(&self, actor: &Actor, name: &str) -> Result<()> {
+        self.db.write(|tx| {
+            let (file, name) = find_live(tx, name)?;
+            require_free(tx, file, &name)?;
+            if let Some(parent) = tx.current_user(file)? {
+                return Err(Error::StillUsed { name, parent });
+            }
+            tx.set_deleted(file, true)?;
+            tx.insert_log(actor, "delete", file, None)
+        })
     }
 
-    /// A file's name as stored, and who has it checked out.
+    /// Brings back a deleted file with its whole history. What it uses must be recovered first.
+    pub fn recover(&self, actor: &Actor, name: &str) -> Result<()> {
+        self.db.write(|tx| {
+            let (file, name) = find(tx, name)?;
+            match find_live(tx, &name) {
+                Err(Error::Deleted(_)) => {}
+                Err(e) => return Err(e),
+                Ok(_) => return Err(Error::NotDeleted(name)),
+            }
+            for used in tx.references(find_version(tx, file, &name, None)?.0)? {
+                find_live(tx, &used.name)?;
+            }
+            tx.set_deleted(file, false)?;
+            tx.insert_log(actor, "recover", file, None)
+        })
+    }
+
+    pub fn files(&self) -> Result<Vec<FileInfo>> {
+        self.db.read(|tx| tx.files(false))
+    }
+
+    pub fn deleted_files(&self) -> Result<Vec<FileInfo>> {
+        self.db.read(|tx| tx.files(true))
+    }
+
+    /// A file's name as stored, who has it checked out, and whether it is deleted.
     pub fn file(&self, name: &str) -> Result<FileInfo> {
-        let key = name::key(name);
-        self.files()?
-            .into_iter()
-            .find(|file| name::key(&file.name) == key)
+        self.db
+            .read(|tx| tx.file(&name::key(name)))?
+            .map(|(_, info)| info)
             .ok_or_else(|| Error::NoSuchFile(name.to_owned()))
+    }
+
+    /// Everything needed to open a version: the version itself first, then all it was built from,
+    /// at every level. Refused if two versions of one file would be needed.
+    pub fn with_references(
+        &self,
+        name: &str,
+        number: Option<u32>,
+    ) -> Result<Vec<(String, Version)>> {
+        self.db.read(|tx| {
+            let (file, name) = find(tx, name)?;
+            let (id, version) = find_version(tx, file, &name, number)?;
+            let mut ids = vec![id];
+            let mut found = vec![(name, version)];
+            let mut next = 0;
+            while next < ids.len() {
+                for used in tx.references(ids[next])? {
+                    let known = found.iter().find(|(name, _)| *name == used.name);
+                    match known {
+                        Some((_, known)) if known.number == used.version => {}
+                        Some((_, known)) => {
+                            return Err(Error::MixedVersions {
+                                name: used.name,
+                                first: known.number.min(used.version),
+                                second: known.number.max(used.version),
+                            });
+                        }
+                        None => {
+                            let (file, name) = find(tx, &used.name)?;
+                            let (id, version) = find_version(tx, file, &name, Some(used.version))?;
+                            ids.push(id);
+                            found.push((name, version));
+                        }
+                    }
+                }
+                next += 1;
+            }
+            Ok(found)
+        })
     }
 
     /// Every version of a file, newest first.
@@ -229,7 +300,28 @@ impl Vault {
 
 fn find(tx: &Tx, name: &str) -> Result<(i64, String)> {
     tx.file(&name::key(name))?
+        .map(|(id, file)| (id, file.name))
         .ok_or_else(|| Error::NoSuchFile(name.to_owned()))
+}
+
+/// Like `find`, for changes and new references, which a deleted file can't take part in.
+fn find_live(tx: &Tx, name: &str) -> Result<(i64, String)> {
+    match tx.file(&name::key(name))? {
+        None => Err(Error::NoSuchFile(name.to_owned())),
+        Some((_, file)) if file.deleted => Err(Error::Deleted(file.name)),
+        Some((id, file)) => Ok((id, file.name)),
+    }
+}
+
+fn require_free(tx: &Tx, file: i64, name: &str) -> Result<()> {
+    match tx.checkout(file)? {
+        None => Ok(()),
+        Some(held) => Err(Error::CheckedOut {
+            name: name.to_owned(),
+            user: held.user,
+            computer: held.computer,
+        }),
+    }
 }
 
 fn find_version(tx: &Tx, file: i64, name: &str, number: Option<u32>) -> Result<(i64, Version)> {
@@ -258,7 +350,7 @@ fn resolve(tx: &Tx, parent: Option<i64>, references: &[Reference]) -> Result<Vec
     let mut seen = Vec::new();
     let mut resolved = Vec::new();
     for reference in references {
-        let (file, name) = find(tx, &reference.name)?;
+        let (file, name) = find_live(tx, &reference.name)?;
         if Some(file) == parent {
             return Err(Error::SelfReference(name));
         }

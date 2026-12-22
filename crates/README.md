@@ -22,6 +22,7 @@ pdm checkin Bracket.SLDPRT -m "Thicker flange"
 
 pdm history Bracket.SLDPRT
 pdm where-used Bracket.SLDPRT --version 1
+pdm get Frame.SLDASM --version 1 --with-references --to C:\PDMLite\old
 pdm backup D:\backups\2026-12-22
 ```
 
@@ -31,6 +32,8 @@ pdm backup D:\backups\2026-12-22
 - The version recorded for a reference is the one lying beside the assembly, not simply the latest. If that copy has
   changes that aren't in the vault, the check-in is refused.
 - If the last version had references, a check-in must state them again, or say `--uses-nothing`.
+- Deleting only hides a file: `pdm recover` brings it back. Until then its name stays taken. A file can't be deleted
+  while the latest version of something else uses it.
 - Files are read-only unless checked out, and local changes that aren't in the vault are never overwritten.
 
 ## Vault folder

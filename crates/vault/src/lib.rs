@@ -74,6 +74,7 @@ pub struct FileInfo {
     pub uid: String,
     pub name: String,
     pub latest_version: u32,
+    pub deleted: bool,
     pub checkout: Option<Checkout>,
 }
 

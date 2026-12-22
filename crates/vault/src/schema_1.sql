@@ -1,4 +1,4 @@
--- Schema version 1. Never edit this once a real vault exists: add a new migration in db.rs.
+-- Takes an empty database to schema version 1. Never edit this: add a new file and list it in db.rs.
 
 CREATE TABLE files (
     id          INTEGER PRIMARY KEY,
