@@ -110,7 +110,9 @@ namespace PdmLite
         /// <summary>Why an action can't be done on this file, or null if it can.</summary>
         public string Refusal(string action)
         {
-            if (Missing) return Name + " is missing on this computer.";
+            // Getting, checking out and letting go all work without a local copy.
+            if (Missing && (!InVault || (action != "get-latest" && action != "check-out" && action != "undo-check-out")))
+                return Name + " is missing on this computer.";
             if (action == "check-in")
                 return !InVault || HeldHere ? null : Name + " is not checked out on this computer.";
             if (!InVault) return Name + " is not in the vault yet. Check it in to add it.";

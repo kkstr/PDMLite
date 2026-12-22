@@ -31,6 +31,7 @@ treated as agreed.
 | 2026-12-22 | The trial's part, assembly and drawing went through check-in, backup and restore. | They came back byte-for-byte identical. |
 | 2026-12-23 | The daily-use add-in's code passed 33 checks in a hidden SOLIDWORKS 2026 against a temporary vault. | Check-in, check-out, release and open from vault work on a part, an assembly with two instances and a drawing. The menu, panel and installer were not part of that test. |
 | 2026-12-23 | The Explorer menu's actions passed the same hidden SOLIDWORKS test, on open and closed files. | Checking in a closed CAD file from Explorer reads its card. Starting SOLIDWORKS just for that was not part of the test. |
+| 2026-12-23 | The new add-in's actions passed in a hidden SOLIDWORKS: an assembly checked in and released with its parts, and an open file reloaded with a newer version. | Get latest can replace files that are open. The panel, tab and dialogs were only looked at with sample data, outside SOLIDWORKS. |
 
 ## Open: waiting on k
 
