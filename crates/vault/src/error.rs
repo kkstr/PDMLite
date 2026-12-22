@@ -1,0 +1,83 @@
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::Checksum;
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("\"{name}\" can't be used as a file name: {reason}")]
+    InvalidName { name: String, reason: &'static str },
+    #[error("there is already a file called \"{0}\" in the vault")]
+    NameTaken(String),
+    #[error("there is no file called \"{0}\" in the vault")]
+    NoSuchFile(String),
+    #[error("\"{name}\" has no version {number}")]
+    NoSuchVersion { name: String, number: u32 },
+
+    #[error("\"{name}\" is already checked out by {user} on {computer}")]
+    CheckedOut {
+        name: String,
+        user: String,
+        computer: String,
+    },
+    #[error("\"{0}\" is not checked out")]
+    NotCheckedOut(String),
+
+    #[error("\"{0}\" can't reference itself")]
+    SelfReference(String),
+    #[error("\"{0}\" is listed as a reference more than once; use a quantity instead")]
+    DuplicateReference(String),
+    #[error("the quantity for \"{0}\" must be at least 1")]
+    ZeroQuantity(String),
+    #[error(
+        "the last version of \"{0}\" had references, so this check-in must say what it references now"
+    )]
+    ReferencesNotStated(String),
+
+    #[error("the content received (checksum {actual}) is not what was sent (checksum {expected})")]
+    ChecksumMismatch {
+        expected: Checksum,
+        actual: Checksum,
+    },
+    #[error("stored file {} is {problem}", path.display())]
+    Damaged {
+        path: PathBuf,
+        problem: &'static str,
+    },
+    #[error("the finished copy did not pass its check: {0}")]
+    BadCopy(String),
+
+    #[error("{} is not a vault", .0.display())]
+    NotAVault(PathBuf),
+    #[error("{} is not a vault backup", .0.display())]
+    NotABackup(PathBuf),
+    #[error("{} is a backup; restore it to a new folder before using it", .0.display())]
+    IsABackup(PathBuf),
+    #[error("{} already exists and is not an empty folder", .0.display())]
+    DestinationInUse(PathBuf),
+    #[error(
+        "this vault was made by a newer version of PDMLite (schema {found}, this one knows {known})"
+    )]
+    TooNew { found: u32, known: u32 },
+
+    #[error("database: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("{context}: {source}")]
+    Io { context: String, source: io::Error },
+}
+
+/// Attaches the path to an I/O error, which on its own never says which file it was about.
+pub(crate) trait IoContext<T> {
+    fn at(self, path: &Path) -> Result<T>;
+}
+
+impl<T> IoContext<T> for io::Result<T> {
+    fn at(self, path: &Path) -> Result<T> {
+        self.map_err(|source| Error::Io {
+            context: path.display().to_string(),
+            source,
+        })
+    }
+}

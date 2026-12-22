@@ -1,0 +1,127 @@
+//! File contents, kept as plain files named by checksum. Stored files are only ever added.
+
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use tempfile::NamedTempFile;
+
+use crate::checksum::{self, Checksum};
+use crate::error::{Error, IoContext, Result};
+
+pub(crate) struct Store {
+    objects: PathBuf,
+    incoming: PathBuf,
+}
+
+impl Store {
+    pub fn at(root: &Path) -> Self {
+        Self {
+            objects: root.join("objects"),
+            incoming: root.join("incoming"),
+        }
+    }
+
+    pub fn create(root: &Path) -> Result<Self> {
+        let store = Self::at(root);
+        fs::create_dir(&store.objects).at(&store.objects)?;
+        fs::create_dir(&store.incoming).at(&store.incoming)?;
+        sync_dir(root)?;
+        Ok(store)
+    }
+
+    fn path(&self, checksum: &Checksum) -> PathBuf {
+        let name = checksum.to_string();
+        self.objects.join(&name[..2]).join(name)
+    }
+
+    /// Stores content and returns only once it is safely on disk under its checksum.
+    /// Being interrupted at any point leaves at worst an unused file.
+    pub fn insert(
+        &self,
+        content: impl Read,
+        expected: Option<&Checksum>,
+    ) -> Result<(Checksum, u64)> {
+        let mut temp = NamedTempFile::new_in(&self.incoming).at(&self.incoming)?;
+        let (checksum, length) =
+            checksum::copy(content, &mut temp).map_err(|source| Error::Io {
+                context: "copying the file into the vault".into(),
+                source,
+            })?;
+        if let Some(&expected) = expected
+            && expected != checksum
+        {
+            return Err(Error::ChecksumMismatch {
+                expected,
+                actual: checksum,
+            });
+        }
+        temp.as_file().sync_all().at(temp.path())?;
+        if let Some(problem) = examine(temp.path(), &checksum)? {
+            return Err(Error::Damaged {
+                path: temp.path().to_owned(),
+                problem,
+            });
+        }
+
+        let path = self.path(&checksum);
+        // Identical content is stored once. If the copy already there is damaged, this replaces it.
+        if examine(&path, &checksum)?.is_some() {
+            let folder = path.parent().expect("objects are always in a subfolder");
+            fs::create_dir_all(folder).at(folder)?;
+            temp.persist(&path).map_err(|e| e.error).at(&path)?;
+            sync_dir(folder)?;
+        }
+        // Also done for content that was already there: an earlier, interrupted insert may have
+        // created the subfolder without getting this far.
+        sync_dir(&self.objects)?;
+        Ok((checksum, length))
+    }
+
+    pub fn open(&self, checksum: &Checksum) -> Result<File> {
+        let path = self.path(checksum);
+        match File::open(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(Error::Damaged {
+                path,
+                problem: "missing",
+            }),
+            other => other.at(&path),
+        }
+    }
+
+    /// Copies stored content out. On an error, whatever reached `to` must be thrown away.
+    pub fn read(&self, checksum: &Checksum, to: impl Write) -> Result<()> {
+        let path = self.path(checksum);
+        let (actual, _) = checksum::copy(self.open(checksum)?, to).at(&path)?;
+        if actual != *checksum {
+            return Err(Error::Damaged {
+                path,
+                problem: "damaged",
+            });
+        }
+        Ok(())
+    }
+
+    /// Re-reads a stored file in full. Returns what is wrong with it, if anything.
+    pub fn check(&self, checksum: &Checksum) -> Result<Option<Error>> {
+        let path = self.path(checksum);
+        Ok(examine(&path, checksum)?.map(|problem| Error::Damaged { path, problem }))
+    }
+}
+
+fn examine(path: &Path, expected: &Checksum) -> Result<Option<&'static str>> {
+    let file = match File::open(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Some("missing")),
+        other => other.at(path)?,
+    };
+    let (actual, _) = Checksum::of(file).at(path)?;
+    Ok((actual != *expected).then_some("damaged"))
+}
+
+/// Makes a new or renamed entry in a folder survive a power cut. Windows has no equivalent.
+pub(crate) fn sync_dir(path: &Path) -> Result<()> {
+    if cfg!(unix) {
+        File::open(path).and_then(|dir| dir.sync_all()).at(path)?;
+    }
+    Ok(())
+}

@@ -1,0 +1,348 @@
+//! Command line for the vault. It works on the vault folder directly; there is no server yet.
+
+mod working;
+
+use std::env;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::{Context, Result, bail};
+use clap::{Args, Parser, Subcommand};
+use vault::{Actor, CheckIn, Health, Reference, UsedVersion, Vault, Version};
+
+#[derive(Parser)]
+#[command(
+    name = "pdm",
+    version,
+    about = "PDMLite: a personal vault for CAD files"
+)]
+struct Cli {
+    /// The vault folder
+    #[arg(long, env = "PDM_VAULT", global = true)]
+    vault: Option<PathBuf>,
+    /// Who to record in the history [default: the signed-in user]
+    #[arg(long, env = "PDM_USER", global = true)]
+    user: Option<String>,
+    /// Which computer holds check-outs [default: this computer's name]
+    #[arg(long, env = "PDM_COMPUTER", global = true)]
+    computer: Option<String>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Make a new, empty vault
+    Init,
+    /// Add a new file to the vault as version 1
+    Add {
+        file: PathBuf,
+        #[command(flatten)]
+        details: Details,
+    },
+    /// Reserve a file for this computer and get an editable copy
+    Checkout {
+        name: String,
+        /// Working folder to put it in
+        #[arg(long, default_value = ".")]
+        to: PathBuf,
+    },
+    /// Store an edited file as the next version and let go of it
+    Checkin {
+        file: PathBuf,
+        #[command(flatten)]
+        details: Details,
+    },
+    /// Let go of a file without storing a new version (the local copy is left alone)
+    UndoCheckout {
+        name: String,
+        /// Also release a file held by another computer, whose edits can then not be checked in
+        #[arg(long)]
+        force: bool,
+    },
+    /// Get a read-only copy of a version
+    Get {
+        name: String,
+        /// Version number [default: the latest]
+        #[arg(long)]
+        version: Option<u32>,
+        /// Working folder to put it in
+        #[arg(long, default_value = ".")]
+        to: PathBuf,
+    },
+    /// List the files in the vault
+    List,
+    /// Show every version of a file
+    History { name: String },
+    /// Show what a version was built from
+    Uses {
+        name: String,
+        #[arg(long)]
+        version: Option<u32>,
+    },
+    /// Show which assemblies and drawings were built from a version
+    WhereUsed {
+        name: String,
+        #[arg(long)]
+        version: Option<u32>,
+    },
+    /// Show the change log
+    Log,
+    /// Re-read every stored file and report any damage
+    Verify,
+    /// Make a complete, checked copy of the vault in a new folder
+    Backup { to: PathBuf },
+    /// Turn a backup into a new vault folder (set by --vault)
+    Restore { backup: PathBuf },
+}
+
+#[derive(Args)]
+struct Details {
+    /// What changed
+    #[arg(long, short = 'm', default_value = "")]
+    comment: String,
+    /// A file this one uses, as NAME, NAME:VERSION, NAME*QUANTITY or NAME:VERSION*QUANTITY.
+    /// Without a version, the copy beside the file decides; with no copy there, the latest is used.
+    #[arg(long, value_name = "REFERENCE", value_parser = parse_reference)]
+    uses: Vec<Reference>,
+    /// State that this version uses no other files
+    #[arg(long, conflicts_with = "uses")]
+    uses_nothing: bool,
+}
+
+/// `:` and `*` can't appear in Windows file names, so they are safe as separators.
+fn parse_reference(text: &str) -> Result<Reference, String> {
+    let number = |text: &str| {
+        text.parse::<u32>()
+            .ok()
+            .filter(|&n| n > 0)
+            .ok_or_else(|| format!("\"{text}\" is not a whole number above 0"))
+    };
+    let (rest, quantity) = match text.rsplit_once('*') {
+        Some((rest, quantity)) => (rest, number(quantity)?),
+        None => (text, 1),
+    };
+    let (name, version) = match rest.rsplit_once(':') {
+        Some((name, version)) => (name, Some(number(version)?)),
+        None => (rest, None),
+    };
+    Ok(Reference {
+        name: name.to_owned(),
+        version,
+        quantity,
+    })
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<ExitCode> {
+    let root = cli
+        .vault
+        .context("say which vault to use with --vault or the PDM_VAULT variable")?;
+    match &cli.command {
+        Command::Init => {
+            Vault::create(&root)?;
+            println!("Created an empty vault in {}", root.display());
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Restore { backup } => {
+            let health = Vault::restore(backup, &root)?;
+            println!(
+                "Restored to {}. All {} stored files were checked",
+                root.display(),
+                health.files_checked
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
+        _ => {}
+    }
+
+    let vault = Vault::open(&root)?;
+    let actor = || actor(cli.user.clone(), cli.computer.clone());
+    match cli.command {
+        Command::Init | Command::Restore { .. } => unreachable!("handled above"),
+        Command::Add { file, details } => {
+            let details = check_in_details(&vault, &file, details)?;
+            let version = vault.add(&actor()?, file_name(&file)?, open(&file)?, &details)?;
+            finish_check_in(&file, &version)?;
+        }
+        Command::Checkin { file, details } => {
+            let details = check_in_details(&vault, &file, details)?;
+            let version = vault.check_in(&actor()?, file_name(&file)?, open(&file)?, &details)?;
+            finish_check_in(&file, &version)?;
+        }
+        Command::Checkout { name, to } => {
+            let actor = actor()?;
+            let name = vault.file(&name)?.name;
+            // Checked first, so that a refusal doesn't leave the file checked out.
+            working::check_replaceable(&vault, &name, &to.join(&name))?;
+            let version = vault.check_out(&actor, &name)?;
+            match working::place(&vault, &name, &version, &to, true) {
+                Ok(path) => println!(
+                    "Checked out version {} to {}",
+                    version.number,
+                    path.display()
+                ),
+                Err(e) => {
+                    vault
+                        .undo_check_out(&actor, &name, false)
+                        .with_context(|| format!("{name} is still checked out, after: {e:#}"))?;
+                    return Err(e);
+                }
+            }
+        }
+        Command::UndoCheckout { name, force } => {
+            vault.undo_check_out(&actor()?, &name, force)?;
+            println!("{name} is no longer checked out. Any local copy was left as it is");
+        }
+        Command::Get { name, version, to } => {
+            let file = vault.file(&name)?;
+            let version = vault.version(&name, version)?;
+            let computer = actor()?.computer;
+            let held_here = file.checkout.is_some_and(|c| c.computer == computer);
+            let path = working::place(&vault, &file.name, &version, &to, held_here)?;
+            println!("Got version {} as {}", version.number, path.display());
+        }
+        Command::List => {
+            for file in vault.files()? {
+                let held = file.checkout.map_or(String::new(), |c| {
+                    format!("  checked out by {} on {}", c.user, c.computer)
+                });
+                println!("{}  v{}{held}", file.name, file.latest_version);
+            }
+        }
+        Command::History { name } => {
+            for v in vault.history(&name)? {
+                println!(
+                    "v{}  {}  {} on {}  {} bytes  {}",
+                    v.number, v.at, v.user, v.computer, v.size, v.comment
+                );
+            }
+        }
+        Command::Uses { name, version } => print_used(vault.references(&name, version)?),
+        Command::WhereUsed { name, version } => print_used(vault.where_used(&name, version)?),
+        Command::Log => {
+            for entry in vault.log(0)? {
+                let version = entry.version.map_or(String::new(), |v| format!(" v{v}"));
+                println!(
+                    "{}  {}  {} on {}  {}  {}{version}",
+                    entry.seq, entry.at, entry.user, entry.computer, entry.action, entry.file_name
+                );
+            }
+        }
+        Command::Verify => return Ok(report(&vault.verify()?)),
+        Command::Backup { to } => {
+            let health = vault.back_up(&to)?;
+            println!(
+                "Backed up to {}. All {} stored files were checked",
+                to.display(),
+                health.files_checked
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn actor(user: Option<String>, computer: Option<String>) -> Result<Actor> {
+    let user = user
+        .or_else(|| env::var("USERNAME").ok())
+        .or_else(|| env::var("USER").ok())
+        .context("couldn't tell who you are; use --user")?;
+    let computer =
+        computer.unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
+    Ok(Actor { user, computer })
+}
+
+fn file_name(path: &Path) -> Result<&str> {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .with_context(|| format!("{} is not a usable file name", path.display()))
+}
+
+fn open(path: &Path) -> Result<File> {
+    File::open(path).with_context(|| format!("opening {}", path.display()))
+}
+
+fn check_in_details(vault: &Vault, file: &Path, details: Details) -> Result<CheckIn> {
+    let mut uses = details.uses;
+    for reference in &mut uses {
+        // A reference should record the version that was really used, which is the one on disk.
+        let beside = file.with_file_name(&reference.name);
+        if reference.version.is_none() && beside.try_exists()? {
+            let Some(version) = working::matching_version(vault, &reference.name, &beside)? else {
+                bail!(
+                    "{} has changes that are not in the vault. Check it in first, or give the \
+                     version that was used, as \"{}:VERSION\"",
+                    beside.display(),
+                    reference.name
+                );
+            };
+            reference.version = Some(version.number);
+        }
+    }
+    Ok(CheckIn {
+        comment: details.comment,
+        // Taken before the copy, so a file that is saved again halfway through is refused.
+        expected: Some(working::checksum(file)?),
+        references: (details.uses_nothing || !uses.is_empty()).then_some(uses),
+    })
+}
+
+/// The version is safely stored by now, so trouble with the local copy is only a warning.
+fn finish_check_in(file: &Path, version: &Version) -> Result<()> {
+    println!("Stored {} as version {}", file_name(file)?, version.number);
+    if let Err(e) = working::set_writable(file, false) {
+        eprintln!("warning: {e:#}");
+    }
+    Ok(())
+}
+
+fn print_used(used: Vec<UsedVersion>) {
+    for u in used {
+        println!("{}  v{}  x{}", u.name, u.version, u.quantity);
+    }
+}
+
+fn report(health: &Health) -> ExitCode {
+    println!("Checked {} stored files", health.files_checked);
+    if health.problems.is_empty() {
+        println!("No problems found");
+        return ExitCode::SUCCESS;
+    }
+    for problem in &health.problems {
+        eprintln!("PROBLEM: {problem}");
+    }
+    ExitCode::FAILURE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_line_is_well_formed() {
+        <Cli as clap::CommandFactory>::command().debug_assert();
+    }
+
+    #[test]
+    fn reads_references() {
+        let parsed = |text| parse_reference(text).map(|r| (r.name, r.version, r.quantity));
+        let part = || "Part 1.SLDPRT".to_owned();
+        assert_eq!(parsed("Part 1.SLDPRT"), Ok((part(), None, 1)));
+        assert_eq!(parsed("Part 1.SLDPRT:3"), Ok((part(), Some(3), 1)));
+        assert_eq!(parsed("Part 1.SLDPRT*4"), Ok((part(), None, 4)));
+        assert_eq!(parsed("Part 1.SLDPRT:3*4"), Ok((part(), Some(3), 4)));
+        for bad in ["a:", "a:x", "a:0", "a*0", "a*-1", "a*2:3"] {
+            assert!(parse_reference(bad).is_err(), "{bad}");
+        }
+    }
+}
