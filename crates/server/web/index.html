@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDMLite</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header hidden>
+  <a class="brand" href="#/">PDMLite</a>
+  <input id="search" type="search" placeholder="Search names, part numbers and data cards" aria-label="Search">
+  <nav><a href="#/log">Changes</a> <a href="#/deleted">Deleted</a> <button id="sign-out" type="button">Forget key</button></nav>
+</header>
+<form id="sign-in" hidden>
+  <h1>PDMLite</h1>
+  <label for="key">Key for this computer</label>
+  <input id="key" type="password" autocomplete="off" required>
+  <button>Open the vault</button>
+  <p>Make one on the server with <code>pdm key-add NAME --read-only</code>. This page only reads, so a read-only key is enough. The key is remembered in this browser until you choose Forget key.</p>
+</form>
+<p id="message" role="alert" hidden></p>
+<main></main>
+</body>
+</html>

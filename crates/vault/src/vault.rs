@@ -1,6 +1,6 @@
 //! The rules: who may do what to a file, and in which order things reach the disk.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -292,6 +292,29 @@ impl Vault {
 
     pub fn files(&self) -> Result<Vec<FileInfo>> {
         self.db.read(|tx| tx.files(false))
+    }
+
+    /// Files, not deleted, in which every word of `text` appears somewhere in the name, folder, part
+    /// number or latest data card. Upper and lower case count as the same, in any alphabet.
+    pub fn search(&self, text: &str) -> Result<Vec<FileInfo>> {
+        let text = text.to_lowercase();
+        let (mut files, values) = self
+            .db
+            .read(|tx| Ok((tx.files(false)?, tx.latest_card_values()?)))?;
+        let mut cards: HashMap<String, String> = HashMap::new();
+        for (uid, value) in values {
+            // The line break keeps a word from matching across two fields.
+            let card = cards.entry(uid).or_default();
+            card.push('\n');
+            card.push_str(&value.to_lowercase());
+        }
+        files.retain(|file| {
+            let number = file.part_number.as_deref().unwrap_or_default();
+            let card = cards.get(&file.uid).map_or("", String::as_str);
+            let about = format!("{}\n{}\n{number}", file.name, file.folder).to_lowercase() + card;
+            text.split_whitespace().all(|word| about.contains(word))
+        });
+        Ok(files)
     }
 
     pub fn deleted_files(&self) -> Result<Vec<FileInfo>> {

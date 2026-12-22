@@ -388,3 +388,38 @@ fn workflow_and_cards_work_over_the_network() {
         2
     );
 }
+
+#[test]
+fn the_web_page_is_served_but_the_vault_behind_it_needs_a_key() {
+    let s = start();
+    for (path, kind) in [
+        ("/", "text/html"),
+        ("/app.js", "text/javascript"),
+        ("/style.css", "text/css"),
+    ] {
+        let reply = ureq::get(format!("http://{}{path}", s.address))
+            .call()
+            .unwrap();
+        let header = |name| {
+            reply
+                .headers()
+                .get(name)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert!(header("content-type").starts_with(kind));
+        assert!(header("content-security-policy").contains("default-src 'none'"));
+    }
+    let body = upload(
+        json!({"checksum": sum(b"x"), "card": {"Material": "St\u{e5}l"}}),
+        b"x",
+    );
+    s.json("POST", "/files/a/add", &body);
+    assert_eq!(
+        s.json("GET", "/files?search=ST%C3%85L", b"").1[0]["name"],
+        "a"
+    );
+    assert_eq!(s.send("", "GET", "/api/v1/files?search=x", b"").0, 401);
+}

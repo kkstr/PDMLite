@@ -188,6 +188,18 @@ impl Tx<'_> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Every filled-in card value of each file's latest version, with the file's uid.
+    pub fn latest_card_values(&self) -> Result<Vec<(String, String)>> {
+        let mut query = self.0.prepare(
+            "SELECT f.uid, c.value
+             FROM files f JOIN versions v ON v.file_id = f.id
+             JOIN card_values c ON c.version_id = v.id
+             WHERE v.number = (SELECT max(number) FROM versions WHERE file_id = f.id)",
+        )?;
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Gives a file the next free part number.
     pub fn number_part(&self, file: i64) -> Result<()> {
         self.0.execute(

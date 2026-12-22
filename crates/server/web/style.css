@@ -1,0 +1,40 @@
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#f4f5f3, #17191b);
+  --panel: light-dark(#ffffff, #1f2225);
+  --text: light-dark(#1d2326, #e4e7e6);
+  --quiet: light-dark(#5b666b, #9aa5a9);
+  --line: light-dark(#d8dcda, #363b3f);
+  --accent: light-dark(#0b5f83, #6fbfe0);
+  --warn: light-dark(#a3341f, #f0937f);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+button, input { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 6px 10px; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+header { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+header nav { display: flex; gap: 16px; align-items: center; }
+.brand { font-weight: 650; color: var(--text); }
+#search { flex: 1 1 240px; max-width: 520px; }
+#sign-in { max-width: 420px; margin: 12vh auto 0; padding: 0 20px; display: grid; gap: 10px; }
+#sign-in p { color: var(--quiet); }
+#message { margin: 16px 20px 0; padding: 10px 14px; border: 1px solid var(--warn); border-radius: 4px; color: var(--warn); }
+main { padding: 20px; max-width: 1200px; margin: 0 auto; }
+h1 { font-size: 22px; margin: 0 0 4px; overflow-wrap: anywhere; }
+h2 { font-size: 15px; margin: 28px 0 8px; }
+.quiet { color: var(--quiet); }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; background: var(--panel); border: 1px solid var(--line); }
+th, td { text-align: left; padding: 7px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+tr:last-child > * { border-bottom: 0; }
+thead th { color: var(--quiet); font-weight: 500; white-space: nowrap; }
+td.fixed { white-space: nowrap; font-variant-numeric: tabular-nums; }
+tr.current { box-shadow: inset 3px 0 var(--accent); }
+.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 0 28px; align-items: start; }
+.columns > * { min-width: 0; }
+.card th { width: 160px; color: var(--quiet); font-weight: 500; }
+.held { color: var(--warn); }

@@ -59,6 +59,18 @@ pub fn app(vault: PathBuf) -> Router {
         .route("/files/{name}/reinstate", change_state(Action::Reinstate))
         .route("/log", get(log));
     Router::new()
+        .route(
+            "/",
+            get(|| page("text/html", include_str!("../web/index.html"))),
+        )
+        .route(
+            "/app.js",
+            get(|| page("text/javascript", include_str!("../web/app.js"))),
+        )
+        .route(
+            "/style.css",
+            get(|| page("text/css", include_str!("../web/style.css"))),
+        )
         .route("/health", get(health))
         .nest("/api/v1", api)
         .with_state(Root::from(vault))
@@ -150,6 +162,25 @@ impl FromRequestParts<Root> for Caller {
     }
 }
 
+/// Part of the web page. It holds no vault data, so it needs no key.
+async fn page(kind: &str, content: &'static str) -> impl IntoResponse {
+    let headers = [
+        (header::CONTENT_TYPE, format!("{kind}; charset=utf-8")),
+        // Always ask again, so that a new server version is never shown with an old page.
+        (header::CACHE_CONTROL, "no-cache".to_owned()),
+        // The browser refuses scripts and requests from anywhere but this server, so that text in
+        // the vault could not misuse the key even if the page had a mistake in it.
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
+             img-src 'self' data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+                .to_owned(),
+        ),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+    ];
+    (headers, content)
+}
+
 async fn health(State(root): State<Root>) -> Result<&'static str, Failure> {
     with_vault(root, |_| Ok("ok")).await
 }
@@ -158,6 +189,7 @@ async fn health(State(root): State<Root>) -> Result<&'static str, Failure> {
 struct FilesQuery {
     #[serde(default)]
     deleted: bool,
+    search: Option<String>,
 }
 
 async fn files(
@@ -168,6 +200,8 @@ async fn files(
     with_vault(root, move |vault| {
         Ok(Json(if query.deleted {
             vault.deleted_files()?
+        } else if let Some(text) = query.search {
+            vault.search(&text)?
         } else {
             vault.files()?
         }))

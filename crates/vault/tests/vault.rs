@@ -969,3 +969,49 @@ fn folders_are_only_for_browsing() {
     assert_eq!(v.move_to(&pc(), "a", "").unwrap(), "");
     assert_eq!(v.file("a").unwrap().folder, "");
 }
+
+#[test]
+fn search_covers_names_numbers_folders_and_the_latest_card() {
+    let f = fixture();
+    let v = &f.vault;
+    v.add(
+        &pc(),
+        "Bærearm.SLDPRT",
+        &b"1"[..],
+        &card(&[("Material", "Stål S355")]),
+    )
+    .unwrap();
+    v.add(
+        &pc(),
+        "Plate.SLDPRT",
+        &b"2"[..],
+        &card(&[("Material", "Brass")]),
+    )
+    .unwrap();
+    v.move_to(&pc(), "Plate.SLDPRT", "Projects/Frame").unwrap();
+    v.check_out(&pc(), "Plate.SLDPRT").unwrap();
+    v.check_in(
+        &pc(),
+        "Plate.SLDPRT",
+        &b"3"[..],
+        &card(&[("Material", "Copper")]),
+    )
+    .unwrap();
+    let found = |text| {
+        let files = v.search(text).unwrap().into_iter();
+        files.map(|file| file.name).collect::<Vec<_>>()
+    };
+    for text in ["BÆREARM", "stål", "s355 bære", "P-00001"] {
+        assert_eq!(found(text), ["Bærearm.SLDPRT"], "{text}");
+    }
+    for text in ["copper", "frame plate", "p-00002"] {
+        assert_eq!(found(text), ["Plate.SLDPRT"], "{text}");
+    }
+    assert_eq!(found("sldprt").len(), 2);
+    for text in ["brass", "stål copper", "%"] {
+        assert!(found(text).is_empty(), "{text}");
+    }
+    v.undo_check_out(&pc(), "Plate.SLDPRT", true).unwrap_err();
+    v.delete(&pc(), "Plate.SLDPRT").unwrap();
+    assert!(found("copper").is_empty());
+}

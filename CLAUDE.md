@@ -4,10 +4,10 @@ A personal, SOLIDWORKS PDM-style vault: a Rust server on Linux, with a Windows h
 SOLIDWORKS add-in. The owner, k, is an automotive mechanical design engineer who uses PDM daily,
 so PDM and CAD terms need no explaining, but software choices do.
 
-**Current stage: build steps 1 (SOLIDWORKS trial), 2 (vault core) and 3 (workflow, revisions and data cards) are done.
-Step 4, the web page, is next.** The Rust
+**Current stage: build steps 1 (SOLIDWORKS trial), 2 (vault core), 3 (workflow, revisions and data cards) and
+4 (web page, view-only) are done. Step 5, the add-in for daily use, is next.** The Rust
 code is in `crates/` (see `crates/README.md`): `vault` is the core library, `pdm` the command line and
-`server` a first version of the server's API, with no web page yet. The trial add-in is in `trial/solidworks-addin`, and k builds and runs it on
+`server` the server, with its API and web page. The trial add-in is in `trial/solidworks-addin`, and k builds and runs it on
 Windows with `Install.cmd`.
 
 ```

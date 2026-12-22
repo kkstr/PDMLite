@@ -123,7 +123,7 @@ The notes also rule out employer or customer files on this hardware without writ
 1. **SOLIDWORKS trial.** A small Windows test reads and writes properties and lists an assembly’s references. Done when a real part, assembly and drawing survive the round trip. **Passed on 2026-12-22**, with files the trial made itself. The add-in and its steps are in [trial/solidworks-addin](../trial/solidworks-addin/README.md).
 2. **Vault core.** Check-in, check-out, versions, references, backup and restore, driven from a command line. Done when a restored backup matches the original. Started before the trial result, as k asked. The code is in [crates](../crates/README.md).
 3. **Workflow, revisions and data cards.** Done when a part can go through release, minor edit and new revision with the right numbers. **Built on 2026-12-22**, with card values typed in until the add-in reads them.
-4. **Web page.** Browse, search and view history.
+4. **Web page.** Browse, search and view history. **Built on 2026-12-22**, view-only: changes are made from the command line and, later, the add-in.
 5. **SOLIDWORKS add-in.** Daily use without leaving SOLIDWORKS.
 
 Use copies of files until step 2 has passed its restore test.
