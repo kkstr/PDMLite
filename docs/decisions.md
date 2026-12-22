@@ -13,7 +13,14 @@ treated as agreed.
 | 2026-12-22 | SOLIDWORKS will be the 2026 student version. k is currently enrolled. | Properties are read and written through SOLIDWORKS itself, because a Document Manager key for students is unconfirmed. Test only with new parts or throwaway copies, because student saves are watermarked permanently. |
 | 2026-12-22 | No ERP connection for now, but make provisions for one. | Write no ERP code. Keep the four provisions under "Room for an ERP later" in the [spec](spec.md). |
 | 2026-12-22 | The planned Dell runs the vault, k's automation and the AI agents together. | The vault must share memory and disk with them. Agents still reach it only through its API. |
-| 2026-12-22 | Start the Rust code now. | The vault core (build step 2) goes ahead without waiting for the SOLIDWORKS trial result. The trial still has to be run. |
+| 2026-12-22 | Start the Rust code now. | The vault core (build step 2) goes ahead without waiting for the SOLIDWORKS trial result. The trial was run later the same day and passed. |
+
+## Found out by testing
+
+| Date | Result | What it means for the build |
+| --- | --- | --- |
+| 2026-12-22 | The SOLIDWORKS trial passed all 92 checks on k's PC: SOLIDWORKS 2026 (34.2.1), student licence. | A C# add-in loads in the student version. It can write, change and delete properties on parts, assemblies and drawings, and list the files they use. |
+| 2026-12-22 | The trial's part, assembly and drawing went through check-in, backup and restore. | They came back byte-for-byte identical. |
 
 ## Open: waiting on k
 
