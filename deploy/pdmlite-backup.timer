@@ -1,0 +1,10 @@
+[Unit]
+Description=PDMLite nightly backup
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+# If the machine was off at that time, run as soon as it is back on.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

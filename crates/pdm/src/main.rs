@@ -1,12 +1,15 @@
 //! Command line for the vault. It works on the vault folder directly; there is no server yet.
 
+mod rotate;
+
 use std::env;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{self, ExitCode};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
+use jiff::Timestamp;
 use vault::{
     Action, Actor, CARD_FIELDS, Card, CheckIn, Health, Reference, UsedVersion, Vault, Version,
 };
@@ -139,6 +142,23 @@ enum Command {
     Verify,
     /// Make a complete, checked copy of the vault in a new folder
     Backup { to: PathBuf },
+    /// Mark a folder or drive as the place for regular backups
+    BackupPrepare { folder: PathBuf },
+    /// Make a dated backup in a prepared folder, then remove the oldest ones
+    BackupRotate {
+        folder: PathBuf,
+        /// How many backups to keep
+        #[arg(long, default_value_t = 14, value_parser = clap::value_parser!(u16).range(1..))]
+        keep: u16,
+    },
+    /// Run a command and record how it went, so that the web page can warn about failures
+    RunJob {
+        /// backup, verify or cloud
+        #[arg(value_parser = ["backup", "verify", "cloud"])]
+        name: String,
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
     /// Turn a backup into a new vault folder (set by --vault)
     Restore { backup: PathBuf },
 }
@@ -218,13 +238,26 @@ fn run(cli: Cli) -> Result<ExitCode> {
             );
             return Ok(ExitCode::SUCCESS);
         }
+        Command::BackupPrepare { folder } => {
+            rotate::prepare(folder)?;
+            println!("{} is ready for backups", folder.display());
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::RunJob { name, command } => return run_job(&root, name, command),
         _ => {}
     }
 
     let vault = Vault::open(&root)?;
     let actor = || actor(cli.user.clone(), cli.computer.clone());
     match cli.command {
-        Command::Init | Command::Restore { .. } => unreachable!("handled above"),
+        Command::BackupRotate { folder, keep } => {
+            let made = rotate::run(&vault, &folder, keep.into(), Timestamp::now())?;
+            println!("Backed up to {}", made.display());
+        }
+        Command::Init
+        | Command::Restore { .. }
+        | Command::BackupPrepare { .. }
+        | Command::RunJob { .. } => unreachable!("handled above"),
         Command::Add { file, details } => {
             let details = check_in_details(&vault, &file, details)?;
             let version = vault.add(&actor()?, file_name(&file)?, open(&file)?, &details)?;
@@ -400,6 +433,43 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Doesn't open the vault, because a job must be able to report that the vault can't be opened.
+fn run_job(vault: &Path, name: &str, command: &[String]) -> Result<ExitCode> {
+    if !vault.is_dir() {
+        bail!("there is no vault folder at {}", vault.display());
+    }
+    let (error, code) = match process::Command::new(&command[0])
+        .args(&command[1..])
+        .stderr(process::Stdio::piped())
+        .spawn()
+        .and_then(process::Child::wait_with_output)
+    {
+        Err(e) => (Some(format!("{} could not start: {e}", command[0])), 1),
+        Ok(output) => {
+            let text = String::from_utf8_lossy(&output.stderr);
+            eprint!("{text}");
+            if output.status.success() {
+                (None, 0)
+            } else {
+                // The end is where programs say what went wrong.
+                let mut last: Vec<_> = text.trim().lines().rev().take(3).collect();
+                last.reverse();
+                let reason = if last.is_empty() {
+                    output.status.to_string()
+                } else {
+                    last.join(" ").chars().take(500).collect()
+                };
+                (Some(reason), output.status.code().unwrap_or(1))
+            }
+        }
+    };
+    if let Some(error) = &error {
+        eprintln!("{name} failed: {error}");
+    }
+    vault::jobs::record(vault, name, Timestamp::now(), error)?;
+    Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
 }
 
 fn actor(user: Option<String>, computer: Option<String>) -> Result<Actor> {

@@ -174,10 +174,18 @@ function report(error) {
   $("#message").hidden = false;
 }
 
+/// Failed or overdue backups show on every page, because nobody goes looking for them.
+async function showWarnings() {
+  const warnings = saved.key ? await load("/warnings").catch(() => []) : [];
+  $("#warnings").replaceChildren(...warnings.map((text) => el("li", {}, text)));
+  $("#warnings").hidden = !warnings.length;
+}
+
 let latest = 0;
 async function show() {
   const turn = ++latest;
   $("#message").hidden = true;
+  showWarnings();
   if (!saved.key) return report(new NeedKey());
   $("#sign-in").hidden = true;
   $("header").hidden = false;

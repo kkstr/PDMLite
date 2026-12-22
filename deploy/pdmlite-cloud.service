@@ -1,0 +1,20 @@
+[Unit]
+Description=PDMLite encrypted cloud copy
+# Does nothing until the cloud copy is set up. See deploy/README.md.
+ConditionPathExists=/etc/pdmlite-cloud.conf
+After=pdmlite-backup.service
+
+[Service]
+Type=oneshot
+User=pdmlite
+Group=pdmlite
+EnvironmentFile=/etc/pdmlite.conf
+EnvironmentFile=/etc/pdmlite-cloud.conf
+Environment=RESTIC_CACHE_DIR=/var/cache/pdmlite
+CacheDirectory=pdmlite
+ExecStart=/usr/local/bin/pdm run-job cloud -- /usr/local/lib/pdmlite/cloud.sh
+Nice=10
+IOSchedulingClass=idle
+ProtectSystem=full
+PrivateTmp=true
+NoNewPrivileges=true

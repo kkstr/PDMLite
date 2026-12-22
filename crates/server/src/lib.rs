@@ -25,6 +25,7 @@ type Root = Arc<FsPath>;
 pub fn app(vault: PathBuf) -> Router {
     let api = Router::new()
         .route("/me", get(me))
+        .route("/warnings", get(warnings))
         .route("/files", get(files))
         .route("/files/{name}", get(file))
         .route("/files/{name}/versions", get(versions))
@@ -184,6 +185,13 @@ async fn page(kind: &str, content: &'static str) -> impl IntoResponse {
 
 async fn health(State(root): State<Root>) -> Result<&'static str, Failure> {
     with_vault(root, |_| Ok("ok")).await
+}
+
+/// Backups and damage checks that need attention. Empty when all is well.
+async fn warnings(_: Caller, State(root): State<Root>) -> Reply<Vec<String>> {
+    // Asked of the job records alone, without opening the vault.
+    let warnings = vault::jobs::warnings(&root, jiff::Timestamp::now())?;
+    Ok(Json(warnings))
 }
 
 /// Who the key belongs to, so that a client can tell which check-outs are its own.

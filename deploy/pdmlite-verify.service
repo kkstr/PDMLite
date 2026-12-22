@@ -1,0 +1,16 @@
+[Unit]
+Description=PDMLite weekly damage check
+
+[Service]
+Type=oneshot
+User=pdmlite
+Group=pdmlite
+UMask=0027
+EnvironmentFile=/etc/pdmlite.conf
+ExecStart=/usr/local/bin/pdm run-job verify -- /usr/local/bin/pdm verify
+Nice=10
+IOSchedulingClass=idle
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true

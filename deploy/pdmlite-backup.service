@@ -1,0 +1,15 @@
+[Unit]
+Description=PDMLite nightly backup
+
+[Service]
+Type=oneshot
+User=pdmlite
+Group=pdmlite
+UMask=0027
+EnvironmentFile=/etc/pdmlite.conf
+ExecStart=/usr/local/bin/pdm run-job backup -- /usr/local/bin/pdm backup-rotate ${PDM_BACKUPS} --keep ${PDM_KEEP}
+Nice=10
+IOSchedulingClass=idle
+ProtectSystem=full
+PrivateTmp=true
+NoNewPrivileges=true

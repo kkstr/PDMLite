@@ -7,6 +7,7 @@ mod card;
 mod checksum;
 mod db;
 mod error;
+pub mod jobs;
 mod name;
 mod store;
 mod vault;

@@ -3,6 +3,7 @@
 A personal, SOLIDWORKS PDM-style vault: a Rust server for Linux, a web page and a SOLIDWORKS add-in.
 
 - [Vault, command line, server and web page](crates/README.md): how to run and use them.
+- [Linux server and backups](deploy/README.md): how to install the server so that it runs by itself.
 - [SOLIDWORKS add-in](addin/README.md): how to install and use it.
 - [Spec](docs/spec.md): what it will do, how it is put together and the build order (draft).
 - [Charts](docs/architecture.md): project workflow, hardware and software architecture, and check-in.
