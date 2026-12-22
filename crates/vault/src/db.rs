@@ -1,0 +1,389 @@
+//! Every line of SQL lives here, so a later move to another database touches only this module.
+//! The rules about what is allowed are in `vault.rs`.
+
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+};
+
+use crate::{Actor, Checkout, Checksum, Error, FileInfo, LogEntry, Result, UsedVersion, Version};
+
+/// Marks the database file as a PDMLite vault ("PDML").
+const APPLICATION_ID: i32 = 0x5044_4D4C;
+/// Entry N takes a vault from schema version N to N + 1.
+const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
+
+pub(crate) struct Db(Connection);
+
+impl Db {
+    pub fn create(path: &Path) -> Result<()> {
+        let db = Self(Connection::open(path)?);
+        db.set_up()?;
+        db.write(|tx| Ok(tx.0.pragma_update(None, "application_id", APPLICATION_ID)?))?;
+        db.migrate()?;
+        db.0.close().map_err(|(_, e)| e)?;
+        Ok(())
+    }
+
+    /// Opens an existing vault, bringing an older schema up to date.
+    pub fn open(path: &Path) -> Result<Self> {
+        let db = Self::connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.set_up()?;
+        db.migrate()?;
+        Ok(db)
+    }
+
+    /// Opens a backup without being able to change it.
+    pub fn open_read_only(path: &Path) -> Result<Self> {
+        Self::connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    }
+
+    fn connect(path: &Path, access: OpenFlags) -> Result<Self> {
+        let db = Self(Connection::open_with_flags(
+            path,
+            access | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?);
+        let id: i32 =
+            db.0.pragma_query_value(None, "application_id", |row| row.get(0))?;
+        if id != APPLICATION_ID {
+            return Err(Error::NotAVault(path.to_owned()));
+        }
+        db.schema_version()?;
+        Ok(db)
+    }
+
+    fn set_up(&self) -> Result<()> {
+        self.0.busy_timeout(Duration::from_secs(10))?;
+        self.0.pragma_update(None, "journal_mode", "WAL")?;
+        // FULL makes each commit survive a power cut, not just a crash of the program.
+        self.0.pragma_update(None, "synchronous", "FULL")?;
+        self.0.pragma_update(None, "foreign_keys", true)?;
+        Ok(())
+    }
+
+    fn schema_version(&self) -> Result<u32> {
+        let found = self
+            .0
+            .pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let known = MIGRATIONS.len() as u32;
+        if found > known {
+            return Err(Error::TooNew { found, known });
+        }
+        Ok(found)
+    }
+
+    fn migrate(&self) -> Result<()> {
+        if self.schema_version()? as usize == MIGRATIONS.len() {
+            return Ok(());
+        }
+        self.write(|tx| {
+            // Read again now that no other program can be migrating at the same time.
+            let from = self.schema_version()? as usize;
+            for migration in &MIGRATIONS[from..] {
+                tx.0.execute_batch(migration)?;
+            }
+            tx.0.pragma_update(None, "user_version", MIGRATIONS.len() as u32)?;
+            Ok(())
+        })
+    }
+
+    /// Runs `work` as one all-or-nothing change, with no other writer in between.
+    pub fn write<T>(&self, work: impl FnOnce(&Tx) -> Result<T>) -> Result<T> {
+        self.run(TransactionBehavior::Immediate, work)
+    }
+
+    /// Runs `work` against one unchanging view of the database.
+    pub fn read<T>(&self, work: impl FnOnce(&Tx) -> Result<T>) -> Result<T> {
+        self.run(TransactionBehavior::Deferred, work)
+    }
+
+    fn run<T>(
+        &self,
+        behavior: TransactionBehavior,
+        work: impl FnOnce(&Tx) -> Result<T>,
+    ) -> Result<T> {
+        // Dropping the transaction without committing, on any error, undoes it.
+        let tx = Tx(Transaction::new_unchecked(&self.0, behavior)?);
+        let result = work(&tx)?;
+        tx.0.commit()?;
+        Ok(result)
+    }
+
+    /// Writes a consistent copy of the whole database to a new file.
+    pub fn snapshot(&self, to: &Path) -> Result<()> {
+        let to = to.to_str().ok_or_else(|| Error::InvalidName {
+            name: to.display().to_string(),
+            reason: "it is not valid Unicode",
+        })?;
+        self.0.execute("VACUUM INTO ?1", [to])?;
+        Ok(())
+    }
+
+    /// The database's own consistency checks. Empty when all is well.
+    pub fn problems(&self) -> Result<Vec<String>> {
+        let mut check = self.0.prepare("PRAGMA integrity_check")?;
+        let mut problems = check
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        problems.retain(|line| line != "ok");
+
+        let mut check = self.0.prepare("PRAGMA foreign_key_check")?;
+        let mut rows = check.query([])?;
+        while let Some(row) = rows.next()? {
+            let table: String = row.get(0)?;
+            problems.push(format!("a row in {table} points to something missing"));
+        }
+        Ok(problems)
+    }
+}
+
+pub(crate) struct Tx<'a>(Transaction<'a>);
+
+const VERSION: &str =
+    "v.id, v.number, v.checksum, v.size, v.comment, v.created_at, v.user, v.computer";
+
+impl Tx<'_> {
+    /// Finds a file by its name key, returning its row ID and its name as stored.
+    pub fn file(&self, key: &str) -> Result<Option<(i64, String)>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT id, name FROM files WHERE name_key = ?1",
+                [key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn insert_file(&self, uid: &str, name: &str, key: &str) -> Result<i64> {
+        self.0.execute(
+            "INSERT INTO files (uid, name, name_key) VALUES (?1, ?2, ?3)",
+            [uid, name, key],
+        )?;
+        Ok(self.0.last_insert_rowid())
+    }
+
+    pub fn files(&self) -> Result<Vec<FileInfo>> {
+        let mut query = self.0.prepare(
+            "SELECT f.uid, f.name, (SELECT max(number) FROM versions WHERE file_id = f.id),
+                    c.user, c.computer, c.at
+             FROM files f LEFT JOIN checkouts c ON c.file_id = f.id
+             ORDER BY f.name_key",
+        )?;
+        let rows = query.query_map([], |row| {
+            let user: Option<String> = row.get(3)?;
+            Ok(FileInfo {
+                uid: row.get(0)?,
+                name: row.get(1)?,
+                latest_version: row.get(2)?,
+                checkout: match user {
+                    None => None,
+                    Some(user) => Some(Checkout {
+                        user,
+                        computer: row.get(4)?,
+                        at: row.get(5)?,
+                    }),
+                },
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn insert_version(
+        &self,
+        file: i64,
+        number: u32,
+        (checksum, size): (Checksum, u64),
+        comment: &str,
+        actor: &Actor,
+    ) -> Result<i64> {
+        self.0.execute(
+            "INSERT INTO versions (file_id, number, checksum, size, comment, user, computer)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                file,
+                number,
+                checksum,
+                size as i64,
+                comment,
+                actor.user,
+                actor.computer
+            ],
+        )?;
+        Ok(self.0.last_insert_rowid())
+    }
+
+    /// All versions of a file, newest first.
+    pub fn versions(&self, file: i64) -> Result<Vec<(i64, Version)>> {
+        let mut query = self.0.prepare(&format!(
+            "SELECT {VERSION} FROM versions v WHERE v.file_id = ?1 ORDER BY v.number DESC"
+        ))?;
+        let rows = query.query_map([file], version)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// One version of a file, or the latest if `number` is `None`.
+    pub fn version(&self, file: i64, number: Option<u32>) -> Result<Option<(i64, Version)>> {
+        Ok(self
+            .0
+            .query_row(
+                &format!(
+                    "SELECT {VERSION} FROM versions v
+                     WHERE v.file_id = ?1 AND (?2 IS NULL OR v.number = ?2)
+                     ORDER BY v.number DESC LIMIT 1"
+                ),
+                params![file, number],
+                version,
+            )
+            .optional()?)
+    }
+
+    pub fn insert_reference(&self, parent: i64, child: i64, quantity: u32) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO version_references (parent_id, child_id, quantity) VALUES (?1, ?2, ?3)",
+            params![parent, child, quantity],
+        )?;
+        Ok(())
+    }
+
+    /// What a version was built from.
+    pub fn references(&self, parent: i64) -> Result<Vec<UsedVersion>> {
+        self.used(
+            "SELECT f.name, v.number, r.quantity
+             FROM version_references r
+             JOIN versions v ON v.id = r.child_id JOIN files f ON f.id = v.file_id
+             WHERE r.parent_id = ?1 ORDER BY f.name_key",
+            parent,
+        )
+    }
+
+    /// Every assembly or drawing version that used this version.
+    pub fn referenced_by(&self, child: i64) -> Result<Vec<UsedVersion>> {
+        self.used(
+            "SELECT f.name, v.number, r.quantity
+             FROM version_references r
+             JOIN versions v ON v.id = r.parent_id JOIN files f ON f.id = v.file_id
+             WHERE r.child_id = ?1 ORDER BY f.name_key, v.number",
+            child,
+        )
+    }
+
+    fn used(&self, sql: &str, version: i64) -> Result<Vec<UsedVersion>> {
+        let mut query = self.0.prepare(sql)?;
+        let rows = query.query_map([version], |row| {
+            Ok(UsedVersion {
+                name: row.get(0)?,
+                version: row.get(1)?,
+                quantity: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn checkout(&self, file: i64) -> Result<Option<Checkout>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT user, computer, at FROM checkouts WHERE file_id = ?1",
+                [file],
+                |row| {
+                    Ok(Checkout {
+                        user: row.get(0)?,
+                        computer: row.get(1)?,
+                        at: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn insert_checkout(&self, file: i64, actor: &Actor) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO checkouts (file_id, user, computer) VALUES (?1, ?2, ?3)",
+            params![file, actor.user, actor.computer],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_checkout(&self, file: i64) -> Result<()> {
+        self.0
+            .execute("DELETE FROM checkouts WHERE file_id = ?1", [file])?;
+        Ok(())
+    }
+
+    pub fn insert_log(
+        &self,
+        actor: &Actor,
+        action: &str,
+        file: i64,
+        version: Option<i64>,
+    ) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO log (user, computer, action, file_id, version_id)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![actor.user, actor.computer, action, file, version],
+        )?;
+        Ok(())
+    }
+
+    /// The change log after entry `after`, oldest first.
+    pub fn log(&self, after: i64) -> Result<Vec<LogEntry>> {
+        let mut query = self.0.prepare(
+            "SELECT l.seq, l.at, l.user, l.computer, l.action, f.uid, f.name, v.number
+             FROM log l JOIN files f ON f.id = l.file_id LEFT JOIN versions v ON v.id = l.version_id
+             WHERE l.seq > ?1 ORDER BY l.seq",
+        )?;
+        let rows = query.query_map([after], |row| {
+            Ok(LogEntry {
+                seq: row.get(0)?,
+                at: row.get(1)?,
+                user: row.get(2)?,
+                computer: row.get(3)?,
+                action: row.get(4)?,
+                file_uid: row.get(5)?,
+                file_name: row.get(6)?,
+                version: row.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The checksum of every stored file the history needs.
+    pub fn checksums(&self) -> Result<Vec<Checksum>> {
+        let mut query = self
+            .0
+            .prepare("SELECT DISTINCT checksum FROM versions ORDER BY checksum")?;
+        let rows = query.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+fn version(row: &Row) -> rusqlite::Result<(i64, Version)> {
+    Ok((
+        row.get(0)?,
+        Version {
+            number: row.get(1)?,
+            checksum: row.get(2)?,
+            size: row.get::<_, i64>(3)? as u64,
+            comment: row.get(4)?,
+            at: row.get(5)?,
+            user: row.get(6)?,
+            computer: row.get(7)?,
+        },
+    ))
+}
+
+impl ToSql for Checksum {
+    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+        self.to_string().to_sql(a)
+    }
+}
+
+impl FromSql for Checksum {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        value.as_str()?.parse().map_err(FromSqlError::other)
+    }
+}

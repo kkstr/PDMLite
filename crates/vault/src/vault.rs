@@ -1,0 +1,375 @@
+//! The rules: who may do what to a file, and in which order things reach the disk.
+
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use crate::db::{Db, Tx};
+use crate::error::{Error, IoContext, Result};
+use crate::store::{Store, sync_dir};
+use crate::{Actor, CheckIn, Checksum, FileInfo, LogEntry, Reference, UsedVersion, Version, name};
+
+const DATABASE: &str = "vault.db";
+/// Named differently so that a backup can't be opened, and changed, as if it were the vault.
+const BACKUP_DATABASE: &str = "backup.db";
+
+pub struct Vault {
+    db: Db,
+    store: Store,
+}
+
+/// The result of re-reading everything in a vault.
+#[derive(Debug)]
+pub struct Health {
+    pub files_checked: usize,
+    pub problems: Vec<String>,
+}
+
+impl Vault {
+    /// Makes a new, empty vault. The folder must not exist yet, or be empty.
+    pub fn create(root: &Path) -> Result<Self> {
+        build_folder(root, |partial| {
+            Store::create(partial)?;
+            Db::create(&partial.join(DATABASE))
+        })?;
+        Self::open(root)
+    }
+
+    pub fn open(root: &Path) -> Result<Self> {
+        let database = root.join(DATABASE);
+        if !database.is_file() {
+            return Err(if root.join(BACKUP_DATABASE).is_file() {
+                Error::IsABackup(root.to_owned())
+            } else {
+                Error::NotAVault(root.to_owned())
+            });
+        }
+        Ok(Self {
+            db: Db::open(&database)?,
+            store: Store::at(root),
+        })
+    }
+
+    /// Adds a new file as version 1, checked in.
+    pub fn add(
+        &self,
+        actor: &Actor,
+        name: &str,
+        content: impl Read,
+        details: &CheckIn,
+    ) -> Result<Version> {
+        name::check(name)?;
+        let key = name::key(name);
+        let allowed = |tx: &Tx| {
+            if let Some((_, taken)) = tx.file(&key)? {
+                return Err(Error::NameTaken(taken));
+            }
+            resolve(tx, None, details.references.as_deref().unwrap_or_default())
+        };
+
+        // Checked before the copy so a refusal is quick, and again after it because things may have
+        // changed meanwhile. Only the second check, in the same transaction as the change, counts.
+        self.db.read(allowed)?;
+        let stored = self.store.insert(content, details.expected.as_ref())?;
+        self.db.write(|tx| {
+            let references = allowed(tx)?;
+            let file = tx.insert_file(&uuid::Uuid::new_v4().to_string(), name, &key)?;
+            record(tx, actor, "add", file, 1, stored, details, &references)
+        })
+    }
+
+    /// Reserves a file for the actor's computer and returns the version to work from.
+    pub fn check_out(&self, actor: &Actor, name: &str) -> Result<Version> {
+        self.db.write(|tx| {
+            let (file, name) = find(tx, name)?;
+            if let Some(held) = tx.checkout(file)? {
+                return Err(Error::CheckedOut {
+                    name,
+                    user: held.user,
+                    computer: held.computer,
+                });
+            }
+            let (id, version) = find_version(tx, file, &name, None)?;
+            tx.insert_checkout(file, actor)?;
+            tx.insert_log(actor, "check_out", file, Some(id))?;
+            Ok(version)
+        })
+    }
+
+    /// Stores new content as the next version and lets go of the file.
+    pub fn check_in(
+        &self,
+        actor: &Actor,
+        name: &str,
+        content: impl Read,
+        details: &CheckIn,
+    ) -> Result<Version> {
+        let allowed = |tx: &Tx| {
+            let (file, name) = find(tx, name)?;
+            require_checkout(tx, actor, file, &name)?;
+            let (latest_id, latest) = find_version(tx, file, &name, None)?;
+            let references = match &details.references {
+                Some(references) => resolve(tx, Some(file), references)?,
+                None if tx.references(latest_id)?.is_empty() => Vec::new(),
+                None => return Err(Error::ReferencesNotStated(name)),
+            };
+            Ok((file, latest.number, references))
+        };
+
+        // Checked twice for the same reason as in `add`.
+        self.db.read(allowed)?;
+        let stored = self.store.insert(content, details.expected.as_ref())?;
+        self.db.write(|tx| {
+            let (file, latest, references) = allowed(tx)?;
+            tx.delete_checkout(file)?;
+            record(
+                tx,
+                actor,
+                "check_in",
+                file,
+                latest + 1,
+                stored,
+                details,
+                &references,
+            )
+        })
+    }
+
+    /// Lets go of a file without a new version. `force` also releases another computer's hold.
+    pub fn undo_check_out(&self, actor: &Actor, name: &str, force: bool) -> Result<()> {
+        self.db.write(|tx| {
+            let (file, name) = find(tx, name)?;
+            let action = match require_checkout(tx, actor, file, &name) {
+                Ok(()) => "undo_check_out",
+                Err(Error::CheckedOut { .. }) if force => "force_undo_check_out",
+                Err(e) => return Err(e),
+            };
+            tx.delete_checkout(file)?;
+            tx.insert_log(actor, action, file, None)
+        })
+    }
+
+    pub fn files(&self) -> Result<Vec<FileInfo>> {
+        self.db.read(|tx| tx.files())
+    }
+
+    /// A file's name as stored, and who has it checked out.
+    pub fn file(&self, name: &str) -> Result<FileInfo> {
+        let key = name::key(name);
+        self.files()?
+            .into_iter()
+            .find(|file| name::key(&file.name) == key)
+            .ok_or_else(|| Error::NoSuchFile(name.to_owned()))
+    }
+
+    /// Every version of a file, newest first.
+    pub fn history(&self, name: &str) -> Result<Vec<Version>> {
+        self.db.read(|tx| {
+            let (file, _) = find(tx, name)?;
+            Ok(tx.versions(file)?.into_iter().map(|(_, v)| v).collect())
+        })
+    }
+
+    /// One version of a file, or the latest if `number` is `None`.
+    pub fn version(&self, name: &str, number: Option<u32>) -> Result<Version> {
+        self.db.read(|tx| {
+            let (file, name) = find(tx, name)?;
+            Ok(find_version(tx, file, &name, number)?.1)
+        })
+    }
+
+    /// Writes a version's content to `to`, checking it on the way. After an error, throw away
+    /// whatever was written.
+    pub fn read(&self, version: &Version, to: impl Write) -> Result<()> {
+        self.store.read(&version.checksum, to)
+    }
+
+    /// The exact versions a version was built from.
+    pub fn references(&self, name: &str, number: Option<u32>) -> Result<Vec<UsedVersion>> {
+        self.db.read(|tx| {
+            let (file, name) = find(tx, name)?;
+            tx.references(find_version(tx, file, &name, number)?.0)
+        })
+    }
+
+    /// Every version of another file that was built from this version.
+    pub fn where_used(&self, name: &str, number: Option<u32>) -> Result<Vec<UsedVersion>> {
+        self.db.read(|tx| {
+            let (file, name) = find(tx, name)?;
+            tx.referenced_by(find_version(tx, file, &name, number)?.0)
+        })
+    }
+
+    /// The change log after entry `after`, oldest first. Pass 0 for all of it.
+    pub fn log(&self, after: i64) -> Result<Vec<LogEntry>> {
+        self.db.read(|tx| tx.log(after))
+    }
+
+    /// Re-reads every stored file against its checksum, and checks the database.
+    pub fn verify(&self) -> Result<Health> {
+        verify(&self.db, &self.store)
+    }
+
+    /// Copies the vault to a new folder. The folder only appears once the copy is complete and has
+    /// been checked. The vault can stay in use meanwhile.
+    pub fn back_up(&self, to: &Path) -> Result<Health> {
+        copy(&self.db, &self.store, to, BACKUP_DATABASE)
+    }
+
+    /// Turns a backup into a working vault in a new folder. The backup is not changed.
+    pub fn restore(backup: &Path, to: &Path) -> Result<Health> {
+        let database = backup.join(BACKUP_DATABASE);
+        if !database.is_file() {
+            return Err(Error::NotABackup(backup.to_owned()));
+        }
+        let db = Db::open_read_only(&database)?;
+        copy(&db, &Store::at(backup), to, DATABASE)
+    }
+}
+
+fn find(tx: &Tx, name: &str) -> Result<(i64, String)> {
+    tx.file(&name::key(name))?
+        .ok_or_else(|| Error::NoSuchFile(name.to_owned()))
+}
+
+fn find_version(tx: &Tx, file: i64, name: &str, number: Option<u32>) -> Result<(i64, Version)> {
+    tx.version(file, number)?
+        .ok_or_else(|| Error::NoSuchVersion {
+            name: name.to_owned(),
+            number: number.unwrap_or(1),
+        })
+}
+
+/// A check-out belongs to one computer, so the same person can't overwrite their own work.
+fn require_checkout(tx: &Tx, actor: &Actor, file: i64, name: &str) -> Result<()> {
+    match tx.checkout(file)? {
+        None => Err(Error::NotCheckedOut(name.to_owned())),
+        Some(held) if held.computer != actor.computer => Err(Error::CheckedOut {
+            name: name.to_owned(),
+            user: held.user,
+            computer: held.computer,
+        }),
+        Some(_) => Ok(()),
+    }
+}
+
+/// Turns reference names into (version row, quantity), refusing anything not in the vault.
+fn resolve(tx: &Tx, parent: Option<i64>, references: &[Reference]) -> Result<Vec<(i64, u32)>> {
+    let mut seen = Vec::new();
+    let mut resolved = Vec::new();
+    for reference in references {
+        let (file, name) = find(tx, &reference.name)?;
+        if Some(file) == parent {
+            return Err(Error::SelfReference(name));
+        }
+        if seen.contains(&file) {
+            return Err(Error::DuplicateReference(name));
+        }
+        if reference.quantity == 0 {
+            return Err(Error::ZeroQuantity(name));
+        }
+        seen.push(file);
+        let (version, _) = find_version(tx, file, &name, reference.version)?;
+        resolved.push((version, reference.quantity));
+    }
+    Ok(resolved)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record(
+    tx: &Tx,
+    actor: &Actor,
+    action: &str,
+    file: i64,
+    number: u32,
+    stored: (Checksum, u64),
+    details: &CheckIn,
+    references: &[(i64, u32)],
+) -> Result<Version> {
+    let id = tx.insert_version(file, number, stored, &details.comment, actor)?;
+    for &(child, quantity) in references {
+        tx.insert_reference(id, child, quantity)?;
+    }
+    tx.insert_log(actor, action, file, Some(id))?;
+    Ok(find_version(tx, file, "", Some(number))?.1)
+}
+
+fn verify(db: &Db, store: &Store) -> Result<Health> {
+    let mut problems = db.problems()?;
+    let checksums = db.read(|tx| tx.checksums())?;
+    for checksum in &checksums {
+        problems.extend(store.check(checksum)?.map(|problem| problem.to_string()));
+    }
+    Ok(Health {
+        files_checked: checksums.len(),
+        problems,
+    })
+}
+
+/// Backup and restore are the same job: a verified copy into a new folder.
+fn copy(db: &Db, store: &Store, to: &Path, database: &str) -> Result<Health> {
+    build_folder(to, |partial| {
+        // The database goes first. Stored files are never removed, so everything this snapshot
+        // mentions is still there to be copied, even if check-ins continue.
+        let path = partial.join(database);
+        db.snapshot(&path)?;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.sync_all())
+            .at(&path)?;
+
+        let new_db = Db::open_read_only(&path)?;
+        let new_store = Store::create(partial)?;
+        for checksum in new_db.read(|tx| tx.checksums())? {
+            match new_store.insert(store.open(&checksum)?, Some(&checksum)) {
+                // Name the damaged original rather than the copy.
+                Err(Error::ChecksumMismatch { .. }) => {
+                    return Err(store.check(&checksum)?.unwrap_or_else(|| {
+                        Error::BadCopy(format!("{checksum} changed while being read"))
+                    }));
+                }
+                other => other?,
+            };
+        }
+
+        let health = verify(&new_db, &new_store)?;
+        if !health.problems.is_empty() {
+            return Err(Error::BadCopy(health.problems.join("; ")));
+        }
+        Ok(health)
+    })
+}
+
+/// Fills a folder under a temporary name and renames it when finished, so a half-made vault or
+/// backup can never be mistaken for a real one.
+fn build_folder<T>(to: &Path, fill: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    let to = &std::path::absolute(to).at(to)?;
+    let in_use = || Error::DestinationInUse(to.clone());
+    if to.exists() && !is_empty_folder(to)? {
+        return Err(in_use());
+    }
+    let parent: PathBuf = to.parent().ok_or_else(in_use)?.to_owned();
+    fs::create_dir_all(&parent).at(&parent)?;
+    let partial = tempfile::Builder::new()
+        .prefix(".pdm-unfinished-")
+        .tempdir_in(&parent)
+        .at(&parent)?;
+
+    let result = fill(partial.path())?;
+
+    sync_dir(partial.path())?;
+    if to.exists() {
+        // Fails, rather than deleting anything, if something was put there meanwhile.
+        fs::remove_dir(to).at(to)?;
+    }
+    fs::rename(partial.path(), to).at(to)?;
+    // Renamed, so there is nothing left for the temporary folder to clean up.
+    let _ = partial.keep();
+    sync_dir(&parent)?;
+    Ok(result)
+}
+
+fn is_empty_folder(path: &Path) -> Result<bool> {
+    Ok(path.is_dir() && fs::read_dir(path).at(path)?.next().is_none())
+}

@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = ["crates/vault", "crates/pdm"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+# Keep integer overflow a loud failure in the program that looks after the files.
+overflow-checks = true
+
+# Checksums are about the only heavy work here, and are very slow without this. Our own code stays
+# unoptimised, so it still builds quickly and can be debugged.
+[profile.dev.package."*"]
+opt-level = 3
