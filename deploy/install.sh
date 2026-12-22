@@ -15,7 +15,7 @@ conf=/etc/pdmlite.conf
 units=(pdmlite.service pdmlite-{backup,verify,cloud}.{service,timer})
 timers=(pdmlite-{backup,verify,cloud}.timer)
 
-backups= listen=
+backups='' listen=''
 while [ $# -gt 0 ]; do
     case $1 in
         --backups) backups=${2-}; shift 2 || usage ;;

@@ -7,7 +7,12 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 drive=/mnt/pdmlite-test-drive
 url=http://127.0.0.1:7300
 work=$(mktemp -d)
-trap 'code=$?; [ $code = 0 ] || sudo journalctl -u "pdmlite*" --no-pager | tail -n 60; exit $code' EXIT
+finish() {
+    local code=$?
+    [ "$code" = 0 ] || sudo journalctl -u 'pdmlite*' --no-pager | tail -n 60
+    exit "$code"
+}
+trap finish EXIT
 # "! command" doesn't stop the script when the command succeeds, so say it this way.
 fails() { if "$@"; then echo "should have failed: $*" >&2; return 1; fi; }
 step() { echo; echo "== $*"; }
