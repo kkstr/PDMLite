@@ -1,0 +1,402 @@
+//! The vault over HTTP. This only translates requests into calls on the `vault` library, which
+//! holds every rule. See `crates/README.md` for the list of requests.
+
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::Arc;
+
+use axum::body::{Body, Bytes};
+use axum::extract::{FromRequestParts, Path, Query, State};
+use axum::http::request::Parts;
+use axum::http::{Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures_util::TryStreamExt;
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
+use tokio_util::io::{StreamReader, SyncIoBridge};
+use vault::{Actor, CheckIn, Checksum, Error, Reference, Vault, Version};
+
+type Root = Arc<FsPath>;
+
+pub fn app(vault: PathBuf) -> Router {
+    let api = Router::new()
+        .route("/files", get(files))
+        .route("/files/{name}", get(file))
+        .route("/files/{name}/versions", get(versions))
+        .route("/files/{name}/versions/{number}/content", get(content))
+        .route(
+            "/files/{name}/versions/{number}/references",
+            get(references),
+        )
+        .route(
+            "/files/{name}/versions/{number}/where-used",
+            get(where_used),
+        )
+        .route("/files/{name}/add", post(add))
+        .route("/files/{name}/check-out", post(check_out))
+        .route("/files/{name}/check-in", post(check_in))
+        .route("/files/{name}/undo-check-out", post(undo_check_out))
+        .route("/files/{name}/delete", post(delete))
+        .route("/files/{name}/recover", post(recover))
+        .route("/log", get(log));
+    Router::new()
+        .route("/health", get(health))
+        .nest("/api/v1", api)
+        .with_state(Root::from(vault))
+}
+
+/// A refusal or failure, sent as `{"error": "..."}`.
+struct Failure(StatusCode, String);
+
+type Reply<T> = Result<Json<T>, Failure>;
+
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        (self.0, Json(serde_json::json!({ "error": self.1 }))).into_response()
+    }
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        let status = match error {
+            Error::NoSuchFile(_) | Error::NoSuchVersion { .. } => StatusCode::NOT_FOUND,
+            Error::InvalidName { .. }
+            | Error::SelfReference(_)
+            | Error::DuplicateReference(_)
+            | Error::ZeroQuantity(_)
+            | Error::ReferencesNotStated(_)
+            | Error::ChecksumMismatch { .. } => StatusCode::BAD_REQUEST,
+            Error::NameTaken(_)
+            | Error::CheckedOut { .. }
+            | Error::NotCheckedOut(_)
+            | Error::Deleted(_)
+            | Error::NotDeleted(_)
+            | Error::StillUsed { .. }
+            | Error::MixedVersions { .. } => StatusCode::CONFLICT,
+            _ => {
+                eprintln!("error: {error}");
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+        };
+        Self(status, error.to_string())
+    }
+}
+
+/// Runs `work` where waiting for the disk or database doesn't hold up other requests.
+async fn with_vault<T: Send + 'static>(
+    root: Root,
+    work: impl FnOnce(&Vault) -> Result<T, Failure> + Send + 'static,
+) -> Result<T, Failure> {
+    tokio::task::spawn_blocking(move || work(&Vault::open(&root)?))
+        .await
+        .unwrap_or_else(|e| {
+            eprintln!("error: {e}");
+            let message = "the server hit a bug; see its log".into();
+            Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, message))
+        })
+}
+
+/// Whoever the request's key belongs to. Every handler under `/api` must ask for this.
+struct Caller(Actor);
+
+impl FromRequestParts<Root> for Caller {
+    type Rejection = Failure;
+
+    async fn from_request_parts(parts: &mut Parts, root: &Root) -> Result<Self, Failure> {
+        let unknown = || Failure(StatusCode::UNAUTHORIZED, "a valid key is needed".into());
+        let key = parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .ok_or_else(unknown)?
+            .to_owned();
+        let key = with_vault(root.clone(), move |vault| Ok(vault.authenticate(&key)?))
+            .await?
+            .ok_or_else(unknown)?;
+        // Decided here, once, so that a new request type can't forget it.
+        if !key.can_write && parts.method != Method::GET && parts.method != Method::HEAD {
+            return Err(Failure(
+                StatusCode::FORBIDDEN,
+                "this key can only read".into(),
+            ));
+        }
+        Ok(Self(key.actor))
+    }
+}
+
+async fn health(State(root): State<Root>) -> Result<&'static str, Failure> {
+    with_vault(root, |_| Ok("ok")).await
+}
+
+#[derive(Deserialize)]
+struct FilesQuery {
+    #[serde(default)]
+    deleted: bool,
+}
+
+async fn files(
+    _: Caller,
+    State(root): State<Root>,
+    Query(query): Query<FilesQuery>,
+) -> Reply<Vec<vault::FileInfo>> {
+    with_vault(root, move |vault| {
+        Ok(Json(if query.deleted {
+            vault.deleted_files()?
+        } else {
+            vault.files()?
+        }))
+    })
+    .await
+}
+
+async fn file(
+    _: Caller,
+    State(root): State<Root>,
+    Path(name): Path<String>,
+) -> Reply<vault::FileInfo> {
+    with_vault(root, move |vault| Ok(Json(vault.file(&name)?))).await
+}
+
+async fn versions(
+    _: Caller,
+    State(root): State<Root>,
+    Path(name): Path<String>,
+) -> Reply<Vec<Version>> {
+    with_vault(root, move |vault| Ok(Json(vault.history(&name)?))).await
+}
+
+async fn references(
+    _: Caller,
+    State(root): State<Root>,
+    Path((name, number)): Path<(String, u32)>,
+) -> Reply<Vec<vault::UsedVersion>> {
+    with_vault(root, move |vault| {
+        Ok(Json(vault.references(&name, Some(number))?))
+    })
+    .await
+}
+
+async fn where_used(
+    _: Caller,
+    State(root): State<Root>,
+    Path((name, number)): Path<(String, u32)>,
+) -> Reply<Vec<vault::UsedVersion>> {
+    with_vault(root, move |vault| {
+        Ok(Json(vault.where_used(&name, Some(number))?))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct LogQuery {
+    #[serde(default)]
+    after: i64,
+}
+
+async fn log(
+    _: Caller,
+    State(root): State<Root>,
+    Query(query): Query<LogQuery>,
+) -> Reply<Vec<vault::LogEntry>> {
+    with_vault(root, move |vault| Ok(Json(vault.log(query.after)?))).await
+}
+
+/// Passes what is written to it on to the response, always holding back the latest piece. Damage
+/// only shows once everything has been read, so the end must not be sent before then.
+struct ToResponse {
+    sender: mpsc::Sender<io::Result<Bytes>>,
+    held: Bytes,
+}
+
+impl ToResponse {
+    fn send(&self, piece: io::Result<Bytes>) -> io::Result<()> {
+        self.sender
+            .blocking_send(piece)
+            .map_err(|_| io::ErrorKind::BrokenPipe.into())
+    }
+}
+
+impl Write for ToResponse {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let ready = std::mem::replace(&mut self.held, Bytes::copy_from_slice(bytes));
+        if !ready.is_empty() {
+            self.send(Ok(ready))?;
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The content is checked while it is sent. If it turns out to be damaged, the connection is cut
+/// short, so the receiver sees a failed download and not a bad file.
+async fn content(
+    _: Caller,
+    State(root): State<Root>,
+    Path((name, number)): Path<(String, u32)>,
+) -> Result<Response, Failure> {
+    let version = with_vault(root.clone(), move |vault| {
+        Ok(vault.version(&name, Some(number))?)
+    })
+    .await?;
+    let headers = [
+        (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+        (header::CONTENT_LENGTH, version.size.to_string()),
+        (header::ETAG, format!("\"{}\"", version.checksum)),
+    ];
+    let (sender, receiver) = mpsc::channel(4);
+    tokio::task::spawn_blocking(move || {
+        let mut response = ToResponse {
+            sender,
+            held: Bytes::new(),
+        };
+        let last = match Vault::open(&root).and_then(|vault| vault.read(&version, &mut response)) {
+            Ok(()) => Ok(std::mem::take(&mut response.held)),
+            // The receiver hung up, so there is nobody to tell.
+            Err(_) if response.sender.is_closed() => return,
+            Err(e) => {
+                eprintln!("error: {e}");
+                Err(io::Error::other(e.to_string()))
+            }
+        };
+        let _ = response.send(last);
+    });
+    Ok((headers, Body::from_stream(ReceiverStream::new(receiver))).into_response())
+}
+
+/// The first line of an upload. The file's bytes follow straight after the line break.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UploadHeader {
+    /// Required, so that a transfer error can never become a version.
+    checksum: Checksum,
+    #[serde(default)]
+    comment: String,
+    references: Option<Vec<Reference>>,
+}
+
+/// Far more than an assembly with ten thousand references needs.
+const MAX_HEADER: u64 = 8 * 1024 * 1024;
+
+fn read_header(body: &mut impl BufRead) -> Result<CheckIn, Failure> {
+    let bad = |message: String| Failure(StatusCode::BAD_REQUEST, message);
+    let mut line = Vec::new();
+    body.by_ref()
+        .take(MAX_HEADER)
+        .read_until(b'\n', &mut line)
+        .map_err(|e| bad(format!("the upload was interrupted: {e}")))?;
+    if line.pop() != Some(b'\n') {
+        return Err(bad("the upload must start with one line of JSON".into()));
+    }
+    let header: UploadHeader = serde_json::from_slice(&line)
+        .map_err(|e| bad(format!("the first line of the upload is not right: {e}")))?;
+    Ok(CheckIn {
+        comment: header.comment,
+        expected: Some(header.checksum),
+        references: header.references,
+    })
+}
+
+async fn upload(
+    root: Root,
+    body: Body,
+    store: impl FnOnce(&Vault, &mut dyn Read, &CheckIn) -> vault::Result<Version> + Send + 'static,
+) -> Reply<Version> {
+    let body = StreamReader::new(body.into_data_stream().map_err(io::Error::other));
+    let body = SyncIoBridge::new(body);
+    with_vault(root, move |vault| {
+        let mut body = BufReader::new(body);
+        let result =
+            read_header(&mut body).and_then(|details| Ok(Json(store(vault, &mut body, &details)?)));
+        if result.is_err() {
+            // Closing the connection on a sender who is still busy would lose them the reason.
+            let _ = io::copy(&mut body, &mut io::sink());
+        }
+        result
+    })
+    .await
+}
+
+async fn add(
+    Caller(actor): Caller,
+    State(root): State<Root>,
+    Path(name): Path<String>,
+    body: Body,
+) -> Reply<Version> {
+    upload(root, body, move |vault, content, details| {
+        vault.add(&actor, &name, content, details)
+    })
+    .await
+}
+
+async fn check_in(
+    Caller(actor): Caller,
+    State(root): State<Root>,
+    Path(name): Path<String>,
+    body: Body,
+) -> Reply<Version> {
+    upload(root, body, move |vault, content, details| {
+        vault.check_in(&actor, &name, content, details)
+    })
+    .await
+}
+
+async fn check_out(
+    Caller(actor): Caller,
+    State(root): State<Root>,
+    Path(name): Path<String>,
+) -> Reply<Version> {
+    with_vault(root, move |vault| Ok(Json(vault.check_out(&actor, &name)?))).await
+}
+
+#[derive(Deserialize)]
+struct UndoQuery {
+    #[serde(default)]
+    force: bool,
+}
+
+#[derive(Serialize)]
+struct Done {}
+
+async fn undo_check_out(
+    Caller(actor): Caller,
+    State(root): State<Root>,
+    Path(name): Path<String>,
+    Query(query): Query<UndoQuery>,
+) -> Reply<Done> {
+    with_vault(root, move |vault| {
+        vault.undo_check_out(&actor, &name, query.force)?;
+        Ok(Json(Done {}))
+    })
+    .await
+}
+
+async fn delete(
+    Caller(actor): Caller,
+    State(root): State<Root>,
+    Path(name): Path<String>,
+) -> Reply<Done> {
+    with_vault(root, move |vault| {
+        vault.delete(&actor, &name)?;
+        Ok(Json(Done {}))
+    })
+    .await
+}
+
+async fn recover(
+    Caller(actor): Caller,
+    State(root): State<Root>,
+    Path(name): Path<String>,
+) -> Reply<Done> {
+    with_vault(root, move |vault| {
+        vault.recover(&actor, &name)?;
+        Ok(Json(Done {}))
+    })
+    .await
+}

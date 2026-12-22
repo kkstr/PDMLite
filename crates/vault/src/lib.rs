@@ -10,6 +10,8 @@ mod name;
 mod store;
 mod vault;
 
+use serde::{Deserialize, Serialize};
+
 pub use checksum::{Checksum, ParseChecksumError};
 pub use error::{Error, Result};
 pub use vault::{Health, Vault};
@@ -33,7 +35,8 @@ pub struct CheckIn {
 }
 
 /// A file that an assembly or drawing uses.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Reference {
     pub name: String,
     /// `None` means the latest version.
@@ -42,7 +45,7 @@ pub struct Reference {
 }
 
 /// One side of a recorded reference.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UsedVersion {
     pub name: String,
     pub version: u32,
@@ -50,7 +53,7 @@ pub struct UsedVersion {
 }
 
 /// Times here and below are UTC, as `2026-12-22T14:03:11.123Z`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Version {
     pub number: u32,
     pub checksum: Checksum,
@@ -61,14 +64,14 @@ pub struct Version {
     pub computer: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Checkout {
     pub user: String,
     pub computer: String,
     pub at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FileInfo {
     /// Permanent ID that survives renaming.
     pub uid: String,
@@ -78,7 +81,7 @@ pub struct FileInfo {
     pub checkout: Option<Checkout>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LogEntry {
     pub seq: i64,
     pub at: String,
@@ -88,4 +91,12 @@ pub struct LogEntry {
     pub file_uid: String,
     pub file_name: String,
     pub version: Option<u32>,
+}
+
+/// A computer's way in over the network. The key itself is not kept.
+#[derive(Debug, Clone)]
+pub struct KeyInfo {
+    pub actor: Actor,
+    pub can_write: bool,
+    pub created_at: String,
 }

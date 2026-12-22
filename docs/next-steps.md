@@ -47,15 +47,16 @@ accident. Adding a review step later would add one state and two arrows.
 
 ## Server (before the web page, build step 4)
 
-The spec doesn't say when the server program arrives. It has to come before the web page, and this is the suggested shape:
+**A first version is built**, because it is needed whatever k answers above. See [crates](../crates/README.md#server). The
+spec doesn't say when it should arrive. Its design is still open to change:
 
 - One new crate that only turns web requests into calls on the `vault` library. All rules stay in the library.
 - The API sits under `/api/v1/`. Uploads carry their checksum, which the library already checks.
 - A key belongs to one computer and gives it its name, so a computer can't claim another's check-out. Only a hash of the
   key is stored. Keys are read-only or read-write, which also covers AI agents later.
 - It listens only on the machine itself unless told otherwise. Tailscale can provide the encrypted connection.
-- A retried check-in must not create a second version. Each upload carries an ID that the server remembers.
-- Nightly backup and the weekly damage check run on a timer, and a failure shows on the web page.
+- A retried check-in can't create a second version, because the first one let go of the check-out.
+- Still to do: the nightly backup and a regular damage check on a timer, with failures shown on the web page.
 
 ## Known limits of the vault core
 

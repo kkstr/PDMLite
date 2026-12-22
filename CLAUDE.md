@@ -5,8 +5,8 @@ SOLIDWORKS add-in. The owner, k, is an automotive mechanical design engineer who
 so PDM and CAD terms need no explaining, but software choices do.
 
 **Current stage: vault core (build step 2), with the SOLIDWORKS trial (step 1) still to be run.** The Rust
-code is in `crates/` (see `crates/README.md`): `vault` is the core library and `pdm` the command line.
-There is no server yet. The trial add-in is in `trial/solidworks-addin`, and k builds and runs it on
+code is in `crates/` (see `crates/README.md`): `vault` is the core library, `pdm` the command line and
+`server` a first version of the server's API, with no web page yet. The trial add-in is in `trial/solidworks-addin`, and k builds and runs it on
 Windows with `Install.cmd`.
 
 ```

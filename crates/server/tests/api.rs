@@ -1,0 +1,340 @@
+//! Talks to a real server over a real connection.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use vault::{Actor, Checksum, Vault};
+
+struct Server {
+    dir: TempDir,
+    address: SocketAddr,
+    key: String,
+    // Stops the server when the test ends.
+    _runtime: tokio::runtime::Runtime,
+}
+
+fn actor(computer: &str) -> Actor {
+    Actor {
+        user: "k".into(),
+        computer: computer.into(),
+    }
+}
+
+fn start() -> Server {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("vault");
+    let key = Vault::create(&root)
+        .unwrap()
+        .add_key(&actor("PC"), true)
+        .unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let listener = runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    runtime.spawn(async move { axum::serve(listener, pdm_server::app(root)).await });
+    Server {
+        dir,
+        address,
+        key,
+        _runtime: runtime,
+    }
+}
+
+fn upload(header: Value, content: &[u8]) -> Vec<u8> {
+    let mut body = header.to_string().into_bytes();
+    body.push(b'\n');
+    body.extend_from_slice(content);
+    body
+}
+
+fn sum(content: &[u8]) -> String {
+    Checksum::of(content).unwrap().0.to_string()
+}
+
+impl Server {
+    fn root(&self) -> PathBuf {
+        self.dir.path().join("vault")
+    }
+
+    fn vault(&self) -> Vault {
+        Vault::open(&self.root()).unwrap()
+    }
+
+    fn send(&self, key: &str, method: &str, path: &str, body: &[u8]) -> (u16, Vec<u8>) {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let url = format!("http://{}{path}", self.address);
+        let auth = format!("Bearer {key}");
+        let mut response = match method {
+            "GET" => agent.get(url).header("Authorization", auth).call(),
+            _ => agent.post(url).header("Authorization", auth).send(body),
+        }
+        .unwrap();
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(1 << 30)
+            .read_to_vec();
+        (response.status().as_u16(), body.unwrap())
+    }
+
+    fn json(&self, method: &str, path: &str, body: &[u8]) -> (u16, Value) {
+        let (status, body) = self.send(&self.key, method, &format!("/api/v1{path}"), body);
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    /// Sends exactly these bytes, then stops sending, and returns whatever comes back.
+    fn raw(&self, request: &[u8]) -> Vec<u8> {
+        let mut stream = TcpStream::connect(self.address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        stream.write_all(request).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut reply = Vec::new();
+        let _ = stream.read_to_end(&mut reply);
+        reply
+    }
+}
+
+#[test]
+fn a_file_goes_there_and_back() {
+    let s = start();
+    let one: Vec<u8> = (0..5_000_000_u32).map(|i| (i / 7) as u8).collect();
+    let header = json!({"checksum": sum(&one), "comment": "første"});
+    let (status, version) = s.json("POST", "/files/Part%201.SLDPRT/add", &upload(header, &one));
+    assert_eq!((status, &version["number"]), (200, &json!(1)), "{version}");
+
+    assert_eq!(
+        s.json("POST", "/files/part%201.sldprt/check-out", b"").0,
+        200
+    );
+    let (_, file) = s.json("GET", "/files/Part%201.SLDPRT", b"");
+    assert_eq!(file["checkout"]["computer"], "PC");
+    // An empty file, whose upload is nothing but the header.
+    let header = json!({"checksum": sum(b"")});
+    assert_eq!(
+        s.json(
+            "POST",
+            "/files/Part%201.SLDPRT/check-in",
+            &upload(header, b"")
+        )
+        .0,
+        200
+    );
+
+    let content = |n| {
+        s.send(
+            &s.key,
+            "GET",
+            &format!("/api/v1/files/Part%201.SLDPRT/versions/{n}/content"),
+            b"",
+        )
+    };
+    assert!(content(1) == (200, one));
+    assert_eq!(content(2), (200, Vec::new()));
+    let (_, versions) = s.json("GET", "/files/Part%201.SLDPRT/versions", b"");
+    assert_eq!(versions[1]["comment"], "første");
+
+    let header = json!({"checksum": sum(b"a"), "references": [{"name": "Part 1.SLDPRT", "version": 1, "quantity": 4}]});
+    assert_eq!(
+        s.json("POST", "/files/A.SLDASM/add", &upload(header, b"a"))
+            .0,
+        200
+    );
+    let used = json!([{"name": "Part 1.SLDPRT", "version": 1, "quantity": 4}]);
+    assert_eq!(
+        s.json("GET", "/files/A.SLDASM/versions/1/references", b"")
+            .1,
+        used
+    );
+    let (_, parents) = s.json("GET", "/files/Part%201.SLDPRT/versions/1/where-used", b"");
+    assert_eq!(parents[0]["name"], "A.SLDASM");
+
+    assert_eq!(s.json("POST", "/files/Part%201.SLDPRT/delete", b"").0, 409);
+    assert_eq!(s.json("POST", "/files/A.SLDASM/delete", b"").0, 200);
+    assert_eq!(
+        s.json("GET", "/files?deleted=true", b"").1[0]["name"],
+        "A.SLDASM"
+    );
+    assert_eq!(s.json("POST", "/files/A.SLDASM/recover", b"").0, 200);
+    assert_eq!(
+        s.json("GET", "/log?after=4", b"")
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn only_working_keys_get_in() {
+    let s = start();
+    let reader = s.vault().add_key(&actor("AGENT"), false).unwrap();
+    assert!(s.vault().add_key(&actor("AGENT"), true).is_err());
+    let body = upload(json!({"checksum": sum(b"x")}), b"x");
+    let paths = [
+        ("GET", "/files"),
+        ("GET", "/files/a"),
+        ("GET", "/files/a/versions"),
+        ("GET", "/files/a/versions/1/content"),
+        ("GET", "/files/a/versions/1/references"),
+        ("GET", "/files/a/versions/1/where-used"),
+        ("GET", "/log"),
+        ("POST", "/files/a/add"),
+        ("POST", "/files/a/check-out"),
+        ("POST", "/files/a/check-in"),
+        ("POST", "/files/a/undo-check-out"),
+        ("POST", "/files/a/delete"),
+        ("POST", "/files/a/recover"),
+    ];
+    assert_eq!(s.json("POST", "/files/a/add", &body).0, 200);
+    for (method, path) in paths {
+        let path = format!("/api/v1{path}");
+        assert_eq!(s.send("pdm_wrong", method, &path, &body).0, 401, "{path}");
+        let allowed = if method == "GET" { 200 } else { 403 };
+        assert_eq!(s.send(&reader, method, &path, &body).0, allowed, "{path}");
+    }
+    assert_eq!(s.vault().log(0).unwrap().len(), 1);
+
+    s.vault().revoke_key("AGENT").unwrap();
+    assert_eq!(s.send(&reader, "GET", "/api/v1/files", b"").0, 401);
+    assert_eq!(s.send("", "GET", "/health", b"").0, 200);
+    // The key itself must not be anywhere in the vault.
+    let stored = std::fs::read(s.root().join("vault.db")).unwrap();
+    let stored = [
+        stored,
+        std::fs::read(s.root().join("vault.db-wal")).unwrap_or_default(),
+    ]
+    .concat();
+    assert!(
+        !stored
+            .windows(s.key.len())
+            .any(|bytes| bytes == s.key.as_bytes())
+    );
+}
+
+#[test]
+fn a_key_cannot_use_another_computers_check_out() {
+    let s = start();
+    let laptop = s.vault().add_key(&actor("LAPTOP"), true).unwrap();
+    let body = upload(json!({"checksum": sum(b"x")}), b"x");
+    s.json("POST", "/files/a/add", &body);
+    s.json("POST", "/files/a/check-out", b"");
+    let send = |path: &str| {
+        s.send(&laptop, "POST", &format!("/api/v1/files/a/{path}"), &body)
+            .0
+    };
+    assert_eq!(send("check-in"), 409);
+    assert_eq!(send("undo-check-out"), 409);
+    assert_eq!(send("undo-check-out?force=true"), 200);
+}
+
+#[test]
+fn bad_uploads_are_refused_and_store_nothing() {
+    let s = start();
+    let good = json!({"checksum": sum(b"x")});
+    let bodies = [
+        Vec::new(),
+        b"no line break".to_vec(),
+        b"not json\nx".to_vec(),
+        upload(json!({"comment": "no checksum"}), b"x"),
+        upload(json!({"checksum": "abc"}), b"x"),
+        upload(json!({"checksum": sum(b"x"), "coment": "typo"}), b"x"),
+        upload(good.clone(), b"y"),
+        upload(good.clone(), b""),
+    ];
+    for body in bodies {
+        let (status, reply) = s.json("POST", "/files/a/add", &body);
+        assert_eq!(status, 400, "{reply}");
+        assert!(reply["error"].is_string());
+    }
+    let (status, _) = s.json("POST", "/files/..%2Fa/add", &upload(good, b"x"));
+    assert_eq!(status, 400);
+    assert!(s.vault().files().unwrap().is_empty());
+}
+
+#[test]
+fn a_dropped_upload_changes_nothing_and_can_be_retried() {
+    let s = start();
+    let content = vec![7; 1_000_000];
+    let body = upload(json!({"checksum": sum(&content)}), &content);
+    let request = format!(
+        "POST /api/v1/files/a/add HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n",
+        s.key,
+        body.len()
+    );
+    let half = [request.as_bytes(), &body[..body.len() / 2]].concat();
+    let reply = s.raw(&half);
+    assert!(!reply.starts_with(b"HTTP/1.1 200"));
+    // The server may notice slightly after the connection closes.
+    let incoming = s.root().join("incoming");
+    let start = Instant::now();
+    while std::fs::read_dir(&incoming).unwrap().next().is_some() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the partial upload was kept"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(s.vault().files().unwrap().is_empty());
+
+    assert_eq!(s.json("POST", "/files/a/add", &body).0, 200);
+    // If only the reply was lost and the upload is sent again, there is still one version.
+    assert_eq!(s.json("POST", "/files/a/add", &body).0, 409);
+    s.json("POST", "/files/a/check-out", b"");
+    assert_eq!(s.json("POST", "/files/a/check-in", &body).0, 200);
+    assert_eq!(s.json("POST", "/files/a/check-in", &body).0, 409);
+    assert_eq!(s.vault().history("a").unwrap().len(), 2);
+}
+
+#[test]
+fn a_damaged_file_is_never_a_complete_download() {
+    let s = start();
+    let content = vec![7; 1_000_000];
+    let checksum = sum(&content);
+    s.json(
+        "POST",
+        "/files/a/add",
+        &upload(json!({"checksum": checksum}), &content),
+    );
+    let object = s
+        .root()
+        .join("objects")
+        .join(&checksum[..2])
+        .join(&checksum);
+    let request = format!(
+        "GET /api/v1/files/a/versions/1/content HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer {}\r\n\r\n",
+        s.key
+    );
+    let complete = |reply: &[u8]| {
+        let split = reply.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        reply.len() - split == content.len()
+    };
+    let get = || {
+        let mut stream = TcpStream::connect(s.address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut reply = Vec::new();
+        let ended = stream.read_to_end(&mut reply);
+        ended.is_ok() && complete(&reply)
+    };
+    assert!(get());
+    std::fs::write(&object, vec![8; 1_000_000]).unwrap();
+    assert!(
+        !get(),
+        "damaged content of the right length was sent in full"
+    );
+    std::fs::remove_file(&object).unwrap();
+    assert!(!get());
+}

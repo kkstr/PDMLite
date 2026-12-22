@@ -50,6 +50,11 @@ pub enum Error {
     )]
     ReferencesNotStated(String),
 
+    #[error("\"{0}\" already has a key; revoke it first")]
+    KeyExists(String),
+    #[error("\"{0}\" has no key")]
+    NoSuchKey(String),
+
     #[error("the content received (checksum {actual}) is not what was sent (checksum {expected})")]
     ChecksumMismatch {
         expected: Checksum,

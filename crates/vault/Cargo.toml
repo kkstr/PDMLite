@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
 sha2 = "0.11.3"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
