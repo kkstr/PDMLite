@@ -32,7 +32,7 @@ spec doesn't say when it should arrive. Its design is still open to change:
 - k installs the add-in and tries its menu and panel.
 - Renaming, as described above.
 - Install the server on k's Linux machine with [deploy](../deploy/README.md). It is built and tested, but not installed there.
-- k picks a provider for the encrypted cloud copy.
+- Later, when k wants it: connect the nightly backup, and pick a provider for the encrypted cloud copy.
 - Try the add-in on nested assemblies, several configurations, virtual components and Toolbox parts.
 
 ## Known limits of the vault core
