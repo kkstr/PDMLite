@@ -86,7 +86,7 @@ SQLite suits one user. If the vault later serves a team, moving to PostgreSQL wo
 
 ### Where it runs
 
-Proposed from k's home setup notes, and waiting for k to confirm it for the vault.
+Taken from k's home setup notes as the working plan. It is easy to change.
 
 - **Start:** the server runs in WSL2, the Linux system inside Windows, on the main PC. SOLIDWORKS, the add-in and the desktop helper run on the same PC.
 - **Later:** the server moves to an always-on Linux mini PC when restarts, sleep or gaming get in the way. The move is a backup followed by a restore, so the restore test in build step 2 also proves the move.
@@ -133,6 +133,5 @@ The licence type matters too. Files from the Makers edition [can’t be opened w
 ## Open questions
 
 - [ ] Which SOLIDWORKS version and licence will this vault be used with?
-- [ ] Is it right that the server starts in WSL2 on the main PC and moves to a mini PC later?
 - [ ] Does the four-state workflow suit, or should a review step stay?
 - [ ] Should part numbers be generated automatically, and in what format?

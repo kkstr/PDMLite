@@ -1,6 +1,6 @@
 # Workflow and architecture charts
 
-> **Status: draft.** These charts picture the draft [spec](spec.md). Boxes marked "To decide" or "To confirm" are waiting on k (see
+> **Status: draft.** These charts picture the draft [spec](spec.md). Boxes marked "To decide" are waiting on k (see
 > [decisions.md](decisions.md)). The technologies and the four file states are proposals.
 > An editable version is on [the whiteboard](https://claude.ai/artifact/LzjaE1Y1kanDd2Ms8CayGj).
 > If one changes, update the other.
@@ -12,7 +12,6 @@ The build order, what has to be answered before each stage, and what finishes it
 ```mermaid
 flowchart TD
     Q1{{"To decide: SOLIDWORKS version and licence"}} --> S1
-    Q2{{"To confirm: server starts on the main PC, moves to a mini PC later"}} --> S2
     Q3{{"To decide: four states or a review step, and part number format"}} --> S3
     S1["1. SOLIDWORKS trial"] -->|"real part, assembly and drawing survive the round trip"| S2["2. Vault core"]
     S2 -->|"restored backup matches the original"| S3["3. Workflow, revisions and data cards"]
@@ -38,7 +37,7 @@ flowchart TB
         HELP -.-> DM{{"To decide: Document Manager API, needs a licence key"}}
         WEB["Web browser"]
     end
-    subgraph SRV["Linux (to confirm: WSL2 on the main PC, then a mini PC)"]
+    subgraph SRV["Linux (WSL2 on the main PC first, then a mini PC)"]
         subgraph PROG["Vault server: one Rust program"]
             API["API: encrypted, one key per PC"] --> RULES["Vault rules: locks, versions, revisions, workflow, data cards, change log"]
             PAGE["Web page"] --> RULES
