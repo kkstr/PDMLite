@@ -14,12 +14,12 @@ treated as agreed.
 | 2026-12-22 | No ERP connection for now, but make provisions for one. | Write no ERP code. Keep the four provisions under "Room for an ERP later" in the [spec](spec.md). |
 | 2026-12-22 | The planned Dell runs the vault, k's automation and the AI agents together. | The vault must share memory and disk with them. Agents still reach it only through its API. |
 | 2026-12-22 | Start the Rust code now. | The vault core (build step 2) goes ahead without waiting for the SOLIDWORKS trial result. The trial was run later the same day and passed. |
-
 | 2026-12-22 | Four states, with no review step: In Work, Released, Minor Edit and Obsolete. | Built as charted in the [spec](spec.md#workflow-and-revisions). |
 | 2026-12-22 | Part numbers are generated as a plain running number, such as `P-00001`. | The number carries no meaning and is never used twice. |
 | 2026-12-22 | An assembly can't be released while a part it uses is still In Work. | The release is refused and lists the parts to sort out first. |
 | 2026-12-22 | The vault has folders, for browsing only. | File names stay unique across the whole vault. |
 | 2026-12-22 | Renaming waits for the SOLIDWORKS add-in. | Assemblies store their parts' file names, so SOLIDWORKS has to update them. See [next steps](next-steps.md#renaming-needs-solidworks). |
+| 2026-12-23 | Backups can wait, but there must be a way to connect them. | The server installs without them. `install.sh --backups FOLDER` turns them on later. Until then the vault is the only copy, so k keeps copies of any CAD file that matters. |
 
 ## Found out by testing
 
@@ -27,7 +27,6 @@ treated as agreed.
 | --- | --- | --- |
 | 2026-12-22 | The SOLIDWORKS trial passed all 92 checks on k's PC: SOLIDWORKS 2026 (34.2.1), student licence. | A C# add-in loads in the student version. It can write, change and delete properties on parts, assemblies and drawings, and list the files they use. |
 | 2026-12-22 | The trial's part, assembly and drawing went through check-in, backup and restore. | They came back byte-for-byte identical. |
-
 | 2026-12-23 | The daily-use add-in's code passed 33 checks in a hidden SOLIDWORKS 2026 against a temporary vault. | Check-in, check-out, release and open from vault work on a part, an assembly with two instances and a drawing. The menu, panel and installer were not part of that test. |
 
 ## Open: waiting on k
@@ -59,5 +58,5 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   assembly recorded. The add-in starts the helper once for each action, so no helper runs in the background.
 - Details Claude chose for the server (2026-12-23): backups at 02:30 keeping the newest 14, a damage check every Sunday, a
   backup before each upgrade, and warnings on the web page when one fails or is overdue. The encrypted cloud copy uses
-  restic and is off until k picks a provider.
+  restic and is off until k picks a provider. Nothing about backups runs or warns until k connects them.
 - One owner login, optional check-in comments, and revisions 0, 1, 2 set by the system.

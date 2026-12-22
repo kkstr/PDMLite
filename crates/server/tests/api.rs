@@ -429,10 +429,7 @@ fn the_web_page_is_served_but_the_vault_behind_it_needs_a_key() {
 #[test]
 fn a_failed_backup_is_reported() {
     let s = start();
-    assert_eq!(
-        s.json("GET", "/warnings", b"").1.as_array().unwrap().len(),
-        2
-    );
+    assert_eq!(s.json("GET", "/warnings", b"").1, json!([]));
     let record = |job, error| {
         vault::jobs::record(&s.root(), job, jiff::Timestamp::now(), error).unwrap();
     };

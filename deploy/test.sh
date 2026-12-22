@@ -27,13 +27,23 @@ step "Units are valid"
 sudo systemd-analyze verify "$here"/*.service "$here"/*.timer 2>&1 | sed '/is not executable/d' | tee "$work/units" || true
 fails grep -q 'pdmlite' "$work/units"
 
-step "Install"
-sudo "$here/install.sh" --backups "$drive"
+step "Install without backups"
+sudo "$here/install.sh" | tee "$work/install"
+grep -q 'Backups are OFF' "$work/install"
+fails systemctl is-enabled --quiet pdmlite-backup.timer
 key=$(sudo pdmlite key-add TEST 2>/dev/null)
 [ "$(warnings)" = '[]' ]
 head -c 3000000 /dev/urandom > "$work/one"
 upload Part.SLDPRT/add "$work/one"
 content 1 | cmp - "$work/one"
+
+step "An upgrade without backups, then connecting them"
+sudo "$here/install.sh"
+content 1 | cmp - "$work/one"
+sudo "$here/install.sh" --backups "$drive"
+[ "$(count)" -eq 1 ]
+content 1 | cmp - "$work/one"
+[ "$(warnings)" = '[]' ]
 systemctl list-timers --no-pager 'pdmlite-*' | tee "$work/timers"
 for job in backup verify cloud; do grep -q "pdmlite-$job.timer" "$work/timers"; done
 [ "$(ss -Hltn 'sport = :7300' | awk '{print $4}')" = 127.0.0.1:7300 ]
@@ -50,6 +60,9 @@ sudo mv "$drive" "$drive-unplugged"
 fails sudo systemctl start pdmlite-backup.service
 warnings | tee /dev/stderr | grep -q 'Is the backup drive connected'
 [ ! -e "$drive" ]
+fails sudo "$here/install.sh"   # an upgrade must not carry on without its backup
+[ ! -e "$drive" ]
+content 1 | cmp - "$work/one"
 sudo mkdir "$drive"
 fails sudo systemctl start pdmlite-backup.service
 [ -z "$(ls -A "$drive")" ]

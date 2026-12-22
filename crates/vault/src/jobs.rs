@@ -19,9 +19,13 @@ pub struct Job {
     pub error: Option<String>,
 }
 
-/// Jobs that every vault should have, with how many days may pass between successes. A day or more
-/// of slack allows for a computer that was switched off.
-const EXPECTED: [(&str, &str, i64); 2] = [("backup", "backup", 2), ("verify", "damage check", 15)];
+/// Each job, with how many days may pass between successes. A day or more of slack allows for a
+/// computer that was switched off.
+const JOBS: [(&str, &str, i64); 3] = [
+    ("backup", "backup", 2),
+    ("cloud", "cloud copy", 2),
+    ("verify", "damage check", 15),
+];
 
 pub fn record(vault: &Path, name: &str, now: Timestamp, error: Option<String>) -> Result<()> {
     let last_success = match error {
@@ -49,8 +53,15 @@ pub fn read(vault: &Path, name: &str) -> Result<Option<Job>> {
     let path = vault.join("jobs").join(format!("{name}.json"));
     match fs::read(&path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        // An unreadable record says nothing, so treat it as missing. That leads to a warning.
-        Ok(text) => Ok(serde_json::from_slice(&text).ok()),
+        // An unreadable record must not look like a job that was never set up.
+        Ok(text) => Ok(Some(serde_json::from_slice(&text).unwrap_or_else(|_| {
+            Job {
+                name: name.to_owned(),
+                last_run: Timestamp::UNIX_EPOCH,
+                last_success: None,
+                error: Some("its record can't be read".to_owned()),
+            }
+        }))),
         Err(source) => Err(Error::Io {
             context: path.display().to_string(),
             source,
@@ -58,12 +69,12 @@ pub fn read(vault: &Path, name: &str) -> Result<Option<Job>> {
     }
 }
 
-/// What the owner needs to know about: jobs that failed, never ran, or stopped running.
+/// What the owner needs to know about: jobs that failed or stopped running. Jobs that never ran are
+/// not mentioned, because connecting backups is optional. Setting a job up runs it once.
 pub fn warnings(vault: &Path, now: Timestamp) -> Result<Vec<String>> {
     let mut warnings = Vec::new();
-    for (name, title, days) in EXPECTED {
+    for (name, title, days) in JOBS {
         let Some(job) = read(vault, name)? else {
-            warnings.push(format!("No timed {title} has run yet."));
             continue;
         };
         if let Some(error) = job.error {
@@ -78,10 +89,6 @@ pub fn warnings(vault: &Path, now: Timestamp) -> Result<Vec<String>> {
             Some(_) => {}
         }
     }
-    // Optional, so only mentioned once it has been set up.
-    if let Some(error) = read(vault, "cloud")?.and_then(|job| job.error) {
-        warnings.push(format!("The last cloud copy failed: {error}"));
-    }
     Ok(warnings)
 }
 
@@ -90,11 +97,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn warns_about_failed_missing_and_overdue_jobs() {
+    fn warns_about_failed_and_overdue_jobs_once_they_are_set_up() {
         let dir = tempfile::tempdir().unwrap();
         let time = |text: &str| text.parse::<Timestamp>().unwrap();
         let check = |now| warnings(dir.path(), time(now)).unwrap();
-        assert_eq!(check("2026-12-01T00:00:00Z").len(), 2);
+        assert!(check("2026-12-01T00:00:00Z").is_empty());
 
         for job in ["backup", "verify"] {
             record(dir.path(), job, time("2026-12-01T02:00:00Z"), None).unwrap();
@@ -115,9 +122,10 @@ mod tests {
         assert_eq!(job.last_success, Some(time("2026-12-01T02:00:00Z")));
 
         fs::write(dir.path().join("jobs/backup.json"), "garbage").unwrap();
+        let unreadable = check("2026-12-02T03:00:00Z");
         assert_eq!(
-            check("2026-12-02T03:00:00Z"),
-            ["No timed backup has run yet."]
+            unreadable[0],
+            "The last backup failed: its record can't be read"
         );
     }
 }
