@@ -13,6 +13,20 @@ pub enum Error {
     NameTaken(String),
     #[error("there is no file called \"{0}\" in the vault")]
     NoSuchFile(String),
+    #[error("\"{0}\" has been deleted; recover it first")]
+    Deleted(String),
+    #[error("\"{0}\" is not deleted")]
+    NotDeleted(String),
+    #[error("\"{name}\" can't be deleted, because the latest version of \"{parent}\" uses it")]
+    StillUsed { name: String, parent: String },
+    #[error(
+        "\"{name}\" is used at both version {first} and version {second}, and one folder can only hold one of them"
+    )]
+    MixedVersions {
+        name: String,
+        first: u32,
+        second: u32,
+    },
     #[error("\"{name}\" has no version {number}")]
     NoSuchVersion { name: String, number: u32 },
 

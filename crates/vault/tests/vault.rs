@@ -550,3 +550,127 @@ fn foreign_and_newer_databases_are_refused() {
         Err(Error::NotAVault(_))
     ));
 }
+
+#[test]
+fn deleting_hides_a_file_and_loses_nothing() {
+    let f = fixture();
+    let v = &f.vault;
+    f.fill();
+    let names = |files: Vec<vault::FileInfo>| files.into_iter().map(|f| f.name).collect::<Vec<_>>();
+
+    assert!(matches!(
+        v.delete(&pc(), "Part.SLDPRT"),
+        Err(Error::CheckedOut { .. })
+    ));
+    v.undo_check_out(&laptop(), "Part.SLDPRT", false).unwrap();
+    let used = v.delete(&pc(), "Part.SLDPRT");
+    assert!(matches!(used, Err(Error::StillUsed { parent, .. }) if parent == "Asm.SLDASM"));
+
+    v.delete(&pc(), "asm.sldasm").unwrap();
+    v.delete(&pc(), "Part.SLDPRT").unwrap();
+    assert_eq!(names(v.files().unwrap()), ["Empty.txt"]);
+    assert_eq!(
+        names(v.deleted_files().unwrap()),
+        ["Asm.SLDASM", "Part.SLDPRT"]
+    );
+
+    let is_deleted = |result: Result<(), Error>| assert!(matches!(result, Err(Error::Deleted(_))));
+    is_deleted(v.delete(&pc(), "Part.SLDPRT"));
+    is_deleted(v.check_out(&pc(), "Part.SLDPRT").map(drop));
+    is_deleted(
+        v.add(&pc(), "part.sldprt", &b"new"[..], &comment(""))
+            .map(drop),
+    );
+    let new_use = v.add(
+        &pc(),
+        "B.SLDASM",
+        &b"b"[..],
+        &uses(&[("Part.SLDPRT", None, 1)]),
+    );
+    is_deleted(new_use.map(drop));
+    // Recovering an assembly whose part is still deleted would leave it pointing at nothing.
+    is_deleted(v.recover(&pc(), "Asm.SLDASM"));
+
+    assert_eq!(content(v, "Part.SLDPRT", 1), b"part 1");
+    f.vault.back_up(&f.path("backup")).unwrap();
+    Vault::restore(&f.path("backup"), &f.path("restored")).unwrap();
+    let v = Vault::open(&f.path("restored")).unwrap();
+    v.recover(&pc(), "Part.SLDPRT").unwrap();
+    v.recover(&pc(), "Asm.SLDASM").unwrap();
+    assert!(matches!(
+        v.recover(&pc(), "Asm.SLDASM"),
+        Err(Error::NotDeleted(_))
+    ));
+    assert_eq!(v.check_out(&pc(), "Part.SLDPRT").unwrap().number, 2);
+    assert_eq!(names(v.files().unwrap()).len(), 3);
+}
+
+#[test]
+fn an_assembly_comes_with_the_exact_versions_it_used() {
+    let f = fixture();
+    let v = &f.vault;
+    f.fill();
+    let set = |name, number| {
+        let files = v.with_references(name, number).unwrap();
+        files
+            .into_iter()
+            .map(|(name, v)| (name, v.number))
+            .collect::<Vec<_>>()
+    };
+    let part = |number| ("Part.SLDPRT".to_owned(), number);
+    assert_eq!(
+        set("asm.sldasm", Some(1)),
+        [("Asm.SLDASM".into(), 1), part(1)]
+    );
+    assert_eq!(set("Asm.SLDASM", None), [("Asm.SLDASM".into(), 2), part(2)]);
+
+    // The part is reached twice, directly and through the sub-assembly, but is wanted once.
+    let top = uses(&[("Asm.SLDASM", None, 1), ("Part.SLDPRT", None, 1)]);
+    v.add(&pc(), "Top.SLDASM", &b"top"[..], &top).unwrap();
+    assert_eq!(set("Top.SLDASM", None).len(), 3);
+
+    let mixed = uses(&[("Asm.SLDASM", None, 1), ("Part.SLDPRT", Some(1), 1)]);
+    v.add(&pc(), "Mixed.SLDASM", &b"mixed"[..], &mixed).unwrap();
+    assert!(matches!(
+        v.with_references("Mixed.SLDASM", None),
+        Err(Error::MixedVersions {
+            first: 1,
+            second: 2,
+            ..
+        })
+    ));
+}
+
+/// Vaults and backups made before a schema change must keep working after it.
+#[test]
+fn a_version_1_vault_and_backup_are_upgraded() {
+    let f = fixture();
+    for (folder, database) in [("old", "vault.db"), ("old backup", "backup.db")] {
+        let root = f.path(folder);
+        fs::create_dir_all(root.join("objects")).unwrap();
+        fs::create_dir(root.join("incoming")).unwrap();
+        let sum = Checksum::of(&b"old"[..]).unwrap().0.to_string();
+        fs::create_dir(root.join("objects").join(&sum[..2])).unwrap();
+        fs::write(root.join("objects").join(&sum[..2]).join(&sum), "old").unwrap();
+        let db = Connection::open(root.join(database)).unwrap();
+        db.execute_batch(include_str!("../src/schema_1.sql"))
+            .unwrap();
+        db.pragma_update(None, "application_id", 0x5044_4D4C)
+            .unwrap();
+        db.pragma_update(None, "user_version", 1).unwrap();
+        db.execute_batch(&format!(
+            "INSERT INTO files (uid, name, name_key) VALUES ('u', 'Old.txt', 'old.txt');
+             INSERT INTO versions (file_id, number, checksum, size, comment, user, computer)
+                 VALUES (1, 1, '{sum}', 3, 'made in v1', 'k', 'PC');"
+        ))
+        .unwrap();
+    }
+    Vault::restore(&f.path("old backup"), &f.path("restored")).unwrap();
+    for folder in ["old", "restored"] {
+        let v = Vault::open(&f.path(folder)).unwrap();
+        assert_eq!(content(&v, "Old.txt", 1), b"old");
+        v.delete(&pc(), "Old.txt").unwrap();
+        v.recover(&pc(), "Old.txt").unwrap();
+        assert!(v.verify().unwrap().problems.is_empty());
+    }
+}

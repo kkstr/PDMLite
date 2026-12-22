@@ -23,6 +23,7 @@ The core must work on Linux, where it will be deployed. GitHub Actions runs thes
 - `docs/spec.md`: the draft spec, including behaviour, architecture and build order. Read it before
   designing or writing code.
 - `docs/architecture.md`: flow charts of the build stages, the hardware and software, and check-in.
+- `docs/next-steps.md`: proposals for steps 3 and 4, and the questions k needs to answer first.
 
 ## Working rules
 

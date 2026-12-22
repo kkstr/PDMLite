@@ -14,7 +14,7 @@ use crate::{Actor, Checkout, Checksum, Error, FileInfo, LogEntry, Result, UsedVe
 /// Marks the database file as a PDMLite vault ("PDML").
 const APPLICATION_ID: i32 = 0x5044_4D4C;
 /// Entry N takes a vault from schema version N to N + 1.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("schema_1.sql"), include_str!("schema_2.sql")];
 
 pub(crate) struct Db(Connection);
 
@@ -145,16 +145,19 @@ pub(crate) struct Tx<'a>(Transaction<'a>);
 const VERSION: &str =
     "v.id, v.number, v.checksum, v.size, v.comment, v.created_at, v.user, v.computer";
 
+const FILES: &str = "
+    SELECT f.uid, f.name, (SELECT max(number) FROM versions WHERE file_id = f.id),
+           f.deleted_at IS NOT NULL, c.user, c.computer, c.at, f.id
+    FROM files f LEFT JOIN checkouts c ON c.file_id = f.id";
+
 impl Tx<'_> {
-    /// Finds a file by its name key, returning its row ID and its name as stored.
-    pub fn file(&self, key: &str) -> Result<Option<(i64, String)>> {
+    /// Finds a file by its name key, deleted or not, returning its row ID.
+    pub fn file(&self, key: &str) -> Result<Option<(i64, FileInfo)>> {
         Ok(self
             .0
-            .query_row(
-                "SELECT id, name FROM files WHERE name_key = ?1",
-                [key],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
+            .query_row(&format!("{FILES} WHERE f.name_key = ?1"), [key], |row| {
+                Ok((row.get(7)?, file_info(row)?))
+            })
             .optional()?)
     }
 
@@ -166,30 +169,41 @@ impl Tx<'_> {
         Ok(self.0.last_insert_rowid())
     }
 
-    pub fn files(&self) -> Result<Vec<FileInfo>> {
-        let mut query = self.0.prepare(
-            "SELECT f.uid, f.name, (SELECT max(number) FROM versions WHERE file_id = f.id),
-                    c.user, c.computer, c.at
-             FROM files f LEFT JOIN checkouts c ON c.file_id = f.id
-             ORDER BY f.name_key",
-        )?;
-        let rows = query.query_map([], |row| {
-            let user: Option<String> = row.get(3)?;
-            Ok(FileInfo {
-                uid: row.get(0)?,
-                name: row.get(1)?,
-                latest_version: row.get(2)?,
-                checkout: match user {
-                    None => None,
-                    Some(user) => Some(Checkout {
-                        user,
-                        computer: row.get(4)?,
-                        at: row.get(5)?,
-                    }),
-                },
-            })
-        })?;
+    pub fn files(&self, deleted: bool) -> Result<Vec<FileInfo>> {
+        let mut query = self.0.prepare(&format!(
+            "{FILES} WHERE (f.deleted_at IS NOT NULL) = ?1 ORDER BY f.name_key"
+        ))?;
+        let rows = query.query_map([deleted], file_info)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_deleted(&self, file: i64, deleted: bool) -> Result<()> {
+        self.0.execute(
+            "UPDATE files SET deleted_at =
+                 CASE WHEN ?2 THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') END
+             WHERE id = ?1",
+            params![file, deleted],
+        )?;
+        Ok(())
+    }
+
+    /// The name of a file, not deleted, whose latest version uses any version of this one.
+    pub fn current_user(&self, file: i64) -> Result<Option<String>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT p.name
+                 FROM versions c
+                 JOIN version_references r ON r.child_id = c.id
+                 JOIN versions v ON v.id = r.parent_id
+                 JOIN files p ON p.id = v.file_id
+                 WHERE c.file_id = ?1 AND p.deleted_at IS NULL
+                     AND v.number = (SELECT max(number) FROM versions WHERE file_id = p.id)
+                 ORDER BY p.name_key LIMIT 1",
+                [file],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     pub fn insert_version(
@@ -359,6 +373,25 @@ impl Tx<'_> {
         let rows = query.query_map([], |row| row.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+}
+
+/// Reads a row selected with `FILES`.
+fn file_info(row: &Row) -> rusqlite::Result<FileInfo> {
+    let user: Option<String> = row.get(4)?;
+    Ok(FileInfo {
+        uid: row.get(0)?,
+        name: row.get(1)?,
+        latest_version: row.get(2)?,
+        deleted: row.get(3)?,
+        checkout: match user {
+            None => None,
+            Some(user) => Some(Checkout {
+                user,
+                computer: row.get(5)?,
+                at: row.get(6)?,
+            }),
+        },
+    })
 }
 
 fn version(row: &Row) -> rusqlite::Result<(i64, Version)> {

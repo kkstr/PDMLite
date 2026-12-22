@@ -67,12 +67,23 @@ enum Command {
         /// Version number [default: the latest]
         #[arg(long)]
         version: Option<u32>,
+        /// Also get everything it was built from, in the exact versions recorded
+        #[arg(long)]
+        with_references: bool,
         /// Working folder to put it in
         #[arg(long, default_value = ".")]
         to: PathBuf,
     },
+    /// Hide a file from the vault. Nothing is lost, and `recover` brings it back
+    Delete { name: String },
+    /// Bring back a deleted file with its whole history
+    Recover { name: String },
     /// List the files in the vault
-    List,
+    List {
+        /// List the deleted files instead
+        #[arg(long)]
+        deleted: bool,
+    },
     /// Show every version of a file
     History { name: String },
     /// Show what a version was built from
@@ -204,16 +215,46 @@ fn run(cli: Cli) -> Result<ExitCode> {
             vault.undo_check_out(&actor()?, &name, force)?;
             println!("{name} is no longer checked out. Any local copy was left as it is");
         }
-        Command::Get { name, version, to } => {
-            let file = vault.file(&name)?;
-            let version = vault.version(&name, version)?;
+        Command::Get {
+            name,
+            version,
+            with_references,
+            to,
+        } => {
             let computer = actor()?.computer;
-            let held_here = file.checkout.is_some_and(|c| c.computer == computer);
-            let path = working::place(&vault, &file.name, &version, &to, held_here)?;
-            println!("Got version {} as {}", version.number, path.display());
+            let mut wanted = if with_references {
+                vault.with_references(&name, version)?
+            } else {
+                vec![(vault.file(&name)?.name, vault.version(&name, version)?)]
+            };
+            // All checked before any is written, so a refusal doesn't leave a mixture of versions.
+            for (name, _) in &wanted {
+                working::check_replaceable(&vault, name, &to.join(name))?;
+            }
+            // The assembly itself goes last: once it is there, so is everything it needs.
+            wanted.reverse();
+            for (name, version) in &wanted {
+                let held = vault.file(name)?.checkout;
+                let held_here = held.is_some_and(|c| c.computer == computer);
+                let path = working::place(&vault, name, version, &to, held_here)?;
+                println!("Got version {} as {}", version.number, path.display());
+            }
         }
-        Command::List => {
-            for file in vault.files()? {
+        Command::Delete { name } => {
+            vault.delete(&actor()?, &name)?;
+            println!("Deleted {name}. Use \"pdm recover\" to bring it back");
+        }
+        Command::Recover { name } => {
+            vault.recover(&actor()?, &name)?;
+            println!("Recovered {name}");
+        }
+        Command::List { deleted } => {
+            let files = if deleted {
+                vault.deleted_files()?
+            } else {
+                vault.files()?
+            };
+            for file in files {
                 let held = file.checkout.map_or(String::new(), |c| {
                     format!("  checked out by {} on {}", c.user, c.computer)
                 });

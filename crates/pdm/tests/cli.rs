@@ -176,3 +176,36 @@ fn killed_check_ins_never_leave_a_broken_version() {
     );
     ok(dir, &["verify"]);
 }
+
+#[test]
+fn an_old_assembly_can_be_fetched_whole() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    ok(dir, &["init"]);
+    fs::write(dir.join("P.SLDPRT"), "one").unwrap();
+    fs::write(dir.join("A.SLDASM"), "asm").unwrap();
+    ok(dir, &["add", "P.SLDPRT"]);
+    ok(dir, &["add", "A.SLDASM", "--uses", "P.SLDPRT"]);
+    ok(dir, &["checkout", "P.SLDPRT"]);
+    fs::write(dir.join("P.SLDPRT"), "two").unwrap();
+    ok(dir, &["checkin", "P.SLDPRT"]);
+
+    ok(
+        dir,
+        &["get", "A.SLDASM", "--with-references", "--to", "old"],
+    );
+    assert_eq!(fs::read_to_string(dir.join("old/P.SLDPRT")).unwrap(), "one");
+    assert!(read_only(&dir.join("old/P.SLDPRT")));
+
+    // One file that can't be replaced stops the whole set.
+    fs::create_dir(dir.join("busy")).unwrap();
+    fs::write(dir.join("busy/P.SLDPRT"), "unknown edits").unwrap();
+    let get = ["get", "A.SLDASM", "--with-references", "--to", "busy"];
+    refused(dir, &get, "not in the vault");
+    assert!(!dir.join("busy/A.SLDASM").exists());
+
+    refused(dir, &["delete", "P.SLDPRT"], "A.SLDASM");
+    ok(dir, &["delete", "A.SLDASM"]);
+    assert_eq!(ok(dir, &["list", "--deleted"]).trim(), "A.SLDASM  v1");
+    ok(dir, &["recover", "A.SLDASM"]);
+}
