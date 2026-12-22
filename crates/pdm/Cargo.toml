@@ -14,3 +14,4 @@ clap = { version = "4.6.10", features = ["derive", "env"] }
 gethostname = "1.1.0"
 tempfile = "3.27.0"
 vault = { path = "../vault" }
+working = { path = "../working" }

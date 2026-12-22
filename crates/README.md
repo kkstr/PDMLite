@@ -1,10 +1,12 @@
-# Vault core, command line and server
+# Vault core, command line, server and helper
 
 Build steps 2 and 3 of the [spec](../docs/spec.md#build-order), plus the first version of the server. `pdm` works on the vault
 folder directly, and can be used on the server's machine while the server is running.
 
 - `vault` is the library. The rules are in `vault.rs`, all SQL is in `db.rs`, and file contents are handled in `store.rs`.
-- `pdm` is the command line. `working.rs` looks after the working folder, and later moves to the Windows helper.
+- `pdm` is the command line.
+- `working` has the rules for local copies, shared by `pdm` and the helper.
+- `pdm-helper` does the vault work for the [SOLIDWORKS add-in](../addin/README.md), through the server.
 - `pdm-server` is the server. It turns web requests into calls on the library and has no rules of its own.
 
 ## Try it
@@ -30,7 +32,7 @@ pdm backup D:\backups\2026-12-22
 
 `pdm help` lists every command.
 
-- References are typed by hand with `--uses` until the SOLIDWORKS add-in can read them.
+- On the command line, references are typed by hand with `--uses`. The SOLIDWORKS add-in reads them from the file.
 - The version recorded for a reference is the one lying beside the assembly, not simply the latest. If that copy has
   changes that aren't in the vault, the check-in is refused.
 - If the last version had references, a check-in must state them again, or say `--uses-nothing`.
@@ -101,6 +103,7 @@ Send the key as `Authorization: Bearer KEY`. It decides which computer a check-o
 
 | Request | Does |
 | --- | --- |
+| `GET /me` | Who the key belongs to |
 | `GET /files`, `GET /files?deleted=true`, `GET /files?search=TEXT` | Lists files. A search needs every word to appear in the name, folder, part number or latest card |
 | `GET /files/NAME` | Latest version number and who has it checked out |
 | `GET /files/NAME/versions` | History, newest first |

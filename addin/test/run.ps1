@@ -1,0 +1,54 @@
+# Tests the add-in's code in a hidden SOLIDWORKS, with a temporary vault and new files only.
+# It doesn't install anything. The menu and side panel are not covered.
+param([int]$LimitSeconds = 240)
+$ErrorActionPreference = 'Stop'
+# With SOLIDWORKS already open, the test would take over that session and close its files.
+if (Get-Process SLDWORKS -ErrorAction SilentlyContinue) { throw 'Close SOLIDWORKS first.' }
+
+$root = Split-Path (Split-Path $PSScriptRoot)
+$build = Join-Path $root 'target\debug'
+$swFolder = (Get-ItemProperty 'HKLM:\SOFTWARE\SolidWorks\SOLIDWORKS 2026\Setup').'SolidWorks Folder'
+$interop = Join-Path $swFolder 'api\redist'
+$temp = Join-Path ([IO.Path]::GetTempPath()) ('pdmlite-test-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+$work = Join-Path $temp 'work'
+New-Item $work -ItemType Directory | Out-Null
+
+$references = 'sldworks', 'swconst' | ForEach-Object {
+    Copy-Item (Join-Path $interop "SolidWorks.Interop.$_.dll") $temp
+    '/reference:' + (Join-Path $temp "SolidWorks.Interop.$_.dll")
+}
+$sources = 'Helper.cs', 'CadFile.cs', 'VaultActions.cs', 'test\Driver.cs' | ForEach-Object { Join-Path "$root\addin" $_ }
+$driver = Join-Path $temp 'driver.exe'
+& "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 "/out:$driver" /reference:System.Web.Extensions.dll $references $sources
+if ($LASTEXITCODE -ne 0) { throw 'The test did not build.' }
+
+$env:PDM_VAULT = Join-Path $temp 'vault'
+$env:PDM_HELPER_SETTINGS = Join-Path $temp 'helper.json'
+$started = @()
+try {
+    & "$build\pdm.exe" init | Out-Null
+    # The message about the key goes to stderr, which Windows PowerShell would treat as a failure.
+    $ErrorActionPreference = 'Continue'
+    $key = & "$build\pdm.exe" key-add TEST-PC 2>$null
+    $ErrorActionPreference = 'Stop'
+    $log = Join-Path $temp 'server.log'
+    $server = Start-Process "$build\pdm-server.exe" '--listen 127.0.0.1:0' -RedirectStandardOutput $log -WindowStyle Hidden -PassThru
+    $started += $server
+    for ($i = 0; $i -lt 100 -and -not (Select-String 'http://\S+' $log -Quiet); $i++) { Start-Sleep -Milliseconds 100 }
+    $address = (Select-String 'http://\S+' $log).Matches[0].Value
+    @{ server = $address; key = $key; folder = $work } | ConvertTo-Json -Compress | & "$build\pdm-helper.exe" setup
+
+    $result = Join-Path $temp 'result.txt'
+    $test = Start-Process $driver "`"$build\pdm-helper.exe`" `"$work`"" -RedirectStandardOutput $result -WindowStyle Hidden -PassThru
+    $handle = $test.Handle   # without this, ExitCode stays empty
+    if (-not $test.WaitForExit($LimitSeconds * 1000)) { $started += $test; Write-Host "Stopped after $LimitSeconds seconds" }
+    Get-Content $result
+}
+finally {
+    $started | Where-Object { -not $_.HasExited } | Stop-Process
+    # Only this test can have started SOLIDWORKS, because it wasn't running before.
+    for ($i = 0; $i -lt 30 -and (Get-Process SLDWORKS -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
+    if (Get-Process SLDWORKS -ErrorAction SilentlyContinue) { Write-Host 'SOLIDWORKS, started by this test, is still running.' }
+    Write-Host "Files are in $temp"
+}
+exit $test.ExitCode

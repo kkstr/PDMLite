@@ -1,0 +1,185 @@
+//! Talks to the vault server.
+
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::path::Path;
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use ureq::http::Response;
+use ureq::{Agent, Body, SendBody};
+use vault::{Actor, Card, FileInfo, UsedVersion, Version};
+use working::Source;
+
+pub struct Client {
+    agent: Agent,
+    server: String,
+    key: String,
+}
+
+/// The first line of an upload, as described in `crates/README.md`.
+#[derive(Serialize)]
+pub struct UploadHeader<'a> {
+    pub checksum: String,
+    pub comment: &'a str,
+    pub references: Vec<UsedVersion>,
+    pub card: &'a std::collections::BTreeMap<String, String>,
+}
+
+impl Client {
+    pub fn new(server: &str, key: &str) -> Self {
+        let config = Agent::config_builder()
+            .http_status_as_error(false)
+            // Long enough for a sleeping server to answer; uploads themselves have no limit.
+            .timeout_connect(Some(std::time::Duration::from_secs(10)))
+            .build();
+        Self {
+            agent: config.into(),
+            server: server.trim_end_matches('/').to_owned(),
+            key: key.to_owned(),
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}/api/v1{path}", self.server)
+    }
+
+    fn auth(&self) -> String {
+        format!("Bearer {}", self.key)
+    }
+
+    /// Turns a refusal into an error with the server's own words. `None` means "not found".
+    fn check(&self, reply: Result<Response<Body>, ureq::Error>) -> Result<Option<Body>> {
+        let reply = reply
+            .map_err(|e| anyhow!("the vault server at {} can't be reached: {e}", self.server))?;
+        let status = reply.status();
+        let mut body = reply.into_body();
+        if status.is_success() {
+            return Ok(Some(body));
+        }
+        if status.as_u16() == 404 {
+            return Ok(None);
+        }
+        if status.as_u16() == 401 {
+            bail!("the server doesn't accept this computer's key");
+        }
+        let text = body.read_to_string().unwrap_or_default();
+        let reason = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|reply| Some(reply.get("error")?.as_str()?.to_owned()));
+        bail!(reason.unwrap_or_else(|| format!("the server answered with status {status}")))
+    }
+
+    fn get<T: DeserializeOwned>(&self, path: &str) -> Result<Option<T>> {
+        let reply = self
+            .agent
+            .get(self.url(path))
+            .header("Authorization", self.auth())
+            .call();
+        self.check(reply)?.map(parse).transpose()
+    }
+
+    fn need<T: DeserializeOwned>(&self, name: &str, path: &str) -> Result<T> {
+        self.get(path)?
+            .with_context(|| format!("{name} is not in the vault"))
+    }
+
+    fn post<T: DeserializeOwned>(&self, name: &str, action: &str, body: SendBody) -> Result<T> {
+        let reply = self
+            .agent
+            .post(self.url(&format!("/files/{}/{action}", encode(name))))
+            .header("Authorization", self.auth())
+            .header("Content-Type", "application/octet-stream")
+            .send(body);
+        parse(
+            self.check(reply)?
+                .with_context(|| format!("{name} is not in the vault"))?,
+        )
+    }
+
+    pub fn me(&self) -> Result<Actor> {
+        self.get("/me")?.context("this is not a PDMLite server")
+    }
+
+    pub fn file(&self, name: &str) -> Result<Option<FileInfo>> {
+        self.get(&format!("/files/{}", encode(name)))
+    }
+
+    pub fn search(&self, text: &str) -> Result<Vec<FileInfo>> {
+        self.need("search", &format!("/files?search={}", encode(text)))
+    }
+
+    pub fn card(&self, name: &str, version: u32) -> Result<Card> {
+        self.need(
+            name,
+            &format!("/files/{}/versions/{version}/card", encode(name)),
+        )
+    }
+
+    pub fn references(&self, name: &str, version: u32) -> Result<Vec<UsedVersion>> {
+        let path = format!("/files/{}/versions/{version}/references", encode(name));
+        self.need(name, &path)
+    }
+
+    /// Runs an action that needs nothing but the file's name.
+    pub fn act<T: DeserializeOwned>(&self, name: &str, action: &str) -> Result<T> {
+        self.post(name, action, SendBody::none())
+    }
+
+    pub fn upload(
+        &self,
+        name: &str,
+        action: &str,
+        header: &UploadHeader,
+        content: &Path,
+    ) -> Result<Version> {
+        let mut line = serde_json::to_vec(header)?;
+        line.push(b'\n');
+        let file = File::open(content).with_context(|| format!("opening {}", content.display()))?;
+        let mut body = line.chain(file);
+        self.post(name, action, SendBody::from_reader(&mut body))
+    }
+}
+
+impl Source for Client {
+    fn history(&self, name: &str) -> Result<Vec<Version>> {
+        self.need(name, &format!("/files/{}/versions", encode(name)))
+    }
+
+    fn read(&self, name: &str, version: &Version, to: &mut dyn Write) -> Result<()> {
+        let path = format!(
+            "/files/{}/versions/{}/content",
+            encode(name),
+            version.number
+        );
+        let reply = self
+            .agent
+            .get(self.url(&path))
+            .header("Authorization", self.auth())
+            .call();
+        let body = self
+            .check(reply)?
+            .with_context(|| format!("{name} v{} is not in the vault", version.number))?;
+        io::copy(&mut body.into_reader(), to).with_context(|| format!("downloading {name}"))?;
+        Ok(())
+    }
+}
+
+fn parse<T: DeserializeOwned>(body: Body) -> Result<T> {
+    serde_json::from_reader(io::BufReader::new(body.into_reader()))
+        .context("the server's answer made no sense; it may be a different version")
+}
+
+/// Percent-encodes one part of a path.
+fn encode(text: &str) -> String {
+    let mut encoded = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}

@@ -28,6 +28,8 @@ treated as agreed.
 | 2026-12-22 | The SOLIDWORKS trial passed all 92 checks on k's PC: SOLIDWORKS 2026 (34.2.1), student licence. | A C# add-in loads in the student version. It can write, change and delete properties on parts, assemblies and drawings, and list the files they use. |
 | 2026-12-22 | The trial's part, assembly and drawing went through check-in, backup and restore. | They came back byte-for-byte identical. |
 
+| 2026-12-23 | The daily-use add-in's code passed 33 checks in a hidden SOLIDWORKS 2026 against a temporary vault. | Check-in, check-out, release and open from vault work on a part, an assembly with two instances and a drawing. The menu, panel and installer were not part of that test. |
+
 ## Open: waiting on k
 
 Nothing at the moment.
@@ -52,4 +54,7 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   blanks on its card from that part or assembly.
 - The web page only views the vault (Claude's suggestion, 2026-12-22; k said to continue without choosing). Buttons such as
   Release can be added later.
+- Details Claude chose for the add-in (2026-12-23): it writes Revision and Part Number into the file at check-in, using the
+  revision the next release will give. Open from vault gets the latest version of everything, not the versions an old
+  assembly recorded. The add-in starts the helper once for each action, so no helper runs in the background.
 - One owner login, optional check-in comments, and revisions 0, 1, 2 set by the system.

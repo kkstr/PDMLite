@@ -27,6 +27,14 @@ spec doesn't say when it should arrive. Its design is still open to change:
 - A retried check-in can't create a second version, because the first one let go of the check-out.
 - Still to do: the nightly backup and a regular damage check on a timer, with failures shown on the web page.
 
+## Still to do
+
+- k installs the add-in and tries its menu and panel.
+- Renaming, as described above.
+- Set up the Linux machine: run the server as a system service, with the nightly backup, the regular damage check and
+  the encrypted cloud copy on timers.
+- Try the add-in on nested assemblies, several configurations, virtual components and Toolbox parts.
+
 ## Known limits of the vault core
 
 - Each backup is a full copy. Files that never change could be shared between backups on the same drive, but that also

@@ -1,12 +1,29 @@
-//! Files in the local working folder. In a later build step this moves to the Windows helper.
+//! Files in the local working folder. The command line and the Windows helper share these rules.
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use tempfile::NamedTempFile;
 use vault::{Checksum, Vault, Version};
+
+/// Where versions come from: the vault itself, or a server in front of it.
+pub trait Source {
+    /// Every version of a file, newest first.
+    fn history(&self, name: &str) -> Result<Vec<Version>>;
+    fn read(&self, name: &str, version: &Version, to: &mut dyn Write) -> Result<()>;
+}
+
+impl Source for Vault {
+    fn history(&self, name: &str) -> Result<Vec<Version>> {
+        Ok(Vault::history(self, name)?)
+    }
+
+    fn read(&self, _: &str, version: &Version, to: &mut dyn Write) -> Result<()> {
+        Ok(Vault::read(self, version, to)?)
+    }
+}
 
 pub fn checksum(path: &Path) -> Result<Checksum> {
     let read = || Ok::<_, io::Error>(Checksum::of(File::open(path)?)?.0);
@@ -14,7 +31,7 @@ pub fn checksum(path: &Path) -> Result<Checksum> {
 }
 
 /// The newest version of `name` with exactly the content of the local file, if there is one.
-pub fn matching_version(vault: &Vault, name: &str, path: &Path) -> Result<Option<Version>> {
+pub fn matching_version(vault: &impl Source, name: &str, path: &Path) -> Result<Option<Version>> {
     let local = checksum(path)?;
     Ok(vault
         .history(name)?
@@ -23,7 +40,7 @@ pub fn matching_version(vault: &Vault, name: &str, path: &Path) -> Result<Option
 }
 
 /// Refuses if putting a file at `path` would lose edits that were never checked in.
-pub fn check_replaceable(vault: &Vault, name: &str, path: &Path) -> Result<()> {
+pub fn check_replaceable(vault: &impl Source, name: &str, path: &Path) -> Result<()> {
     if path.try_exists()? && matching_version(vault, name, path)?.is_none() {
         bail!(
             "{} has changes that are not in the vault. Move it somewhere else first",
@@ -35,20 +52,28 @@ pub fn check_replaceable(vault: &Vault, name: &str, path: &Path) -> Result<()> {
 
 /// Puts a version in the folder, replacing what is there only once the new copy is complete.
 pub fn place(
-    vault: &Vault,
+    vault: &impl Source,
     name: &str,
     version: &Version,
     folder: &Path,
     writable: bool,
 ) -> Result<PathBuf> {
     let path = folder.join(name);
+    if path.try_exists()? && checksum(&path)? == version.checksum {
+        // Already right. Leaving it alone also works while SOLIDWORKS has it open.
+        set_writable(&path, writable)?;
+        return Ok(path);
+    }
     check_replaceable(vault, name, &path)?;
     fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
 
     let mut temp = NamedTempFile::new_in(folder)
         .with_context(|| format!("writing to {}", folder.display()))?;
-    vault.read(version, &mut temp)?;
+    vault.read(name, version, &mut temp)?;
     temp.as_file().sync_all()?;
+    if checksum(temp.path())? != version.checksum {
+        bail!("{name} arrived damaged. Nothing was changed, so try again");
+    }
     if path.try_exists()? {
         // Windows refuses to replace a read-only file.
         set_writable(&path, true)?;
