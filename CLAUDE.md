@@ -12,6 +12,7 @@ here when the first crate lands.
 - @docs/decisions.md: what k has decided and what is still open.
 - `docs/spec.md`: the draft spec, including behaviour, architecture and build order. Read it before
   designing or writing code.
+- `docs/architecture.md`: flow charts of the build stages, the hardware and software, and check-in.
 
 ## Working rules
 

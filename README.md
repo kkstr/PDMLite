@@ -4,6 +4,7 @@ A personal, SOLIDWORKS PDM-style vault that runs as a Rust server on Linux. It i
 stage, so there is nothing to install or run yet.
 
 - [Spec](docs/spec.md): what it will do, how it is put together and the build order (draft).
+- [Charts](docs/architecture.md): project workflow, hardware and software architecture, and check-in.
 - [Decisions](docs/decisions.md): what is settled and what is still open.
 - [CLAUDE.md](CLAUDE.md): the context Claude Code loads when this folder is open.
 
