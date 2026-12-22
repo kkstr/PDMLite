@@ -16,6 +16,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 ```
 
+`deploy/` installs the server on Linux, with timed backups. GitHub Actions runs `deploy/test.sh`, which installs it for real,
+loses the vault and restores it. It wipes the vault, so never run it anywhere else.
+
 The add-in is C# 5, built by the compiler in Windows. After changing it, close SOLIDWORKS and run
 `addin/test/run.ps1` (after `cargo build`), which tests it in a hidden SOLIDWORKS with throwaway files.
 

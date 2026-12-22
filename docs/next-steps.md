@@ -25,14 +25,14 @@ spec doesn't say when it should arrive. Its design is still open to change:
   key is stored. Keys are read-only or read-write, which also covers AI agents later.
 - It listens only on the machine itself unless told otherwise. Tailscale can provide the encrypted connection.
 - A retried check-in can't create a second version, because the first one let go of the check-out.
-- Still to do: the nightly backup and a regular damage check on a timer, with failures shown on the web page.
+- The nightly backup and weekly damage check run on timers, and failures show on the web page.
 
 ## Still to do
 
 - k installs the add-in and tries its menu and panel.
 - Renaming, as described above.
-- Set up the Linux machine: run the server as a system service, with the nightly backup, the regular damage check and
-  the encrypted cloud copy on timers.
+- Install the server on k's Linux machine with [deploy](../deploy/README.md). It is built and tested, but not installed there.
+- k picks a provider for the encrypted cloud copy.
 - Try the add-in on nested assemblies, several configurations, virtual components and Toolbox parts.
 
 ## Known limits of the vault core

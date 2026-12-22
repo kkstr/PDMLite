@@ -252,3 +252,33 @@ fn a_part_goes_through_the_workflow() {
     ok(dir, &["retire", "P.SLDPRT"]);
     ok(dir, &["reinstate", "P.SLDPRT"]);
 }
+
+#[test]
+fn jobs_are_recorded_whether_they_work_or_not() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let pdm = env!("CARGO_BIN_EXE_pdm");
+    ok(dir, &["init"]);
+    let record = || fs::read_to_string(dir.join("vault/jobs/backup.json")).unwrap();
+    let rotate = ["run-job", "backup", "--", pdm, "backup-rotate", "drive"];
+    refused(dir, &rotate, "Is the backup drive connected");
+    assert!(record().contains("Is the backup drive connected"));
+    ok(dir, &["backup-prepare", "drive"]);
+    ok(dir, &rotate);
+    assert!(record().contains("\"error\":null"));
+    refused(
+        dir,
+        &["run-job", "backup", "--", "no-such-program"],
+        "could not start",
+    );
+    refused(
+        dir,
+        &["run-job", "typo", "--", pdm, "list"],
+        "invalid value",
+    );
+
+    // Even a vault that can't be opened gets its failure recorded.
+    fs::write(dir.join("vault/vault.db"), "not a database").unwrap();
+    refused(dir, &rotate, "backup failed");
+    assert!(record().contains("database"));
+}

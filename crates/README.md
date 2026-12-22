@@ -88,8 +88,8 @@ cargo run -p pdm-server         # serves PDM_VAULT on http://127.0.0.1:7300
 ```
 
 It only listens on its own machine unless started with `--listen`. The connection isn't encrypted, so use `--listen`
-only with an address on an encrypted network such as Tailscale. Put backups and `pdm verify` on a timer; the server
-doesn't run them.
+only with an address on an encrypted network such as Tailscale. To run it as a
+service with timed backups, see [deploy](../deploy/README.md).
 
 ### Web page
 

@@ -93,6 +93,7 @@ Taken from k's home setup notes as the working plan. It is easy to change.
 - **Later:** the server moves to an always-on Linux mini PC when restarts, sleep or gaming get in the way. The planned machine is a Dell OptiPlex 3070 Micro in a 6U open rack, with two mirrored SSDs, a 16-port switch and no NAS. It hasn't been bought. The parts are in [the charts](architecture.md#planned-server-hardware). The move is a backup followed by a restore, so the restore test in build step 2 also proves the move.
 - **Working files:** CAD files are opened from the main PC's own SSD, never directly from the server. Check-in sends them to the vault.
 - **Power:** a rack UPS is left out while testing, because the house has its own UPS. Check that it covers the server, switches over fast enough and can signal a low battery before the vault holds real work.
+- **Setting it up:** the installer, timed backups and damage check are in [deploy](../deploy/README.md).
 - **Backups:** nightly to a 2 TB USB drive, plus an encrypted cloud copy. While the server shares the main PC, these are the only copies on other hardware.
 
 **Sharing the Dell:** k decided that the same machine also runs the automation and AI agents. Agents reach the vault only through its API, proposed with a read-only key to start. 16 GB of memory should be enough to start, and the Dell takes up to 32 GB.

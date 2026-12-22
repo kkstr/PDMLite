@@ -51,3 +51,22 @@ jobs:
           key: ${{ matrix.package }}-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
           restore-keys: ${{ matrix.package }}-${{ runner.os }}-
       - run: cargo test -p ${{ matrix.package }} --locked
+
+  # Installs the server for real, loses the vault and restores it.
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: deploy-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+          restore-keys: deploy-${{ runner.os }}-
+      - run: shellcheck deploy/*.sh deploy/pdmlite
+      - run: cargo build --release --locked -p pdm -p pdm-server
+      - run: sudo apt-get update -q && sudo apt-get install -qy restic
+      - run: deploy/test.sh

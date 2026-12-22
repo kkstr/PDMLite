@@ -1,0 +1,15 @@
+#!/bin/sh
+# Runs pdm on the server's vault, as the server's own user so that file ownership stays right.
+# For example: sudo pdmlite key-add MY-PC
+set -eu
+if [ "$(id -u)" -ne 0 ]; then
+    echo "run this with sudo" >&2
+    exit 1
+fi
+set -a
+# shellcheck source=/dev/null
+. /etc/pdmlite.conf
+set +a
+cd /
+umask 027
+exec runuser -u pdmlite -- env PDM_USER="${SUDO_USER:-root}" /usr/local/bin/pdm "$@"

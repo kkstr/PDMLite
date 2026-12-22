@@ -183,6 +183,7 @@ fn only_working_keys_get_in() {
     let body = upload(json!({"checksum": sum(b"x")}), b"x");
     let paths = [
         ("GET", "/me"),
+        ("GET", "/warnings"),
         ("GET", "/files"),
         ("GET", "/files/a"),
         ("GET", "/files/a/versions"),
@@ -423,4 +424,25 @@ fn the_web_page_is_served_but_the_vault_behind_it_needs_a_key() {
         "a"
     );
     assert_eq!(s.send("", "GET", "/api/v1/files?search=x", b"").0, 401);
+}
+
+#[test]
+fn a_failed_backup_is_reported() {
+    let s = start();
+    assert_eq!(
+        s.json("GET", "/warnings", b"").1.as_array().unwrap().len(),
+        2
+    );
+    let record = |job, error| {
+        vault::jobs::record(&s.root(), job, jiff::Timestamp::now(), error).unwrap();
+    };
+    record("verify", None);
+    record("backup", None);
+    assert_eq!(s.json("GET", "/warnings", b"").1, json!([]));
+    record("backup", Some("the drive is full".into()));
+    let (_, warnings) = s.json("GET", "/warnings", b"");
+    assert_eq!(
+        warnings,
+        json!(["The last backup failed: the drive is full"])
+    );
 }

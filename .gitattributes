@@ -1,1 +1,5 @@
 *.cmd text eol=crlf
+*.sh text eol=lf
+deploy/pdmlite text eol=lf
+deploy/*.service text eol=lf
+deploy/*.timer text eol=lf

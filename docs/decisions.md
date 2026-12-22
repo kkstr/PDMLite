@@ -57,4 +57,7 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
 - Details Claude chose for the add-in (2026-12-23): it writes Revision and Part Number into the file at check-in, using the
   revision the next release will give. Open from vault gets the latest version of everything, not the versions an old
   assembly recorded. The add-in starts the helper once for each action, so no helper runs in the background.
+- Details Claude chose for the server (2026-12-23): backups at 02:30 keeping the newest 14, a damage check every Sunday, a
+  backup before each upgrade, and warnings on the web page when one fails or is overdue. The encrypted cloud copy uses
+  restic and is off until k picks a provider.
 - One owner login, optional check-in comments, and revisions 0, 1, 2 set by the system.
