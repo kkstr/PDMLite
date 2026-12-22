@@ -63,6 +63,15 @@ The starting fields come from the company guideline: Document Number, Part Numbe
 - Revision and state are controlled by the vault and can’t be typed in.
 - Parts and assemblies get a running part number, such as `P-00001`, from the vault.
 
+### File Explorer
+
+k asked on 2026-12-23 for the vault in File Explorer, the way SOLIDWORKS PDM does it.
+
+- The vault folder on the PC shows every file and folder in the vault. Contents are downloaded when a file is first opened.
+- The Status column shows the state, who has the file checked out, and whether the local copy is old or changed.
+- The right-click menu has the same actions as the add-in, plus getting the latest version.
+- A local copy with changes that aren't in the vault is never replaced, moved or removed.
+
 ## Architecture
 
 The Linux server owns the files, history and rules. Anything that opens or edits a SOLIDWORKS file runs on the Windows computer.
@@ -72,7 +81,8 @@ The Linux server owns the files, history and rules. Anything that opens or edits
 | Vault server | Linux | Files, versions, locks, workflow, search, web page | Rust, one program run as a system service |
 | Database | Linux, inside the server | History, cards, references | SQLite, which needs no separate database server |
 | File store | Linux disk | File contents, named by checksum | Plain folders |
-| Desktop helper | Windows | Local working folder, upload, download, file properties | Rust |
+| Desktop helper | Windows | Upload, download and the rules for local copies | Rust |
+| Vault folder | Windows | The vault in File Explorer, kept up to date in the background | Rust, on the Windows Cloud Files API |
 | SOLIDWORKS add-in | Windows | Check-in, check-out and release buttons inside SOLIDWORKS | C#, thin, talks to the helper |
 
 SQLite suits one user. If the vault later serves a team, moving to PostgreSQL would be the main change, so database code stays in one module.

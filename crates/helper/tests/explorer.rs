@@ -1,0 +1,314 @@
+//! Runs the real background program against a real server, and uses its folder from another
+//! process, as Explorer and SOLIDWORKS do. Windows only.
+#![cfg(windows)]
+
+use std::fs;
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+use vault::{Action, Actor, CheckIn, Vault};
+
+/// Windows gives files this mark while their content is not on the computer.
+const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+
+struct Setup {
+    dir: PathBuf,
+    program: Option<Child>,
+    _runtime: tokio::runtime::Runtime,
+}
+
+impl Setup {
+    fn new(name: &str) -> Self {
+        // Windows refuses vault folders inside the Temp folder.
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("explorer-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let root = dir.join("vault");
+        Vault::create(&root).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let app = pdm_server::app(root);
+        runtime.spawn(async move { axum::serve(listener, app).await });
+        let mut s = Self {
+            dir,
+            program: None,
+            _runtime: runtime,
+        };
+        let key = s.vault().add_key(&s.actor("PC"), true).unwrap();
+        let settings = json!({"server": server, "key": key, "folder": s.dir.join("folder")});
+        fs::write(s.dir.join("helper.json"), settings.to_string()).unwrap();
+        s.start();
+        s
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pdm-explorer"));
+        command
+            .arg("--folder-only")
+            .env("PDM_HELPER_SETTINGS", self.dir.join("helper.json"));
+        command
+    }
+
+    fn start(&mut self) {
+        self.program = Some(self.command().args(["--every", "100"]).spawn().unwrap());
+    }
+
+    fn stop(&mut self) {
+        if let Some(mut program) = self.program.take() {
+            let _ = program.kill();
+            let _ = program.wait();
+        }
+    }
+
+    fn vault(&self) -> Vault {
+        Vault::open(&self.dir.join("vault")).unwrap()
+    }
+
+    fn actor(&self, computer: &str) -> Actor {
+        Actor {
+            user: "k".into(),
+            computer: computer.into(),
+        }
+    }
+
+    fn path(&self, file: &str) -> PathBuf {
+        self.dir.join("folder").join(file)
+    }
+
+    fn add(&self, name: &str, folder: &str, content: &[u8]) {
+        let vault = self.vault();
+        let pc = self.actor("PC");
+        vault.add(&pc, name, content, &CheckIn::default()).unwrap();
+        vault.move_to(&pc, name, folder).unwrap();
+    }
+
+    /// A new version from another computer.
+    fn change(&self, name: &str, content: &[u8]) {
+        let laptop = self.actor("LAPTOP");
+        self.vault().check_out(&laptop, name).unwrap();
+        self.vault()
+            .check_in(&laptop, name, content, &CheckIn::default())
+            .unwrap();
+    }
+
+    #[track_caller]
+    fn wait(&self, what: &str, done: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(15);
+        while !done() {
+            if Instant::now() > end {
+                let log = fs::read_to_string(self.dir.join("helper.log")).unwrap_or_default();
+                panic!("{what} didn't happen. Log:\n{log}");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Several looks at the vault, for checking that something does not happen.
+    fn a_while(&self) {
+        std::thread::sleep(Duration::from_millis(800));
+    }
+
+    fn helper(&self, args: &[&str]) -> String {
+        let output = Command::new(env!("CARGO_BIN_EXE_pdm-helper"))
+            .env("PDM_HELPER_SETTINGS", self.dir.join("helper.json"))
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    }
+}
+
+impl Drop for Setup {
+    fn drop(&mut self) {
+        self.stop();
+        let _ = self.command().arg("--remove").status();
+        // Read-only files can't be deleted on Windows.
+        for entry in fs::read_dir(self.dir.join("folder")).into_iter().flatten() {
+            let _ = working::set_writable(&entry.unwrap().path(), true);
+        }
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn online_only(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.file_attributes() & RECALL_ON_DATA_ACCESS != 0)
+}
+
+fn read_only(path: &Path) -> bool {
+    fs::metadata(path).unwrap().permissions().readonly()
+}
+
+/// The Status column, read the way Explorer reads it.
+fn status(path: &Path) -> String {
+    let script = r#"
+        $i = (New-Object -ComObject Shell.Application).Namespace($env:DIR).ParseName($env:NAME)
+        $b = [byte[]]$i.ExtendedProperty('System.StorageProviderCustomStates')
+        [Text.Encoding]::Unicode.GetString($b) + [Text.Encoding]::Unicode.GetString($b, 1, $b.Length - 1)"#;
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("DIR", path.parent().unwrap())
+        .env("NAME", path.file_name().unwrap())
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn files_are_listed_first_and_downloaded_when_opened() {
+    let s = Setup::new("list");
+    let large: Vec<u8> = (0..3_000_001_u32).map(|i| (i % 251) as u8).collect();
+    s.add("Bærearm 1.SLDPRT", "Projects/Bracket", &large);
+    s.add("Empty.txt", "", b"");
+    let part = s.path(r"Projects\Bracket\Bærearm 1.SLDPRT");
+    s.wait("the listing", || {
+        part.exists() && s.path("Empty.txt").exists()
+    });
+    assert!(online_only(&part) && read_only(&part));
+    assert_eq!(fs::metadata(&part).unwrap().len(), large.len() as u64);
+
+    // A newer version replaces what is listed, because nothing was downloaded yet.
+    s.change("Bærearm 1.SLDPRT", &large[..2_000_000]);
+    s.wait("the new size", || {
+        fs::metadata(&part).unwrap().len() == 2_000_000
+    });
+    assert!(fs::read(&part).unwrap() == large[..2_000_000]);
+    assert!(!online_only(&part));
+    assert_eq!(fs::read(s.path("Empty.txt")).unwrap(), b"");
+
+    // Once downloaded, it only changes when k asks for that.
+    s.change("Bærearm 1.SLDPRT", b"three");
+    s.wait("the status", || {
+        status(&part).contains("Version 2, and the latest is 3")
+    });
+    assert_eq!(fs::metadata(&part).unwrap().len(), 2_000_000);
+    let answer = s.helper(&["open", "Bærearm 1.SLDPRT"]);
+    assert!(answer.contains("\"ok\""), "{answer}");
+    assert_eq!(fs::read(&part).unwrap(), b"three");
+    s.wait("the status", || !status(&part).contains("latest is"));
+
+    // Explorer's "Free up space" and "Always keep on this device" only set these marks.
+    let mark = |marks: [&str; 2]| {
+        let done = Command::new("attrib").args(marks).arg(&part).status();
+        assert!(done.unwrap().success());
+    };
+    mark(["+U", "-P"]);
+    s.wait("the space to be freed", || online_only(&part));
+    mark(["-U", "+P"]);
+    s.wait("the download", || !online_only(&part));
+
+    // Moving it in the vault moves it here, and empty vault folders go.
+    s.vault()
+        .move_to(&s.actor("PC"), "Bærearm 1.SLDPRT", "Done")
+        .unwrap();
+    let moved = s.path(r"Done\Bærearm 1.SLDPRT");
+    s.wait("the move", || {
+        moved.exists() && !s.path("Projects").exists()
+    });
+    assert!(read_only(&moved));
+    assert_eq!(fs::read(&moved).unwrap(), b"three");
+}
+
+#[test]
+fn work_in_the_folder_is_never_lost() {
+    let mut s = Setup::new("work");
+    for name in ["P.SLDPRT", "Q.SLDPRT", "R.SLDPRT"] {
+        s.add(name, "", b"one");
+    }
+    let (p, q) = (s.path("P.SLDPRT"), s.path("Q.SLDPRT"));
+    s.wait("the listing", || s.path("R.SLDPRT").exists());
+
+    // Vault files are protected, wherever they are stored.
+    assert_eq!(fs::read(&p).unwrap(), b"one");
+    for path in [&p, &q] {
+        assert!(fs::rename(path, s.path("X.SLDPRT")).is_err());
+        assert!(fs::write(path, b"no").is_err());
+        assert!(
+            Command::new("cmd")
+                .args(["/c", "del", "/f"])
+                .arg(path)
+                .status()
+                .is_ok()
+        );
+        s.wait("the file to be there still", || path.exists());
+    }
+
+    let answer = s.helper(&["check-out", p.to_str().unwrap()]);
+    assert!(answer.contains("\"ok\""), "{answer}");
+    s.wait("the status", || status(&p).contains("Checked out here"));
+    // SOLIDWORKS saves to a new file, and then swaps the two.
+    fs::write(s.path("~temp"), b"my work").unwrap();
+    fs::rename(&p, s.path("~old")).unwrap();
+    fs::rename(s.path("~temp"), &p).unwrap();
+    fs::remove_file(s.path("~old")).unwrap();
+    // Not even by asking for the space back.
+    assert!(
+        Command::new("attrib")
+            .arg("+U")
+            .arg(&p)
+            .status()
+            .unwrap()
+            .success()
+    );
+    // Work that was never checked in, on a file that wasn't checked out.
+    working::set_writable(&q, true).unwrap();
+    fs::write(&q, b"by accident").unwrap();
+    fs::create_dir(s.path("Mine")).unwrap();
+    fs::write(s.path(r"Mine\New.SLDPRT"), b"new").unwrap();
+
+    s.vault()
+        .move_to(&s.actor("PC"), "Q.SLDPRT", "Elsewhere")
+        .unwrap();
+    s.change("Q.SLDPRT", b"two");
+    s.vault().delete(&s.actor("PC"), "R.SLDPRT").unwrap();
+    s.wait("the deleted file to go", || !s.path("R.SLDPRT").exists());
+    s.a_while();
+    s.stop();
+    s.start();
+    s.a_while();
+    let kept = |file: &str, content: &[u8]| assert_eq!(fs::read(s.path(file)).unwrap(), content);
+    kept("P.SLDPRT", b"my work");
+    kept("Q.SLDPRT", b"by accident");
+    kept(r"Mine\New.SLDPRT", b"new");
+}
+
+#[test]
+fn checking_in_a_new_file_puts_it_in_the_same_folder() {
+    let mut s = Setup::new("new");
+    s.add("First.txt", "", b"1");
+    s.wait("the listing", || s.path("First.txt").exists());
+    fs::create_dir_all(s.path(r"Jigs\Drill")).unwrap();
+    let new = s.path(r"Jigs\Drill\Note.txt");
+    fs::write(&new, b"note").unwrap();
+    let request = json!({"file": new, "comment": "", "card": {}, "references": []});
+    fs::write(s.dir.join("request.json"), request.to_string()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_pdm-helper"))
+        .env("PDM_HELPER_SETTINGS", s.dir.join("helper.json"))
+        .arg("check-in")
+        .stdin(fs::File::open(s.dir.join("request.json")).unwrap())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(s.vault().file("Note.txt").unwrap().folder, "Jigs/Drill");
+    s.vault()
+        .change_state(&s.actor("PC"), "Note.txt", Action::Release)
+        .unwrap();
+    s.wait("the status", || {
+        status(&new).contains("Released, revision 0")
+    });
+    assert_eq!(fs::read(&new).unwrap(), b"note");
+
+    // Without the program, files that are here still open. The others say why they don't.
+    s.stop();
+    assert_eq!(fs::read(&new).unwrap(), b"note");
+    assert!(fs::read(s.path("First.txt")).is_err());
+    s.start();
+    s.wait("the download", || {
+        fs::read(s.path("First.txt")).is_ok_and(|c| c == b"1")
+    });
+}

@@ -136,6 +136,8 @@ namespace PdmLite.Test
             actions.UndoCheckOut();
             Check("Changes left behind are explained", user.Told.Count == 1 && user.Told[0].Contains("changed copy"), string.Join("; ", user.Told));
 
+            FromExplorer(helper, folder, partPath);
+
             // Everything is lost locally, and comes back from the vault.
             _sw.CloseAllDocuments(true);
             part = null; assembly = null; drawing = null; file = null;
@@ -153,6 +155,53 @@ namespace PdmLite.Test
             Check("With its part, twice", File.Exists(partPath) && used.ContainsKey(partPath) && used[partPath] == 2, string.Join(", ", used));
             Equal("The panel's text", "Released, revision 0|Version 1 is the latest|Part number P-00002",
                 VaultActions.Describe(helper, assemblyPath).Trim().Replace(Environment.NewLine, "|"));
+        }
+
+        /// <summary>The same actions from the menu in File Explorer, on files that are open and files that aren't.</summary>
+        static void FromExplorer(Helper helper, string folder, string openPart)
+        {
+            Robot user = new Robot();
+            MenuActions menu = new MenuActions(helper, user, _sw, null);
+            string path = Path.Combine(folder, "Test explorer.SLDPRT");
+            IModelDoc2 part = New(swUserPreferenceStringValue_e.swDefaultTemplatePart, 0);
+            Block(part);
+            new CadFile(_sw, part).WriteProperty("Description", "From Explorer");
+            SaveAs(part, path);
+            _sw.CloseDoc(part.GetTitle());
+            Activate(openPart);
+
+            menu.Run("check-in", path);
+            Answer status = helper.Run("status", path);
+            Equal("Explorer: a closed part is added with its card", "From Explorer", status.Part("card").Part("fields").Text("Description"));
+            Check("Explorer: it is closed again", _sw.GetOpenDocumentByName(path) == null, "");
+            Equal("Explorer: the file in use stays in front", openPart, new VaultActions(_sw, helper, user).ActivePath());
+            Refused("Explorer: check-in needs a check-out", "not checked out", delegate { menu.Run("check-in", path); });
+            menu.Run("check-out", path);
+            Check("Explorer: checked out", helper.Run("status", path).Is("held_here") && !new FileInfo(path).IsReadOnly, "");
+            menu.Run("undo-check-out", path);
+            menu.Run("release", path);
+            menu.Run("status", path);
+            Check("Explorer: released", user.Told.Count == 1 && user.Told[0].Contains("Released, revision 0"), string.Join("; ", user.Told));
+
+            string note = Path.Combine(folder, "Note.txt");
+            File.WriteAllText(note, "one");
+            menu.Run("check-in", note);
+            menu.Run("check-out", note);
+            File.WriteAllText(note, "two");
+            menu.Run("check-in", note);
+            Equal("Explorer: other files need no SOLIDWORKS", 2, helper.Run("status", note).Part("file").Number("latest_version"));
+
+            // Checked out through Explorer while SOLIDWORKS has it open.
+            menu.Run("status", openPart);
+            _sw.CloseDoc(((IModelDoc2)_sw.GetOpenDocumentByName(openPart)).GetTitle());
+            File.SetAttributes(openPart, FileAttributes.Normal);
+            File.Delete(openPart);
+            menu.Run("get-latest", openPart);
+            new VaultActions(_sw, helper, user).Open(openPart);
+            menu.Run("check-out", openPart);
+            Check("Explorer: SOLIDWORKS follows a check-out", !((IModelDoc2)_sw.ActiveDoc).IsOpenedReadOnly(), "");
+            menu.Run("undo-check-out", openPart);
+            Check("Explorer: and undoing it", ((IModelDoc2)_sw.ActiveDoc).IsOpenedReadOnly(), "");
         }
 
         static IModelDoc2 New(swUserPreferenceStringValue_e template, int paper)

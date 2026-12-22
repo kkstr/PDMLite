@@ -29,9 +29,9 @@ spec doesn't say when it should arrive. Its design is still open to change:
 
 ## Still to do
 
-- k installs the add-in and tries its menu and panel.
+- k tries the add-in's menu and panel, and the vault folder in File Explorer.
+- Moving a vault file in File Explorer, which needs SOLIDWORKS to update assemblies, like renaming.
 - Renaming, as described above.
-- Install the server on k's Linux machine with [deploy](../deploy/README.md). It is built and tested, but not installed there.
 - Later, when k wants it: connect the nightly backup, and pick a provider for the encrypted cloud copy.
 - Try the add-in on nested assemblies, several configurations, virtual components and Toolbox parts.
 

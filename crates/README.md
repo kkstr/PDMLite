@@ -7,6 +7,7 @@ folder directly, and can be used on the server's machine while the server is run
 - `pdm` is the command line.
 - `working` has the rules for local copies, shared by `pdm` and the helper.
 - `pdm-helper` does the vault work for the [SOLIDWORKS add-in](../addin/README.md), through the server.
+- `pdm-explorer`, in the same crate as the helper, keeps the [vault folder in File Explorer](../addin/README.md#the-vault-in-file-explorer).
 - `pdm-server` is the server. It turns web requests into calls on the library and has no rules of its own.
 
 ## Try it

@@ -3,22 +3,21 @@
 //! The answer is one line of JSON: `{"ok": ...}` or `{"error": "..."}`. Text that isn't a plain
 //! file name or number comes in on standard input, so it never has to be quoted.
 
-mod client;
-
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use vault::{FileInfo, State, UsedVersion, Version};
 use working::Source;
 
-use client::{Client, UploadHeader};
+use pdm_helper::client::{Client, UploadHeader};
+use pdm_helper::settings::Settings;
 
 #[derive(Parser)]
 #[command(
@@ -36,9 +35,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Save the server, key and working folder, given as JSON on standard input
+    /// Save the server, key and vault folder, given as JSON on standard input
     Setup,
-    /// Show the server and working folder in use
+    /// Show the server and vault folder in use
     Settings,
     /// Say how a local file stands against the vault
     Status { file: PathBuf },
@@ -52,16 +51,8 @@ enum Command {
     UndoCheckOut { file: PathBuf },
     /// Release, new-revision, minor-edit, finish-minor-edit, retire or reinstate
     ChangeState { file: PathBuf, action: String },
-    /// Put the latest version of a file, and all it uses, in the working folder
+    /// Put the latest version of a file, and all it uses, in the vault folder
     Open { name: String },
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Settings {
-    server: String,
-    key: String,
-    folder: PathBuf,
 }
 
 /// What the add-in read from the open file.
@@ -91,25 +82,21 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<Value> {
-    let path = settings_path(cli.settings)?;
+    let path = Settings::path(cli.settings)?;
     if let Command::Setup = cli.command {
         let settings: Settings = from_input()?;
         if !settings.folder.is_absolute() {
-            bail!("the working folder must be a full path");
+            bail!("the vault folder must be a full path");
         }
         // Checked before saving, so that a typing mistake can't replace settings that work.
         let me = Client::new(&settings.server, &settings.key).me()?;
         fs::create_dir_all(&settings.folder)
             .with_context(|| format!("creating {}", settings.folder.display()))?;
-        save_settings(&path, &settings)?;
+        settings.save(&path)?;
         return Ok(json!(me));
     }
 
-    let text = fs::read_to_string(&path).map_err(|_| {
-        anyhow!("this computer isn't connected to a vault yet; open the settings first")
-    })?;
-    let settings: Settings =
-        serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
+    let settings = Settings::load(&path)?;
     let client = Client::new(&settings.server, &settings.key);
     match cli.command {
         Command::Setup => unreachable!("handled above"),
@@ -118,7 +105,7 @@ fn run(cli: Cli) -> Result<Value> {
         Command::Status { file } => status(&client, &file),
         Command::Search => Ok(json!(client.search(&input()?)?)),
         Command::CheckOut { file } => check_out(&client, &file),
-        Command::CheckIn => check_in(&client, &from_input()?),
+        Command::CheckIn => check_in(&client, &settings, &from_input()?),
         Command::UndoCheckOut { file } => undo_check_out(&client, &file),
         Command::ChangeState { file, action } => {
             let known = [
@@ -142,25 +129,8 @@ fn run(cli: Cli) -> Result<Value> {
             }
             Ok(json!(client.act::<FileInfo>(name, &action)?))
         }
-        Command::Open { name } => open(&client, &name, &settings.folder),
+        Command::Open { name } => open(&client, &settings, &name),
     }
-}
-
-fn settings_path(given: Option<PathBuf>) -> Result<PathBuf> {
-    if let Some(path) = given {
-        return Ok(path);
-    }
-    let folder = std::env::var_os("APPDATA").context("there is no application data folder")?;
-    Ok(Path::new(&folder).join("PDMLite").join("helper.json"))
-}
-
-fn save_settings(path: &Path, settings: &Settings) -> Result<()> {
-    let folder = path.parent().context("the settings file needs a folder")?;
-    let partial = path.with_extension("new");
-    fs::create_dir_all(folder)
-        .and_then(|()| fs::write(&partial, serde_json::to_vec_pretty(settings)?))
-        .and_then(|()| fs::rename(&partial, path))
-        .with_context(|| format!("saving {}", path.display()))
 }
 
 fn input() -> Result<String> {
@@ -242,12 +212,10 @@ fn undo_check_out(client: &Client, path: &Path) -> Result<Value> {
     Ok(json!({ "has_changes": !unchanged }))
 }
 
-fn check_in(client: &Client, request: &CheckInRequest) -> Result<Value> {
+fn check_in(client: &Client, settings: &Settings, request: &CheckInRequest) -> Result<Value> {
     let name = file_name(&request.file)?;
-    let action = match client.file(name)? {
-        None => "add",
-        Some(_) => "check-in",
-    };
+    let is_new = client.file(name)?.is_none();
+    let action = if is_new { "add" } else { "check-in" };
 
     let mut references = Vec::new();
     let mut problems = Vec::new();
@@ -280,8 +248,14 @@ fn check_in(client: &Client, request: &CheckInRequest) -> Result<Value> {
         card: &request.card,
     };
     let version = client.upload(name, action, &header, &request.file)?;
-    // Stored safely by now, so trouble with the local copy is not a failure.
-    let warning = working::set_writable(&request.file, false).err();
+    // Stored safely by now, so trouble with anything else is not a failure.
+    let mut warning = working::set_writable(&request.file, false).err();
+    if let Some(folder) = settings.vault_folder(&request.file)
+        && is_new
+        && !folder.is_empty()
+    {
+        warning = client.move_to(name, &folder).err().or(warning);
+    }
     let file = client
         .file(name)?
         .context("the file vanished from the vault")?;
@@ -294,7 +268,7 @@ fn check_in(client: &Client, request: &CheckInRequest) -> Result<Value> {
 
 /// Gets the latest version of everything, not the versions once recorded, because this is for
 /// carrying on with work. Local files that are checked out here are left alone.
-fn open(client: &Client, name: &str, folder: &Path) -> Result<Value> {
+fn open(client: &Client, settings: &Settings, name: &str) -> Result<Value> {
     let me = client.me()?.computer;
     let mut waiting = VecDeque::from([name.to_owned()]);
     let mut seen = HashSet::new();
@@ -308,23 +282,24 @@ fn open(client: &Client, name: &str, folder: &Path) -> Result<Value> {
             .with_context(|| format!("{name} is not in the vault"))?;
         let used = client.references(&file.name, file.latest_version)?;
         waiting.extend(used.into_iter().map(|used| used.name));
+        let folder = settings.place_for(&file.folder);
         let path = folder.join(&file.name);
         let held = file.checkout.as_ref().is_some_and(|c| c.computer == me);
         if !(held && path.try_exists()?) {
             let version = latest(client, &file.name)?;
-            wanted.push((file.name.clone(), version, held));
+            wanted.push((file.name.clone(), version, folder, held));
         }
     }
     // All checked before any is written, so a refusal doesn't leave a mixture of versions.
-    for (name, _, _) in &wanted {
+    for (name, _, folder, _) in &wanted {
         working::check_replaceable(client, name, &folder.join(name))?;
     }
     // Parts first: once the assembly is there, so is everything it needs.
-    for (name, version, held) in wanted.iter().rev() {
+    for (name, version, folder, held) in wanted.iter().rev() {
         working::place(client, name, version, folder, *held)?;
     }
     let top = client
         .file(name)?
         .context("the file vanished from the vault")?;
-    Ok(json!({ "path": folder.join(top.name), "fetched": wanted.len() }))
+    Ok(json!({ "path": settings.place_for(&top.folder).join(top.name), "fetched": wanted.len() }))
 }
