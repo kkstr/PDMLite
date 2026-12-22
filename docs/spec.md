@@ -1,0 +1,117 @@
+# Personal PDM server: first spec
+
+> **Status: draft, waiting for k's review.** Copied on 2026-12-22 from the
+> [review document](https://claude.ai/artifact/EWc7fQrxVPmVv5yYZTS2Ch), where k edits and comments.
+> If that document changes, update this copy to match. What k has actually decided is in
+> [decisions.md](decisions.md); everything else here is a proposal.
+
+## Goal and scope
+
+This is a brand new vault for one person that keeps the habits of SOLIDWORKS PDM and runs as a Rust server on Linux. The company PDM guideline is a reference for familiar behaviour, not a list of requirements.
+
+**In the first release:** check-in and check-out, version history, revisions, a short workflow, data cards, search, backup and restore, and a SOLIDWORKS add-in.
+
+**Left out for now:** multi-person approvals, folder-by-folder permissions, replication, and migration from another vault. An ERP connection is also out, but the design leaves room for one.
+
+### Proposed defaults
+
+These are guesses for a one-person vault. Change any that don’t suit.
+
+| Topic | Company guideline | Proposed here |
+| --- | --- | --- |
+| Workflow | 7 states with manager approval | 4 states, no second approver |
+| Accounts | Groups with different rights | One owner login; every record still stores who did it |
+| Check-in comment | Required | Prompted for, can be left blank |
+| Revisions | 0, 1, 2, set by the system | Same |
+| File names | No duplicates in the vault | Same, enforced by the server |
+| Deleting | Recoverable; only the admin can destroy | Recoverable; destroying is a separate, confirmed step |
+
+## How the vault behaves
+
+### Workflow and revisions
+
+Only a full release moves the revision on. A released file can't be checked out.
+
+```mermaid
+stateDiagram-v2
+    state "In Work" as InWork
+    state "Minor Edit" as MinorEdit
+    InWork --> Released: release, revision set
+    Released --> InWork: start a new revision
+    Released --> MinorEdit: small fix needed
+    MinorEdit --> Released: done, same revision
+    Released --> Obsolete: retire
+    Obsolete --> Released: reinstate
+```
+
+The first release is revision 0, and each later full release adds one. A minor edit returns to Released on the same revision. Releasing fills in “Checked By” and the date automatically, so a released file never needs checking out for that.
+
+### Files and versions
+
+- Checking out reserves a file for one computer, so a desktop and a laptop can’t overwrite each other.
+- Every check-in creates a new version. Old versions are never changed and can always be retrieved.
+- Each version of an assembly or drawing records exactly which versions of its parts it used.
+- Before check-in, the add-in warns about missing or never-added references.
+- Renaming or moving a file keeps its history and its links.
+
+### Data cards
+
+The starting fields come from the company guideline: Document Number, Part Number, CAD Number, Part Name, Description, Drawn By, Checked By, Project Name, Project Number, Material, Heat Treatment and Surface Treatment. Company Name is dropped as a guess.
+
+- Material, Heat Treatment and Surface Treatment are edited in the part and shown on the card.
+- Drawing cards fill themselves from the part card.
+- Revision and state are controlled by the vault and can’t be typed in.
+
+## Architecture
+
+The Linux server owns the files, history and rules. Anything that opens or edits a SOLIDWORKS file runs on the Windows computer.
+
+| Part | Runs on | Job | Proposed technology |
+| --- | --- | --- | --- |
+| Vault server | Linux | Files, versions, locks, workflow, search, web page | Rust, one program run as a system service |
+| Database | Linux, inside the server | History, cards, references | SQLite, which needs no separate database server |
+| File store | Linux disk | File contents, named by checksum | Plain folders |
+| Desktop helper | Windows | Local working folder, upload, download, file properties | Rust |
+| SOLIDWORKS add-in | Windows | Check-in, check-out and release buttons inside SOLIDWORKS | C#, thin, talks to the helper |
+
+SQLite suits one user. If the vault later serves a team, moving to PostgreSQL would be the main change, so database code stays in one module.
+
+### Robustness
+
+- **Interrupted check-in:** the file is fully written and its checksum verified before the history records it. A power cut leaves an unused file, never a broken version.
+- **Damage:** a scheduled check re-reads stored files against their checksums and reports any mismatch.
+- **Backup:** one command makes a consistent copy of the database and files. A restore is only trusted once an automated test has performed one.
+- **Server unreachable:** checked-out files stay editable locally and are checked in later.
+- **Access:** encrypted connections and a separate key per computer. Away from home, use a VPN rather than exposing the server to the internet.
+
+### Room for an ERP later
+
+No ERP code is written now. Four choices keep the door open:
+
+- Every part has a permanent ID that is separate from its file name and part number.
+- Parts have a spare field for an outside system’s ID.
+- Releases and other changes are written to an ordered log that an ERP connector could read.
+- A bill of materials can be produced from the recorded assembly references through a versioned API.
+
+## Build order
+
+1. **SOLIDWORKS trial.** A small Windows test reads and writes properties and lists an assembly’s references. Done when a real part, assembly and drawing survive the round trip.
+2. **Vault core.** Check-in, check-out, versions, references, backup and restore, driven from a command line. Done when a restored backup matches the original.
+3. **Workflow, revisions and data cards.** Done when a part can go through release, minor edit and new revision with the right numbers.
+4. **Web page.** Browse, search and view history.
+5. **SOLIDWORKS add-in.** Daily use without leaving SOLIDWORKS.
+
+Use copies of files until step 2 has passed its restore test.
+
+## Main risk
+
+Reading and writing SOLIDWORKS properties depends on tools the project doesn’t control. The SOLIDWORKS Document Manager API can do it without opening SOLIDWORKS, but its key is [only available to customers with an active subscription](https://support.hawkridgesys.com/hc/en-us/articles/16030304818445-Installing-and-Licensing-the-SOLIDWORKS-Document-Manager-API). The fallback is doing the same work through the add-in while SOLIDWORKS is open, which is slower. The trial in step 1 settles which one to use.
+
+The licence type matters too. Files from the Makers edition [can’t be opened with a commercial or academic licence](https://www.3ds.com/store/faq/makers). Whether that edition allows custom add-ins is not confirmed.
+
+## Open questions
+
+- [ ] Which SOLIDWORKS version and licence will this vault be used with?
+- [ ] Where will the server run: a home machine, a NAS or a rented server?
+- [ ] Does the four-state workflow suit, or should a review step stay?
+- [ ] Should part numbers be generated automatically, and in what format?

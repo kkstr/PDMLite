@@ -1,0 +1,33 @@
+# PDMLite
+
+A personal, SOLIDWORKS PDM-style vault: a Rust server on Linux, with a Windows helper and a
+SOLIDWORKS add-in. The owner, k, is an automotive mechanical design engineer who uses PDM daily,
+so PDM and CAD terms need no explaining, but software choices do.
+
+**Current stage: planning.** There is no code yet, so there are no build or test commands. Add them
+here when the first crate lands.
+
+## Read first
+
+- @docs/decisions.md: what k has decided and what is still open.
+- `docs/spec.md`: the draft spec, including behaviour, architecture and build order. Read it before
+  designing or writing code.
+
+## Working rules
+
+- The spec is a draft. Don't present a proposal as k's decision, and ask k before building
+  something that depends on an open question.
+- When k decides something, record it in `docs/decisions.md` and update the spec in the same change.
+  This file and `docs/` are how Claude in VS Code and Claude in the claude.ai project share
+  context, because neither can be relied on to see the other's conversations.
+- Follow the spec's build order. The SOLIDWORKS properties trial comes first because it is the
+  biggest risk, and it needs a Windows PC with SOLIDWORKS.
+- Test only on copies of CAD files until backup and restore has passed its automated test.
+- Anything that opens or edits a SOLIDWORKS file runs on Windows. The Linux server treats those
+  files as opaque.
+
+## Keep out of the repository
+
+- Any employer's or other company's documents, CAD files, or company, server and vault names. The
+  PDM manuals and guideline used as background stay in the claude.ai project.
+- Licence keys (including the SOLIDWORKS Document Manager key), passwords, access keys and vault data.

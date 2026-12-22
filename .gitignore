@@ -1,0 +1,23 @@
+# Rust
+target/
+
+# C# add-in
+bin/
+!**/src/bin/
+obj/
+.vs/
+
+# Secrets
+.env
+.env.*
+*.key
+*.pem
+
+# Personal Claude Code settings
+.claude/settings.local.json
+CLAUDE.local.md
+
+# CAD files, so real parts are never committed by accident
+*.[sS][lL][dD][pP][rR][tT]
+*.[sS][lL][dD][aA][sS][mM]
+*.[sS][lL][dD][dD][rR][wW]
