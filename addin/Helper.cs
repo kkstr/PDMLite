@@ -34,6 +34,16 @@ namespace PdmLite
         public string Text(string name) { return Convert.ToString(Get(name)); }
         public int Number(string name) { return Convert.ToInt32(Get(name)); }
         public bool Is(string name) { return true.Equals(Get(name)); }
+        public IEnumerable<string> Names() { return _values.Keys; }
+
+        public List<Answer> List(string name)
+        {
+            List<Answer> items = new List<Answer>();
+            IEnumerable values = Get(name) as IEnumerable;
+            if (values != null) foreach (object value in values) items.Add(new Answer(value));
+            return items;
+        }
+
         public Answer Part(string name) { return new Answer(Get(name)); }
     }
 
@@ -49,6 +59,16 @@ namespace PdmLite
         public Answer Send(object request, string command)
         {
             return new Answer(Ask(new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(request), command));
+        }
+
+        /// <summary>Where each file stands, in the order given.</summary>
+        public List<FileStatus> Overview(IEnumerable<string> paths)
+        {
+            List<string> asked = new List<string>(paths);
+            List<FileStatus> rows = new List<FileStatus>();
+            string input = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(asked);
+            foreach (object row in (IEnumerable)Ask(input, "overview")) rows.Add(new FileStatus(asked[rows.Count], new Answer(row)));
+            return rows;
         }
 
         public List<Answer> Search(string text)

@@ -94,11 +94,7 @@ namespace PdmLite
         public Dictionary<string, int> ReadReferences()
         {
             Dictionary<string, int> used = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            // SOLIDWORKS returns name, path, name, path, and so on.
-            List<string> pairs = Strings(_sw.GetDocumentDependencies2(FilePath, false, true, false));
-            for (int i = 1; i < pairs.Count; i += 2)
-                // A caret marks a virtual component, which is stored inside the assembly itself.
-                if (!Path.GetFileName(pairs[i]).Contains("^")) used[pairs[i]] = 0;
+            foreach (string path in Dependencies(_sw, FilePath)) used[path] = 0;
 
             IAssemblyDoc assembly = _doc as IAssemblyDoc;
             Array components = assembly == null ? null : assembly.GetComponents(true) as Array;
@@ -111,6 +107,18 @@ namespace PdmLite
                 }
             // Drawings, derived parts and files that are only used suppressed still need their reference.
             foreach (string path in new List<string>(used.Keys)) used[path] = Math.Max(1, used[path]);
+            return used;
+        }
+
+        /// <summary>The files that a saved file uses directly. It need not be open.</summary>
+        public static List<string> Dependencies(ISldWorks sw, string file)
+        {
+            List<string> used = new List<string>();
+            // SOLIDWORKS returns name, path, name, path, and so on.
+            List<string> pairs = Strings(sw.GetDocumentDependencies2(file, false, true, false));
+            for (int i = 1; i < pairs.Count; i += 2)
+                // A caret marks a virtual component, which is stored inside the assembly itself.
+                if (!Path.GetFileName(pairs[i]).Contains("^")) used.Add(pairs[i]);
             return used;
         }
 

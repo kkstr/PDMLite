@@ -1,134 +1,78 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Text;
+using System.Linq;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
 namespace PdmLite
 {
+    /// <summary>One line in a dialog that asks which files to include.</summary>
+    public class FileChoice
+    {
+        public FileStatus Status;
+        public int Depth;
+        public bool Ticked;
+        public string Path { get { return Status.Path; } }
+    }
+
+    /// <summary>What the user is asked before something happens, and the answers.</summary>
+    public class FileQuestion
+    {
+        public string Title, Button, Hint;
+        /// <summary>In the order of the assembly's tree.</summary>
+        public List<FileChoice> Files;
+        public bool AsksComment, AsksKeep;
+        public string Comment = "";
+        public bool KeepCheckedOut;
+    }
+
     /// <summary>What the actions need to ask or tell the user. The test answers in the user's place.</summary>
     public interface IUser
     {
         void Tell(string message);
         bool Confirm(string question);
-        /// <summary>Returns null if the user cancels.</summary>
-        string AskComment(string title);
+        /// <summary>Lets the user tick files. Returns false if the user cancels.</summary>
+        bool Ask(FileQuestion question);
         /// <summary>Returns the name of a file in the vault, or null if the user cancels.</summary>
         string PickFile(Helper helper);
     }
 
-    /// <summary>Everything the add-in can do. Failures are thrown as VaultException.</summary>
-    public class VaultActions
+    /// <summary>Everything the add-in and the Explorer menu can do. Failures are thrown as VaultException.</summary>
+    public class VaultActions : IDisposable
     {
-        readonly ISldWorks _sw;
+        ISldWorks _sw;
         readonly Helper _helper;
         readonly IUser _user;
+        readonly Func<ISldWorks> _start;
+        FileTree _tree;
+        bool _started;
 
-        public VaultActions(ISldWorks sw, Helper helper, IUser user) { _sw = sw; _helper = helper; _user = user; }
+        public VaultActions(ISldWorks sw, Helper helper, IUser user) : this(sw, helper, user, null) { }
 
-        public static bool IsCadFile(string path)
+        /// <param name="sw">SOLIDWORKS, or null if it isn't running.</param>
+        /// <param name="start">Starts a hidden SOLIDWORKS, which is closed again afterwards.</param>
+        public VaultActions(ISldWorks sw, Helper helper, IUser user, Func<ISldWorks> start)
         {
-            string type = Path.GetExtension(path).ToUpperInvariant();
-            return type == ".SLDPRT" || type == ".SLDASM" || type == ".SLDDRW";
+            _sw = sw;
+            _helper = helper;
+            _user = user;
+            _start = start;
+            _tree = new FileTree(sw);
         }
 
-        CadFile Active()
+        public void Dispose()
         {
-            IModelDoc2 doc = _sw.ActiveDoc as IModelDoc2;
-            if (doc == null) throw new VaultException("Open a part, assembly or drawing first.");
-            CadFile file = new CadFile(_sw, doc);
-            if (file.FilePath == "") throw new VaultException("Save the file under its final name first.");
-            return file;
+            if (!_started) return;
+            _started = false;
+            _sw.CloseAllDocuments(true);
+            _sw.ExitApp();
         }
 
-        public void CheckOut()
-        {
-            CadFile file = Active();
-            Answer status = _helper.Run("status", file.FilePath);
-            if (!status.Is("in_vault")) throw new VaultException(file.Name + " is not in the vault yet. Check it in to add it.");
-            int latest = status.Part("file").Number("latest_version");
-            if (status.Has("local_version") && status.Number("local_version") != latest)
-                // SOLIDWORKS keeps the file open, so it can't be replaced underneath it.
-                throw new VaultException("You have version " + status.Text("local_version") + " open, and the latest is " +
-                    latest + ". Close the file, then use Open from vault.");
-            _helper.Run("check-out", file.FilePath);
-            file.SetReadOnly(false);
-        }
-
-        public void CheckIn()
-        {
-            CadFile file = Active();
-            Answer status = _helper.Run("status", file.FilePath);
-            bool isNew = !status.Is("in_vault");
-            if (!isNew && !status.Is("held_here"))
-                throw new VaultException(file.Name + " is not checked out on this computer.");
-            string comment = _user.AskComment((isNew ? "Add " : "Check in ") + file.Name);
-            if (comment == null) return;
-
-            // Written before saving, so that a title block shows what the release will make true.
-            file.WriteProperty("Revision", status.Text("working_revision"));
-            string number = status.Part("card").Text("part_number");
-            if (number != "") file.WriteProperty("Part Number", number);
-            file.Save();
-
-            List<object> references = new List<object>();
-            foreach (KeyValuePair<string, int> used in file.ReadReferences())
-                references.Add(new { file = used.Key, quantity = used.Value });
-            Answer stored = _helper.Send(
-                new { file = file.FilePath, comment = comment, card = file.ReadCard(), references = references }, "check-in");
-            file.SetReadOnly(true);
-            if (stored.Has("warning")) _user.Tell("Stored, but: " + stored.Text("warning"));
-        }
-
-        public void UndoCheckOut()
-        {
-            CadFile file = Active();
-            if (!_user.Confirm("Let go of " + file.Name + " without storing a new version?")) return;
-            Answer result = _helper.Run("undo-check-out", file.FilePath);
-            if (result.Is("has_changes"))
-                _user.Tell("Your changed copy of " + file.Name + " is still on this computer, but not in the vault. To go " +
-                    "back to the vault's version, close the file, move or delete your copy, then use Open from vault.");
-            else
-                file.SetReadOnly(true);
-        }
+        public static bool IsCadFile(string path) { return FileStatus.KindOf(path) != "other"; }
 
         /// <summary>"new-revision" becomes "New revision".</summary>
         public static string Sentence(string action) { return char.ToUpper(action[0]) + action.Substring(1).Replace('-', ' '); }
-
-        /// <summary>Release, new-revision, minor-edit, finish-minor-edit, retire or reinstate.</summary>
-        public void ChangeState(string action)
-        {
-            CadFile file = Active();
-            if (!_user.Confirm(Sentence(action) + ": " + file.Name + "?")) return;
-            _helper.Run("change-state", file.FilePath, action);
-        }
-
-        public void OpenFromVault()
-        {
-            string name = _user.PickFile(_helper);
-            if (name == null) return;
-            Open(_helper.Run("open", name).Text("path"));
-        }
-
-        /// <summary>Opens a local file in SOLIDWORKS and makes it the active one.</summary>
-        public void Open(string path)
-        {
-            int type;
-            switch (Path.GetExtension(path).ToUpperInvariant())
-            {
-                case ".SLDPRT": type = (int)swDocumentTypes_e.swDocPART; break;
-                case ".SLDASM": type = (int)swDocumentTypes_e.swDocASSEMBLY; break;
-                case ".SLDDRW": type = (int)swDocumentTypes_e.swDocDRAWING; break;
-                default:
-                    _user.Tell("Saved as " + path + ". It isn't a SOLIDWORKS file, so it was not opened.");
-                    return;
-            }
-            int errors = 0, warnings = 0;
-            IModelDoc2 doc = _sw.OpenDoc6(path, type, (int)swOpenDocOptions_e.swOpenDocOptions_Silent, "", ref errors, ref warnings);
-            if (doc == null) throw new VaultException("SOLIDWORKS could not open " + path + ", error " + errors + ".");
-            _sw.ActivateDoc3(doc.GetTitle(), false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref errors);
-        }
 
         /// <summary>The open file's path, or null. Quick, and must run on the SOLIDWORKS thread.</summary>
         public string ActivePath()
@@ -138,27 +82,268 @@ namespace PdmLite
             return string.IsNullOrEmpty(path) ? null : path;
         }
 
-        /// <summary>Where a file stands, for the panel. Doesn't touch SOLIDWORKS, so any thread will do.</summary>
-        public static string Describe(Helper helper, string path)
+        /// <summary>The open file and all it uses, or null. Must run on the SOLIDWORKS thread.</summary>
+        public FileNode ActiveTree()
         {
-            Answer status = helper.Run("status", path);
-            if (!status.Is("in_vault")) return "Not in the vault yet";
-            Answer file = status.Part("file"), checkout = file.Part("checkout");
-            StringBuilder text = new StringBuilder();
-            string state = file.Text("state").Replace('_', ' ');
-            text.Append(char.ToUpper(state[0])).Append(state.Substring(1));
-            if (file.Has("revision")) text.Append(", revision ").Append(file.Text("revision"));
-            text.AppendLine();
-            text.AppendLine("Version " + file.Text("latest_version") + " is the latest");
-            string local = status.Text("local_version");
-            if (local == "") text.AppendLine("Your copy has changes");
-            else if (local != file.Text("latest_version")) text.AppendLine("Your copy is version " + local);
-            if (status.Is("held_here")) text.AppendLine("Checked out to you here");
-            else if (file.Has("checkout"))
-                text.AppendLine("Checked out by " + checkout.Text("user") + " on " + checkout.Text("computer"));
-            string number = status.Part("card").Text("part_number");
-            if (number != "") text.AppendLine("Part number " + number);
-            return text.ToString();
+            string path = ActivePath();
+            return path == null ? null : _tree.Read(path);
+        }
+
+        /// <summary>Files that SOLIDWORKS has changes for that aren't saved.</summary>
+        public HashSet<string> Unsaved(IEnumerable<string> paths)
+        {
+            return new HashSet<string>(paths.Where(delegate(string path)
+            {
+                IModelDoc2 doc = Loaded(path);
+                // Files that are only looked at get this mark too, for example after a rebuild.
+                return doc != null && doc.GetSaveFlag() && !doc.IsOpenedReadOnly();
+            }), StringComparer.OrdinalIgnoreCase);
+        }
+
+        string ActiveOrThrow()
+        {
+            if (_sw.ActiveDoc == null) throw new VaultException("Open a part, assembly or drawing first.");
+            string path = ActivePath();
+            if (path == null) throw new VaultException("Save the file under its final name first.");
+            return path;
+        }
+
+        IModelDoc2 Loaded(string path) { return _sw == null ? null : _sw.GetOpenDocumentByName(path) as IModelDoc2; }
+
+        /// <summary>
+        /// Does one action on the chosen files, or on the active file if none are given. The files they use are offered
+        /// too where that makes sense, so an assembly can be checked in or released with its parts.
+        /// </summary>
+        public void Do(string action, IList<string> chosen)
+        {
+            if (chosen == null || chosen.Count == 0) chosen = new[] { ActiveOrThrow() };
+            // Asked before anything slow happens.
+            foreach (FileStatus status in Statuses(chosen))
+                if (status.Refusal(action) != null) throw new VaultException(status.Refusal(action));
+            if (action == "get-latest") { GetLatest(chosen); return; }
+            if (action == "check-in" && _sw == null && chosen.Any(IsCadFile) && !StartSolidWorks(chosen[0])) return;
+
+            FileQuestion question = Question(action, chosen);
+            // Checking out a single file loses nothing, so it needs no question.
+            if ((action != "check-out" || question.Files.Count > 1) && !_user.Ask(question)) return;
+            List<string> ticked = question.Files.Where(f => f.Ticked).Select(f => f.Path).ToList();
+            if (ticked.Count == 0) return;
+            HashSet<string> wanted = new HashSet<string>(ticked, StringComparer.OrdinalIgnoreCase);
+            List<string> ordered = PartsFirst(chosen).Where(wanted.Contains).ToList();
+
+            IModelDoc2 before = _sw == null ? null : _sw.ActiveDoc as IModelDoc2;
+            List<string> done = new List<string>(), notes = new List<string>();
+            try
+            {
+                foreach (string path in ordered)
+                {
+                    string note = One(action, path, question);
+                    if (note != null) notes.Add(note);
+                    done.Add(Path.GetFileName(path));
+                }
+            }
+            catch (VaultException ex)
+            {
+                if (done.Count == 0) throw;
+                throw new VaultException(ex.Message + "\n\nThese were done before that: " + string.Join(", ", done) + ".");
+            }
+            finally { Activate(before); }
+            if (notes.Count > 0) _user.Tell(string.Join("\n\n", notes));
+        }
+
+        /// <summary>Returns something the user should know, or null.</summary>
+        string One(string action, string path, FileQuestion question)
+        {
+            switch (action)
+            {
+                case "check-out": CheckOut(path); return null;
+                case "check-in": return CheckIn(path, question.Comment, question.KeepCheckedOut);
+                case "undo-check-out": return UndoCheckOut(path);
+                default: _helper.Run("change-state", path, action); return null;
+            }
+        }
+
+        List<FileStatus> Statuses(IEnumerable<string> paths)
+        {
+            List<FileStatus> statuses = _helper.Overview(paths);
+            HashSet<string> unsaved = Unsaved(statuses.Select(s => s.Path));
+            foreach (FileStatus status in statuses) status.Unsaved = unsaved.Contains(status.Path);
+            return statuses;
+        }
+
+        IEnumerable<string> PartsFirst(IEnumerable<string> chosen)
+        {
+            FileNode all = new FileNode("");
+            foreach (string path in chosen) all.Children.Add(_tree.Read(path));
+            return all.PartsFirst().Select(f => f.Path).Where(p => p != "");
+        }
+
+        FileQuestion Question(string action, IList<string> chosen)
+        {
+            HashSet<string> asked = new HashSet<string>(chosen, StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, FileStatus> statuses = new Dictionary<string, FileStatus>(StringComparer.OrdinalIgnoreCase);
+            foreach (FileStatus status in Statuses(PartsFirst(chosen))) statuses[status.Path] = status;
+
+            List<FileChoice> files = new List<FileChoice>();
+            HashSet<string> listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string path in chosen) Offer(action, _tree.Read(path), 0, asked, statuses, listed, files);
+            FileQuestion question = new FileQuestion { Title = Sentence(action), Button = Sentence(action), Files = files, Hint = "" };
+            switch (action)
+            {
+                case "check-in":
+                    question.AsksComment = question.AsksKeep = true;
+                    question.Hint = "Parts that are new or changed are ticked, because the files that use them need them in the vault.";
+                    break;
+                case "release":
+                    question.Hint = "A file can only be released together with the files it uses, so those are ticked too.";
+                    break;
+                case "undo-check-out":
+                    question.Hint = "Lets go of the files without storing a new version.";
+                    break;
+            }
+            if (files.Count == 1) question.Hint = action == "undo-check-out" ? question.Hint : "";
+            return question;
+        }
+
+        static void Offer(string action, FileNode node, int depth, HashSet<string> asked, Dictionary<string, FileStatus> statuses,
+            HashSet<string> listed, List<FileChoice> files)
+        {
+            if (!listed.Add(node.Path)) return;
+            FileStatus status = statuses[node.Path];
+            bool needed = action == "release" || (action == "check-in" && (!status.InVault || status.Changed));
+            bool offered = status.Refusal(action) == null;
+            if (offered)
+                files.Add(new FileChoice { Status = status, Depth = depth, Ticked = needed || asked.Contains(node.Path) });
+            foreach (FileNode child in node.Children)
+                Offer(action, child, offered ? depth + 1 : depth, asked, statuses, listed, files);
+        }
+
+        void CheckOut(string path)
+        {
+            IModelDoc2 doc = Loaded(path);
+            FileStatus status = _helper.Overview(new[] { path })[0];
+            // SOLIDWORKS keeps the file open, so it can't simply be replaced underneath it.
+            if (doc != null && status.Old) GetLatest(new[] { path });
+            _helper.Run("check-out", path);
+            if (doc != null) new CadFile(_sw, Loaded(path)).SetReadOnly(false);
+        }
+
+        string CheckIn(string path, string comment, bool keep)
+        {
+            Answer stored;
+            if (IsCadFile(path))
+            {
+                Answer status = _helper.Run("status", path);
+                stored = WithDocument(path, delegate(CadFile file)
+                {
+                    // Written before saving, so that a title block shows what the release will make true.
+                    file.WriteProperty("Revision", status.Text("working_revision"));
+                    string number = status.Part("card").Text("part_number");
+                    if (number != "") file.WriteProperty("Part Number", number);
+                    file.Save();
+                    List<object> references = new List<object>();
+                    foreach (KeyValuePair<string, int> used in file.ReadReferences())
+                        references.Add(new { file = used.Key, quantity = used.Value });
+                    Answer answer = _helper.Send(new { file = path, comment = comment, card = file.ReadCard(), references = references }, "check-in");
+                    if (keep) _helper.Run("check-out", path);
+                    file.SetReadOnly(!keep);
+                    return answer;
+                });
+            }
+            else
+            {
+                stored = _helper.Send(new { file = path, comment = comment, card = new Dictionary<string, string>(),
+                    references = new object[0] }, "check-in");
+                if (keep) _helper.Run("check-out", path);
+            }
+            return stored.Has("warning") ? Path.GetFileName(path) + " is stored, but: " + stored.Text("warning") : null;
+        }
+
+        string UndoCheckOut(string path)
+        {
+            if (_helper.Run("undo-check-out", path).Is("has_changes"))
+                return "Your changed copy of " + Path.GetFileName(path) + " is still on this computer, but not in the vault. To go " +
+                    "back to the vault's version, close the file and move or delete your copy. The vault's version then takes its place.";
+            IModelDoc2 doc = Loaded(path);
+            if (doc != null) new CadFile(_sw, doc).SetReadOnly(true);
+            return null;
+        }
+
+        /// <summary>Gets the latest version of files and all they use, and reloads those that are open.</summary>
+        void GetLatest(IList<string> chosen)
+        {
+            List<IModelDoc2> open = new List<IModelDoc2>();
+            List<string> paths = new List<string>();
+            foreach (FileStatus status in Statuses(PartsFirst(chosen)))
+            {
+                IModelDoc2 doc = Loaded(status.Path);
+                if (doc == null || !status.Old || status.HeldHere) continue;
+                doc.ForceReleaseLocks();
+                open.Add(doc);
+                paths.Add(status.Path);
+            }
+            try { foreach (string path in chosen) _helper.Run("open", Path.GetFileName(path)); }
+            finally
+            {
+                // Also after a failure, because these files have let go of the disk.
+                for (int i = 0; i < open.Count; i++)
+                {
+                    int code = open[i].ReloadOrReplace(true, paths[i], true);
+                    if (code != (int)swComponentReloadError_e.swReloadOkay)
+                        _user.Tell(Path.GetFileName(paths[i]) + " is up to date on disk, but SOLIDWORKS could not reload it. Close it and open it again.");
+                }
+            }
+        }
+
+        /// <summary>Works on a file that need not be open, and leaves SOLIDWORKS as it was.</summary>
+        Answer WithDocument(string path, Func<CadFile, Answer> work)
+        {
+            IModelDoc2 doc = Loaded(path);
+            if (doc != null) return work(new CadFile(_sw, doc));
+            doc = OpenDocument(path);
+            try { return work(new CadFile(_sw, doc)); }
+            finally { _sw.CloseDoc(doc.GetTitle()); }
+        }
+
+        bool StartSolidWorks(string path)
+        {
+            // Only SOLIDWORKS can read the properties and the list of parts.
+            if (_start == null || !_user.Confirm("SOLIDWORKS has to read the properties of " + Path.GetFileName(path) +
+                " first. It will start in the background, which can take a minute.")) return false;
+            _sw = _start();
+            _started = true;
+            _tree = new FileTree(_sw);
+            return true;
+        }
+
+        public void OpenFromVault()
+        {
+            string name = _user.PickFile(_helper);
+            if (name != null) Open(_helper.Run("open", name).Text("path"));
+        }
+
+        /// <summary>Opens a local file in SOLIDWORKS and makes it the active one.</summary>
+        public void Open(string path)
+        {
+            if (!IsCadFile(path)) { _user.Tell("It is in " + path + ". It isn't a SOLIDWORKS file, so it was not opened."); return; }
+            Activate(Loaded(path) ?? OpenDocument(path));
+        }
+
+        IModelDoc2 OpenDocument(string path)
+        {
+            int type = (int)(FileStatus.KindOf(path) == "part" ? swDocumentTypes_e.swDocPART
+                : FileStatus.KindOf(path) == "assembly" ? swDocumentTypes_e.swDocASSEMBLY : swDocumentTypes_e.swDocDRAWING);
+            int errors = 0, warnings = 0;
+            IModelDoc2 doc = _sw.OpenDoc6(path, type, (int)swOpenDocOptions_e.swOpenDocOptions_Silent, "", ref errors, ref warnings);
+            if (doc == null) throw new VaultException("SOLIDWORKS could not open " + path + ", error " + errors + ".");
+            return doc;
+        }
+
+        void Activate(IModelDoc2 doc)
+        {
+            int errors = 0;
+            if (doc != null)
+                _sw.ActivateDoc3(doc.GetTitle(), false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref errors);
         }
     }
 }

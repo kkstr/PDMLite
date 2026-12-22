@@ -27,7 +27,18 @@ the vault folder; the ones that were only listed disappear from it, not from the
 
 ## Use it
 
-The PDMLite panel at the side of SOLIDWORKS shows where the open file stands. The same actions are in **Tools > PDMLite**.
+The add-in works like the one from SOLIDWORKS PDM. The same actions are in three places: the PDMLite panel at the side, the
+**PDMLite** tab above the model, and **Tools > PDMLite**. Buttons that can't be used right now are grey.
+
+The panel lists the open file and everything it uses:
+
+- **Version** shows yours and the latest, so `2/3` means there is a newer one, and `edited/3` that yours has changes.
+- A pencil means checked out by you, a padlock by someone else, a green tick released, and a plus not in the vault yet.
+- Select one or more files, then use a button or right-click. With nothing selected, the open file is used.
+- Below the list are the data card, history and where used of the selected file.
+
+Check in, release and the other changes first show every file they are about to touch, with tick boxes. When you check in an
+assembly, its new and changed parts are ticked too, and a release includes the parts that aren't released yet.
 
 | Action | What happens |
 | --- | --- |
@@ -37,7 +48,8 @@ The PDMLite panel at the side of SOLIDWORKS shows where the open file stands. Th
 | Undo check-out | Lets go of the file. If you changed it, your copy stays and you are told what to do |
 | Release, New revision, Minor edit, Finish minor edit, Retire, Reinstate | The [workflow](../docs/spec.md#workflow-and-revisions) |
 
-- Check in parts before the assemblies and drawings that use them. If you forget, you get a list.
+- **Keep checked out** in the check-in window stores a version and lets you carry on.
+- **Get latest version** also works on files that are open. SOLIDWORKS reloads them.
 - The data card is filled from the file's properties with the same names, such as `Description` and `Material`. A
   configuration's own value wins, and Material falls back to the material applied to the part.
 - At check-in the add-in writes `Revision` and `Part Number` into the file, for use in title blocks. A new part only gets
@@ -68,7 +80,8 @@ the parts an assembly uses. Shift+F10 on a selected file goes straight to that l
 ## For developers
 
 - `CadFile.cs` reads and writes the open file, `VaultActions.cs` holds the actions, and `Helper.cs` runs `pdm-helper.exe`.
-  `Addin.cs` and `Windows.cs` are the menu, panel and dialogs. `Menu.cs` is the program behind the Explorer menu.
+  `Addin.cs` is the menu and toolbar tab, `Panel.cs` the panel, `Windows.cs` the dialogs, and `Icons.cs` draws the
+  icons. `FileTree.cs` and `FileStatus.cs` work out what is listed. `Menu.cs` is the program behind the Explorer menu.
 - The folder itself is in `crates/helper/src/explorer.rs`, on the Windows Cloud Files API. Its test runs with `cargo test`, only
   on Windows.
 - `test/run.ps1` runs the actions, from the add-in and from the Explorer menu, in a hidden SOLIDWORKS against a temporary vault. Run `cargo build` first, and close

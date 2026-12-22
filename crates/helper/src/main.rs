@@ -3,7 +3,7 @@
 //! The answer is one line of JSON: `{"ok": ...}` or `{"error": "..."}`. Text that isn't a plain
 //! file name or number comes in on standard input, so it never has to be quoted.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -41,6 +41,10 @@ enum Command {
     Settings,
     /// Say how a local file stands against the vault
     Status { file: PathBuf },
+    /// Say briefly how many local files stand. A JSON list of paths comes on standard input
+    Overview,
+    /// Show the data card, history and use of a file in the vault
+    Details { name: String },
     /// Find files. The text comes on standard input
     Search,
     /// Reserve a file and make the local copy editable
@@ -103,6 +107,8 @@ fn run(cli: Cli) -> Result<Value> {
         // Never the key: nothing needs it back.
         Command::Settings => Ok(json!({ "server": settings.server, "folder": settings.folder })),
         Command::Status { file } => status(&client, &file),
+        Command::Overview => overview(&client, &from_input::<Vec<PathBuf>>()?),
+        Command::Details { name } => details(&client, &name),
         Command::Search => Ok(json!(client.search(&input()?)?)),
         Command::CheckOut { file } => check_out(&client, &file),
         Command::CheckIn => check_in(&client, &settings, &from_input()?),
@@ -185,6 +191,57 @@ fn status(client: &Client, path: &Path) -> Result<Value> {
         "working_revision": working_revision,
         "card": client.card(name, file.latest_version)?,
         "file": file,
+    }))
+}
+
+/// One row for each path, in the same order.
+fn overview(client: &Client, paths: &[PathBuf]) -> Result<Value> {
+    let me = client.me()?.computer;
+    // One request for all, because an assembly can use hundreds of files.
+    let files: HashMap<String, FileInfo> = client
+        .files()?
+        .into_iter()
+        .map(|file| (file.name.to_lowercase(), file))
+        .collect();
+    let mut rows = Vec::new();
+    for path in paths {
+        let missing = !path.try_exists().unwrap_or(false);
+        let Some(file) = files.get(&file_name(path)?.to_lowercase()) else {
+            rows.push(json!({ "in_vault": false, "missing": missing }));
+            continue;
+        };
+        let local = if missing {
+            None
+        } else {
+            local_version(client, &file.name, path)?
+        };
+        rows.push(json!({
+            "in_vault": true,
+            "missing": missing,
+            "held_here": file.checkout.as_ref().is_some_and(|c| c.computer == me),
+            "local_version": local,
+            "file": file,
+        }));
+    }
+    Ok(json!(rows))
+}
+
+fn local_version(client: &Client, name: &str, path: &Path) -> Result<Option<u32>> {
+    #[cfg(windows)]
+    if let Some(version) = pdm_helper::explorer::tracked_version(path) {
+        return Ok(Some(version));
+    }
+    Ok(working::matching_version(client, name, path)?.map(|version| version.number))
+}
+
+fn details(client: &Client, name: &str) -> Result<Value> {
+    let file = client
+        .file(name)?
+        .with_context(|| format!("{name} is not in the vault"))?;
+    Ok(json!({
+        "card": client.card(name, file.latest_version)?,
+        "versions": client.history(name)?,
+        "where_used": client.where_used(name, file.latest_version)?,
     }))
 }
 
