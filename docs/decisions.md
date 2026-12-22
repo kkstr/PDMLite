@@ -10,6 +10,7 @@ treated as agreed.
 | --- | --- | --- |
 | 2026-12-22 | The core is written in Rust and deploys as a Linux server. | Robustness is a stated requirement, not a nice-to-have. |
 | 2026-12-22 | This is a brand new vault for k's personal use. | It doesn't replace or run alongside an existing PDM, so there is no migration. |
+| 2026-12-22 | SOLIDWORKS will be the 2026 student version. k is currently enrolled. | Properties are read and written through SOLIDWORKS itself, because a Document Manager key for students is unconfirmed. Test only with new parts or throwaway copies, because student saves are watermarked permanently. |
 | 2026-12-22 | No ERP connection for now, but make provisions for one. | Write no ERP code. Keep the four provisions under "Room for an ERP later" in the [spec](spec.md). |
 | 2026-12-22 | The planned Dell runs the vault, k's automation and the AI agents together. | The vault must share memory and disk with them. Agents still reach it only through its API. |
 
@@ -17,7 +18,6 @@ treated as agreed.
 
 | Question | Why it matters |
 | --- | --- |
-| Which SOLIDWORKS version and licence will be used at home? | It decides how file properties can be read and written, which is the project's main risk. |
 | Does the four-state workflow suit, or should a review step stay? | The states and revision rules are built around it. |
 | Should part numbers be generated automatically, and in what format? | It affects data cards and how parts are created. |
 

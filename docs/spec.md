@@ -119,7 +119,7 @@ The notes also rule out employer or customer files on this hardware without writ
 
 ## Build order
 
-1. **SOLIDWORKS trial.** A small Windows test reads and writes properties and lists an assembly’s references. Done when a real part, assembly and drawing survive the round trip.
+1. **SOLIDWORKS trial.** A small Windows test reads and writes properties and lists an assembly’s references. Done when a real part, assembly and drawing survive the round trip. The add-in and its steps are in [trial/solidworks-addin](../trial/solidworks-addin/README.md).
 2. **Vault core.** Check-in, check-out, versions, references, backup and restore, driven from a command line. Done when a restored backup matches the original.
 3. **Workflow, revisions and data cards.** Done when a part can go through release, minor edit and new revision with the right numbers.
 4. **Web page.** Browse, search and view history.
@@ -129,12 +129,17 @@ Use copies of files until step 2 has passed its restore test.
 
 ## Main risk
 
-Reading and writing SOLIDWORKS properties depends on tools the project doesn’t control. The SOLIDWORKS Document Manager API can do it without opening SOLIDWORKS, but its key is [only available to customers with an active subscription](https://support.hawkridgesys.com/hc/en-us/articles/16030304818445-Installing-and-Licensing-the-SOLIDWORKS-Document-Manager-API). The fallback is doing the same work through the add-in while SOLIDWORKS is open, which is slower. The trial in step 1 settles which one to use.
+Reading and writing SOLIDWORKS properties depends on tools the project doesn’t control. The SOLIDWORKS Document Manager API can do it without opening SOLIDWORKS, but its key is [only available to customers with an active subscription](https://support.hawkridgesys.com/hc/en-us/articles/16030304818445-Installing-and-Licensing-the-SOLIDWORKS-Document-Manager-API). The fallback is doing the same work through the add-in while SOLIDWORKS is open, which is slower. The trial in step 1 tests the add-in route first, because k uses the 2026 student version and a key for students is unconfirmed.
 
-The licence type matters too. Files from the Makers edition [can’t be opened with a commercial or academic licence](https://www.3ds.com/store/faq/makers). Whether that edition allows custom add-ins is not confirmed.
+The student version brings three limits:
+
+- **API access:** it is [reported as included](https://3dswym.3dexperience.3ds.com/question/solidworks-user-forum/api-in-student-version__xnCgrTuRqaCyCSOIs5A9Q), but only in a 2015 forum answer. The trial checks it.
+- **Watermark:** every file it saves is [permanently marked](https://www.javelin-tech.com/blog/2026/07/guide-to-educational-watermarks-in-solidworks-models/) as educational.
+- **Terms:** the [student terms found](https://files.solidworks.com/eula/education/eulastudent_ENG.htm) allow personal learning only and run for 12 months. Keeping the vault in use after that needs another licence.
+
+If the licence changes later, note that files from the Makers edition [can’t be opened with a commercial or academic licence](https://www.3ds.com/store/faq/makers). Whether that edition allows custom add-ins is not confirmed.
 
 ## Open questions
 
-- [ ] Which SOLIDWORKS version and licence will this vault be used with?
 - [ ] Does the four-state workflow suit, or should a review step stay?
 - [ ] Should part numbers be generated automatically, and in what format?
