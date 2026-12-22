@@ -1,0 +1,24 @@
+[package]
+name = "pdm-helper"
+description = "PDMLite Windows helper: does the vault work for the SOLIDWORKS add-in"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", default-features = false, features = ["json"] }
+vault = { path = "../vault" }
+working = { path = "../working" }
+
+[dev-dependencies]
+axum = "0.8"
+pdm-server = { path = "../server" }
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "net"] }

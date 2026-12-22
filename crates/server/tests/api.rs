@@ -182,6 +182,7 @@ fn only_working_keys_get_in() {
     assert!(s.vault().add_key(&actor("AGENT"), true).is_err());
     let body = upload(json!({"checksum": sum(b"x")}), b"x");
     let paths = [
+        ("GET", "/me"),
         ("GET", "/files"),
         ("GET", "/files/a"),
         ("GET", "/files/a/versions"),

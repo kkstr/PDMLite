@@ -23,7 +23,7 @@ pub use vault::{Health, Vault};
 pub use workflow::{Action, State};
 
 /// Who is doing something, and from which computer.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Actor {
     pub user: String,
     pub computer: String,
@@ -53,7 +53,7 @@ pub struct Reference {
 }
 
 /// One side of a recorded reference.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsedVersion {
     pub name: String,
     pub version: u32,
@@ -61,7 +61,7 @@ pub struct UsedVersion {
 }
 
 /// Times here and below are UTC, as `2026-12-22T14:03:11.123Z`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Version {
     pub number: u32,
     pub checksum: Checksum,
@@ -72,14 +72,14 @@ pub struct Version {
     pub computer: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Checkout {
     pub user: String,
     pub computer: String,
     pub at: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileInfo {
     /// Permanent ID that survives renaming.
     pub uid: String,
@@ -95,7 +95,7 @@ pub struct FileInfo {
     pub checkout: Option<Checkout>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogEntry {
     pub seq: i64,
     pub at: String,
@@ -116,7 +116,7 @@ pub struct KeyInfo {
 }
 
 /// A permanent record that a version was released.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Revision {
     pub revision: u32,
     pub version: u32,
@@ -128,7 +128,7 @@ pub struct Revision {
 }
 
 /// The data card of one version.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Card {
     pub name: String,
     pub version: u32,

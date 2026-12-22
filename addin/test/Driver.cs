@@ -1,0 +1,203 @@
+// Drives the add-in's real code in a hidden SOLIDWORKS against a temporary vault. See run.ps1.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using Environment = System.Environment;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+
+namespace PdmLite.Test
+{
+    /// <summary>Answers the add-in's questions.</summary>
+    class Robot : IUser
+    {
+        public string Pick;
+        public readonly List<string> Told = new List<string>();
+        public void Tell(string message) { Told.Add(message); }
+        public bool Confirm(string question) { return true; }
+        public string AskComment(string title) { return "From the test: Ø10 ±0.05"; }
+        public string PickFile(Helper helper) { return Pick; }
+    }
+
+    static class Driver
+    {
+        static ISldWorks _sw;
+        static int _failed;
+
+        static void Check(string what, bool passed, string detail)
+        {
+            if (!passed) _failed++;
+            Console.WriteLine((passed ? "PASS   " : "FAIL   ") + what + (passed || detail == "" ? "" : ": " + detail));
+        }
+
+        static void Equal(string what, object expected, object actual)
+        {
+            Check(what, Equals(expected, actual), "expected " + expected + ", got " + actual);
+        }
+
+        static void Refused(string what, string reason, Action action)
+        {
+            try { action(); Check(what, false, "it was allowed"); }
+            catch (VaultException ex) { Check(what, ex.Message.Contains(reason), ex.Message); }
+        }
+
+        [STAThread]
+        static int Main(string[] args)
+        {
+            try
+            {
+                _sw = (ISldWorks)Activator.CreateInstance(Type.GetTypeFromProgID("SldWorks.Application"));
+                for (int i = 0; i < 600 && !_sw.StartupProcessCompleted; i++) Thread.Sleep(100);
+                _sw.Visible = false;
+                _sw.UserControl = false;
+                Console.WriteLine("SOLIDWORKS " + _sw.RevisionNumber());
+                Test(new Helper(args[0]), args[1]);
+            }
+            catch (Exception ex) { Check("Finished without an error", false, ex.ToString()); }
+            finally { if (_sw != null) { _sw.CloseAllDocuments(true); _sw.ExitApp(); } }
+            Console.WriteLine(_failed == 0 ? "ALL PASSED" : _failed + " FAILED");
+            return _failed == 0 ? 0 : 1;
+        }
+
+        static void Test(Helper helper, string folder)
+        {
+            Robot user = new Robot();
+            VaultActions actions = new VaultActions(_sw, helper, user);
+            string partPath = Path.Combine(folder, "Test part.SLDPRT");
+            string assemblyPath = Path.Combine(folder, "Test assembly.SLDASM");
+            string drawingPath = Path.Combine(folder, "Test drawing.SLDDRW");
+
+            Refused("Nothing open is explained", "Open a part", actions.CheckOut);
+            IModelDoc2 part = New(swUserPreferenceStringValue_e.swDefaultTemplatePart, 0);
+            Refused("An unsaved file is explained", "Save the file", actions.CheckIn);
+            Block(part);
+            CadFile file = new CadFile(_sw, part);
+            file.WriteProperty("Description", "Bracket Ø10");
+            SaveAs(part, partPath);
+            Refused("A file outside the vault can't be checked out", "not in the vault", actions.CheckOut);
+
+            actions.CheckIn();
+            Answer status = helper.Run("status", partPath);
+            Equal("The part is added", 1, status.Part("file").Number("latest_version"));
+            Equal("The card is read from the part", "Bracket Ø10", status.Part("card").Part("fields").Text("Description"));
+            Equal("The local copy matches", 1, status.Number("local_version"));
+            Check("SOLIDWORKS now has it read-only", part.IsOpenedReadOnly(), "");
+            Check("So has Windows", new FileInfo(partPath).IsReadOnly, "");
+            Refused("Check-in needs a check-out", "not checked out", actions.CheckIn);
+
+            actions.CheckOut();
+            Check("Checked out, SOLIDWORKS has it editable", !part.IsOpenedReadOnly(), "");
+            file.WriteProperty("Description", "Changed");
+            file.WriteProperty("Material", "S355");
+            actions.CheckIn();
+            status = helper.Run("status", partPath);
+            Equal("Checking in makes version 2", 2, status.Part("file").Number("latest_version"));
+            Equal("The card follows the part", "Changed", status.Part("card").Part("fields").Text("Description"));
+            Equal("The material is on the card", "S355", status.Part("card").Part("fields").Text("Material"));
+            Equal("The part number is written into the part", "P-00001", Property(part, "Part Number"));
+            Equal("So is the revision", "0", Property(part, "Revision"));
+
+            IModelDoc2 assembly = New(swUserPreferenceStringValue_e.swDefaultTemplateAssembly, 0);
+            ((IAssemblyDoc)assembly).AddComponent5(partPath, 0, "", false, "", 0, 0, 0);
+            ((IAssemblyDoc)assembly).AddComponent5(partPath, 0, "", false, "", 0.1, 0, 0);
+            SaveAs(assembly, assemblyPath);
+            Dictionary<string, int> used = new CadFile(_sw, assembly).ReadReferences();
+            Check("The assembly uses the part twice", used.Count == 1 && used.ContainsKey(partPath) && used[partPath] == 2,
+                string.Join(", ", used));
+            actions.CheckIn();
+            Refused("An assembly isn't released on parts in work", "In Work", delegate { actions.ChangeState("release"); });
+
+            IModelDoc2 drawing = New(swUserPreferenceStringValue_e.swDefaultTemplateDrawing, 0);
+            // The view name is translated in some languages, so fall back to the current view.
+            Check("The drawing has a view of the part",
+                ((IDrawingDoc)drawing).CreateDrawViewFromModelView3(partPath, "*Front", 0.15, 0.15, 0) != null ||
+                ((IDrawingDoc)drawing).CreateDrawViewFromModelView3(partPath, "*Current", 0.15, 0.15, 0) != null, "");
+            SaveAs(drawing, drawingPath);
+            used = new CadFile(_sw, drawing).ReadReferences();
+            Check("The drawing uses the part", used.Count == 1 && used.ContainsKey(partPath), string.Join(", ", used));
+            actions.CheckIn();
+            Equal("The drawing shows the part's number", "P-00001", helper.Run("status", drawingPath).Part("card").Text("part_number"));
+
+            foreach (string path in new[] { partPath, assemblyPath, drawingPath })
+            {
+                Activate(path);
+                actions.ChangeState("release");
+                Equal("Released: " + Path.GetFileName(path), "released", helper.Run("status", path).Part("file").Text("state"));
+            }
+            Refused("A released file can't be checked out", "Released", actions.CheckOut);
+
+            Activate(partPath);
+            actions.ChangeState("new-revision");
+            actions.CheckOut();
+            file.WriteProperty("Description", "Never checked in");
+            file.Save();
+            user.Told.Clear();
+            actions.UndoCheckOut();
+            Check("Changes left behind are explained", user.Told.Count == 1 && user.Told[0].Contains("changed copy"), string.Join("; ", user.Told));
+
+            // Everything is lost locally, and comes back from the vault.
+            _sw.CloseAllDocuments(true);
+            part = null; assembly = null; drawing = null; file = null;
+            foreach (string path in new[] { partPath, assemblyPath, drawingPath })
+            {
+                File.SetAttributes(path, FileAttributes.Normal);
+                File.Delete(path);
+            }
+            user.Pick = "Test assembly.SLDASM";
+            actions.OpenFromVault();
+            Equal("The assembly opens from the vault", assemblyPath, actions.ActivePath());
+            IModelDoc2 opened = (IModelDoc2)_sw.ActiveDoc;
+            Check("Read-only", opened.IsOpenedReadOnly(), "");
+            used = new CadFile(_sw, opened).ReadReferences();
+            Check("With its part, twice", File.Exists(partPath) && used.ContainsKey(partPath) && used[partPath] == 2, string.Join(", ", used));
+            Equal("The panel's text", "Released, revision 0|Version 1 is the latest|Part number P-00002",
+                VaultActions.Describe(helper, assemblyPath).Trim().Replace(Environment.NewLine, "|"));
+        }
+
+        static IModelDoc2 New(swUserPreferenceStringValue_e template, int paper)
+        {
+            string path = _sw.GetUserPreferenceStringValue((int)template);
+            IModelDoc2 doc = _sw.NewDocument(path, paper, 0, 0) as IModelDoc2;
+            if (doc == null) throw new InvalidOperationException("No new file from the template " + path);
+            return doc;
+        }
+
+        static void SaveAs(IModelDoc2 doc, string path)
+        {
+            int errors = 0, warnings = 0;
+            Check("Saved " + Path.GetFileName(path), doc.Extension.SaveAs(path, (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+                (int)swSaveAsOptions_e.swSaveAsOptions_Silent, null, ref errors, ref warnings), "error " + errors);
+        }
+
+        static void Activate(string path)
+        {
+            int errors = 0;
+            IModelDoc2 doc = (IModelDoc2)_sw.GetOpenDocumentByName(path);
+            _sw.ActivateDoc3(doc.GetTitle(), false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref errors);
+        }
+
+        static string Property(IModelDoc2 doc, string name)
+        {
+            string value, resolved;
+            bool wasResolved, linked;
+            doc.Extension.get_CustomPropertyManager("").Get6(name, false, out value, out resolved, out wasResolved, out linked);
+            return resolved;
+        }
+
+        /// <summary>Models a 60 x 40 x 10 mm block.</summary>
+        static void Block(IModelDoc2 doc)
+        {
+            IFeature plane = doc.FirstFeature() as IFeature;
+            while (plane != null && plane.GetTypeName2() != "RefPlane") plane = plane.GetNextFeature() as IFeature;
+            plane.Select2(false, 0);
+            doc.SketchManager.InsertSketch(true);
+            doc.SketchManager.CreateCornerRectangle(0, 0, 0, 0.06, 0.04, 0);
+            int blind = (int)swEndConditions_e.swEndCondBlind;
+            IFeature block = doc.FeatureManager.FeatureExtrusion3(true, false, false, blind, blind, 0.01, 0,
+                false, false, false, false, 0, 0, false, false, false, false, true, true, true,
+                (int)swStartConditions_e.swStartSketchPlane, 0, false);
+            Check("Modelled a block", block != null, "");
+        }
+    }
+}

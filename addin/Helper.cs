@@ -1,0 +1,104 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Web.Script.Serialization;
+
+namespace PdmLite
+{
+    /// <summary>A refusal or failure, in words meant for the user.</summary>
+    public class VaultException : Exception
+    {
+        public VaultException(string message) : base(message) { }
+    }
+
+    /// <summary>One JSON object from the helper.</summary>
+    public class Answer
+    {
+        readonly IDictionary<string, object> _values;
+
+        public Answer(object value)
+        {
+            _values = value as IDictionary<string, object> ?? new Dictionary<string, object>();
+        }
+
+        object Get(string name)
+        {
+            object value;
+            return _values.TryGetValue(name, out value) ? value : null;
+        }
+
+        public bool Has(string name) { return Get(name) != null; }
+        public string Text(string name) { return Convert.ToString(Get(name)); }
+        public int Number(string name) { return Convert.ToInt32(Get(name)); }
+        public bool Is(string name) { return true.Equals(Get(name)); }
+        public Answer Part(string name) { return new Answer(Get(name)); }
+    }
+
+    /// <summary>Runs pdm-helper.exe, which does all the work with the vault and local copies.</summary>
+    public class Helper
+    {
+        readonly string _program;
+
+        public Helper(string program) { _program = program; }
+
+        public Answer Run(string command, params string[] arguments) { return new Answer(Ask(null, command, arguments)); }
+
+        public Answer Send(object request, string command)
+        {
+            return new Answer(Ask(new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(request), command));
+        }
+
+        public List<Answer> Search(string text)
+        {
+            List<Answer> files = new List<Answer>();
+            foreach (object file in (IEnumerable)Ask(text, "search")) files.Add(new Answer(file));
+            return files;
+        }
+
+        object Ask(string input, string command, params string[] arguments)
+        {
+            StringBuilder line = new StringBuilder(command);
+            // Windows file names can't contain quotes, so quoting is all they need.
+            foreach (string argument in arguments) line.Append(" \"").Append(argument).Append('"');
+
+            ProcessStartInfo start = new ProcessStartInfo(_program, line.ToString())
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                StandardOutputEncoding = Encoding.UTF8,
+            };
+            string output;
+            try
+            {
+                using (Process process = Process.Start(start))
+                {
+                    byte[] bytes = Encoding.UTF8.GetBytes(input ?? "");
+                    process.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+                    process.StandardInput.Close();
+                    output = process.StandardOutput.ReadToEnd();
+                    process.WaitForExit();
+                }
+            }
+            catch (Exception ex)
+            {
+                throw new VaultException("The PDMLite helper could not run: " + ex.Message);
+            }
+
+            IDictionary<string, object> answer = null;
+            try
+            {
+                answer = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.DeserializeObject(output)
+                    as IDictionary<string, object>;
+            }
+            catch (ArgumentException) { }
+            if (answer == null) throw new VaultException("The PDMLite helper stopped without an answer.");
+            if (answer.ContainsKey("error")) throw new VaultException(Convert.ToString(answer["error"]));
+            return answer["ok"];
+        }
+    }
+}

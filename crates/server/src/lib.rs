@@ -24,6 +24,7 @@ type Root = Arc<FsPath>;
 
 pub fn app(vault: PathBuf) -> Router {
     let api = Router::new()
+        .route("/me", get(me))
         .route("/files", get(files))
         .route("/files/{name}", get(file))
         .route("/files/{name}/versions", get(versions))
@@ -183,6 +184,11 @@ async fn page(kind: &str, content: &'static str) -> impl IntoResponse {
 
 async fn health(State(root): State<Root>) -> Result<&'static str, Failure> {
     with_vault(root, |_| Ok("ok")).await
+}
+
+/// Who the key belongs to, so that a client can tell which check-outs are its own.
+async fn me(Caller(actor): Caller) -> Json<Actor> {
+    Json(actor)
 }
 
 #[derive(Deserialize)]

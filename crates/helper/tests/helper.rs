@@ -1,0 +1,278 @@
+//! Runs the real helper against a real server, the way the add-in does.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use vault::{Actor, Vault};
+
+struct Setup {
+    dir: TempDir,
+    server: String,
+    _runtime: tokio::runtime::Runtime,
+}
+
+fn start() -> Setup {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("vault");
+    Vault::create(&root).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let listener = runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    runtime.spawn(async move { axum::serve(listener, pdm_server::app(root)).await });
+    let s = Setup {
+        dir,
+        server,
+        _runtime: runtime,
+    };
+    for computer in ["PC", "LAPTOP"] {
+        let reply = s.ask(
+            computer,
+            &["setup"],
+            // Windows PowerShell puts this mark in front of what it pipes.
+            &format!("\u{feff}{}", s.settings(computer, &s.key(computer))),
+        );
+        assert_eq!(reply["ok"]["computer"], computer, "{reply}");
+    }
+    s
+}
+
+impl Setup {
+    fn vault(&self) -> Vault {
+        Vault::open(&self.dir.path().join("vault")).unwrap()
+    }
+
+    fn key(&self, computer: &str) -> String {
+        let actor = Actor {
+            user: "k".into(),
+            computer: computer.into(),
+        };
+        self.vault().add_key(&actor, true).unwrap()
+    }
+
+    fn folder(&self, computer: &str) -> PathBuf {
+        self.dir.path().join(computer)
+    }
+
+    fn settings(&self, computer: &str, key: &str) -> String {
+        json!({"server": self.server, "key": key, "folder": self.folder(computer)}).to_string()
+    }
+
+    fn ask(&self, computer: &str, args: &[&str], input: &str) -> Value {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_pdm-helper"))
+            .env(
+                "PDM_HELPER_SETTINGS",
+                self.dir.path().join(format!("{computer}.json")),
+            )
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            output.status.success(),
+            answer.get("ok").is_some(),
+            "{answer}"
+        );
+        answer
+    }
+
+    /// One of the actions that take a local file.
+    fn on(&self, computer: &str, action: &[&str], file: &str) -> Value {
+        let path = self.folder(computer).join(file);
+        let mut args = vec![action[0], path.to_str().unwrap()];
+        args.extend(&action[1..]);
+        self.ask(computer, &args, "")
+    }
+
+    fn check_in(&self, computer: &str, file: &str, uses: &[&str], card: Value) -> Value {
+        let folder = self.folder(computer);
+        let references: Vec<_> = uses
+            .iter()
+            .map(|used| json!({"file": folder.join(used), "quantity": 2}))
+            .collect();
+        let request = json!({"file": folder.join(file), "comment": "æ", "card": card, "references": references});
+        self.ask(computer, &["check-in"], &request.to_string())
+    }
+
+    fn write(&self, computer: &str, file: &str, content: &str) {
+        fs::write(self.folder(computer).join(file), content).unwrap();
+    }
+
+    fn read(&self, computer: &str, file: &str) -> String {
+        fs::read_to_string(self.folder(computer).join(file)).unwrap()
+    }
+}
+
+fn read_only(path: &Path) -> bool {
+    fs::metadata(path).unwrap().permissions().readonly()
+}
+
+#[track_caller]
+fn refused(answer: &Value, reason: &str) {
+    let error = answer["error"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{answer}"));
+    assert!(error.contains(reason), "{error}");
+}
+
+#[test]
+fn two_computers_share_a_part_and_an_assembly() {
+    let s = start();
+    s.write("PC", "Pært 1.SLDPRT", "one");
+    s.write("PC", "A.SLDASM", "asm");
+    let status = s.on("PC", &["status"], "Pært 1.SLDPRT");
+    assert_eq!(
+        status["ok"],
+        json!({"in_vault": false, "working_revision": 0})
+    );
+    refused(
+        &s.check_in("PC", "A.SLDASM", &["Pært 1.SLDPRT"], json!({})),
+        "not in the vault",
+    );
+
+    let added = s.check_in("PC", "Pært 1.SLDPRT", &[], json!({"Material": "S355"}));
+    assert_eq!(added["ok"]["part_number"], "P-00001", "{added}");
+    assert!(read_only(&s.folder("PC").join("Pært 1.SLDPRT")));
+    assert_eq!(
+        s.check_in("PC", "A.SLDASM", &["Pært 1.SLDPRT"], json!({}))["ok"]["version"],
+        1
+    );
+
+    let opened = s.ask("LAPTOP", &["open", "a.sldasm"], "");
+    assert_eq!(opened["ok"]["fetched"], 2, "{opened}");
+    assert!(opened["ok"]["path"].as_str().unwrap().ends_with("A.SLDASM"));
+    assert_eq!(s.read("LAPTOP", "Pært 1.SLDPRT"), "one");
+
+    assert_eq!(
+        s.on("PC", &["check-out"], "Pært 1.SLDPRT")["ok"]["version"],
+        1
+    );
+    refused(
+        &s.on("LAPTOP", &["check-out"], "Pært 1.SLDPRT"),
+        "checked out by k on PC",
+    );
+    s.write("PC", "Pært 1.SLDPRT", "two");
+    let status = s.on("PC", &["status"], "Pært 1.SLDPRT");
+    assert_eq!(
+        (&status["ok"]["held_here"], &status["ok"]["local_version"]),
+        (&json!(true), &Value::Null)
+    );
+    assert_eq!(
+        s.on("LAPTOP", &["status"], "Pært 1.SLDPRT")["ok"]["held_here"],
+        false
+    );
+    // Opening the assembly again keeps the part that is being worked on.
+    assert_eq!(s.ask("PC", &["open", "A.SLDASM"], "")["ok"]["fetched"], 1);
+    assert_eq!(s.read("PC", "Pært 1.SLDPRT"), "two");
+    s.check_in("PC", "Pært 1.SLDPRT", &[], json!({"Material": ""}));
+
+    // The laptop still has version 1, and gets the new one when it checks out.
+    assert_eq!(
+        s.on("LAPTOP", &["status"], "Pært 1.SLDPRT")["ok"]["local_version"],
+        1
+    );
+    refused(
+        &s.on("LAPTOP", &["change-state", "release"], "Pært 1.SLDPRT"),
+        "not the latest",
+    );
+    assert_eq!(
+        s.on("LAPTOP", &["check-out"], "Pært 1.SLDPRT")["ok"]["version"],
+        2
+    );
+    assert_eq!(s.read("LAPTOP", "Pært 1.SLDPRT"), "two");
+    assert!(!read_only(&s.folder("LAPTOP").join("Pært 1.SLDPRT")));
+    assert_eq!(
+        s.on("LAPTOP", &["undo-check-out"], "Pært 1.SLDPRT")["ok"]["has_changes"],
+        false
+    );
+    assert!(read_only(&s.folder("LAPTOP").join("Pært 1.SLDPRT")));
+
+    let used = s.vault().references("A.SLDASM", None).unwrap();
+    assert_eq!((used[0].version, used[0].quantity), (1, 2));
+    assert!(
+        s.vault()
+            .card("Pært 1.SLDPRT", None)
+            .unwrap()
+            .fields
+            .is_empty()
+    );
+    assert_eq!(s.vault().history("A.SLDASM").unwrap()[0].comment, "æ");
+}
+
+#[test]
+fn the_working_revision_is_the_one_a_release_will_give() {
+    let s = start();
+    s.write("PC", "P.SLDPRT", "one");
+    s.check_in("PC", "P.SLDPRT", &[], json!({}));
+    let mut shown = Vec::new();
+    for action in [
+        "release",
+        "minor-edit",
+        "finish-minor-edit",
+        "new-revision",
+        "release",
+    ] {
+        let before = s.on("PC", &["status"], "P.SLDPRT")["ok"]["working_revision"].clone();
+        let after = s.on("PC", &["change-state", action], "P.SLDPRT")["ok"]["revision"].clone();
+        if action == "release" {
+            assert_eq!(before, after);
+        }
+        shown.push(after);
+    }
+    assert_eq!(json!(shown), json!([0, 0, 0, 0, 1]));
+    refused(
+        &s.on("PC", &["change-state", "delete"], "P.SLDPRT"),
+        "not something",
+    );
+}
+
+#[test]
+fn unsaved_work_is_never_overwritten() {
+    let s = start();
+    s.write("PC", "P.SLDPRT", "one");
+    s.check_in("PC", "P.SLDPRT", &[], json!({}));
+    s.write("LAPTOP", "P.SLDPRT", "something else");
+    refused(
+        &s.ask("LAPTOP", &["open", "P.SLDPRT"], ""),
+        "not in the vault",
+    );
+    refused(
+        &s.on("LAPTOP", &["check-out"], "P.SLDPRT"),
+        "not in the vault",
+    );
+    assert_eq!(s.read("LAPTOP", "P.SLDPRT"), "something else");
+    assert!(s.vault().file("P.SLDPRT").unwrap().checkout.is_none());
+}
+
+#[test]
+fn settings_are_only_saved_when_they_work() {
+    let s = start();
+    refused(
+        &s.ask("PC", &["setup"], &s.settings("PC", "pdm_wrong")),
+        "key",
+    );
+    let unreachable = json!({"server": "http://127.0.0.1:1", "key": "x", "folder": s.folder("PC")});
+    refused(
+        &s.ask("PC", &["setup"], &unreachable.to_string()),
+        "can't be reached",
+    );
+    let settings = s.ask("PC", &["settings"], "");
+    assert_eq!(settings["ok"]["server"], s.server);
+    assert!(settings["ok"].get("key").is_none());
+    assert_eq!(s.ask("PC", &["search"], "nothing")["ok"], json!([]));
+    refused(&s.ask("NEW", &["search"], ""), "isn't connected");
+}

@@ -1,7 +1,5 @@
 //! Command line for the vault. It works on the vault folder directly; there is no server yet.
 
-mod working;
-
 use std::env;
 use std::fs::File;
 use std::path::{Path, PathBuf};

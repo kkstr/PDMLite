@@ -1,0 +1,87 @@
+# Builds the PDMLite add-in with the C# compiler built into Windows and registers it with SOLIDWORKS.
+# Install.cmd and Uninstall.cmd run this. It needs administrator rights.
+param(
+    [switch]$Uninstall,
+    # Only needed if SOLIDWORKS is not found: the folder that contains SLDWORKS.exe.
+    [string]$SolidWorksFolder
+)
+$ErrorActionPreference = 'Stop'
+
+$guid = '{3E1D6F0B-94C7-4E0A-8B52-7F6A2C9D1E58}'   # the same as AddinGuid in Addin.cs
+$target = Join-Path $env:ProgramFiles 'PDMLite'
+$dll = Join-Path $target 'PdmLite.dll'
+$addinKey = "HKLM:\SOFTWARE\SolidWorks\Addins\$guid"
+$net = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319'
+$regasm = Join-Path $net 'RegAsm.exe'
+
+function Find-Interop([string]$folder) {
+    foreach ($sub in 'api\redist', '') {
+        $candidate = Join-Path $folder $sub
+        if (Test-Path (Join-Path $candidate 'SolidWorks.Interop.sldworks.dll')) { return $candidate }
+    }
+}
+
+function Remove-Addin {
+    if (Test-Path $dll) { & $regasm $dll /unregister /nologo /silent }
+    if (Test-Path $addinKey) { Remove-Item $addinKey -Recurse }
+    if (Test-Path $target) { Remove-Item $target -Recurse }
+}
+
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$admin = [Security.Principal.WindowsBuiltInRole]::Administrator
+if (-not ([Security.Principal.WindowsPrincipal]$identity).IsInRole($admin)) {
+    throw 'Administrator rights are needed. Right-click the .cmd file and choose "Run as administrator".'
+}
+if (Get-Process SLDWORKS -ErrorAction SilentlyContinue) { throw 'Close SOLIDWORKS first, then run this again.' }
+
+if ($Uninstall) {
+    Remove-Addin
+    Write-Host 'The add-in is removed. Your working folder and settings were left alone.' -ForegroundColor Green
+    return
+}
+
+$helper = Join-Path (Split-Path $PSScriptRoot) 'target\release\pdm-helper.exe'
+if (-not (Test-Path $helper)) { throw 'Build the helper first. In the PDMLite folder, run: cargo build --release' }
+
+# Look where SOLIDWORKS records its install folder, newest version first, then in the usual place.
+$folders = @()
+if ($SolidWorksFolder) { $folders += $SolidWorksFolder }
+$folders += Get-ChildItem 'HKLM:\SOFTWARE\SolidWorks' -ErrorAction SilentlyContinue |
+    Where-Object { $_.PSChildName -match '^SOLIDWORKS \d{4}$' } |
+    Sort-Object PSChildName -Descending |
+    ForEach-Object { (Get-ItemProperty (Join-Path $_.PSPath 'Setup') -ErrorAction SilentlyContinue).'SolidWorks Folder' }
+$folders += Join-Path $env:ProgramFiles 'SOLIDWORKS Corp\SOLIDWORKS'
+
+$interop = $null
+foreach ($folder in $folders) {
+    if ($folder) { $interop = Find-Interop $folder }
+    if ($interop) { break }
+}
+if (-not $interop) {
+    throw 'The SOLIDWORKS API files were not found. In an administrator PowerShell window opened in this folder, run: ' +
+        'powershell -ExecutionPolicy Bypass -File setup.ps1 -SolidWorksFolder "folder that contains SLDWORKS.exe"'
+}
+Write-Host "Using SOLIDWORKS files from $interop"
+
+Remove-Addin
+New-Item $target -ItemType Directory | Out-Null
+Copy-Item $helper $target
+$references = 'sldworks', 'swconst', 'swpublished' | ForEach-Object {
+    Copy-Item (Join-Path $interop "SolidWorks.Interop.$_.dll") $target
+    '/reference:' + (Join-Path $target "SolidWorks.Interop.$_.dll")
+}
+$sources = Get-ChildItem (Join-Path $PSScriptRoot '*.cs') | ForEach-Object { $_.FullName }
+
+& (Join-Path $net 'csc.exe') /nologo /target:library /platform:x64 "/out:$dll" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll $references $sources
+if ($LASTEXITCODE -ne 0) { throw 'The add-in did not build. Copy the text above into the chat with Claude.' }
+
+# RegAsm warns that the add-in is unsigned. That is expected, because it was built on this PC.
+& $regasm $dll /codebase /nologo /silent
+if ($LASTEXITCODE -ne 0) { throw 'Windows did not register the add-in. Copy the text above into the chat with Claude.' }
+
+New-Item $addinKey -Force | Out-Null
+New-ItemProperty $addinKey -Name '(default)' -Value 1 -PropertyType DWord | Out-Null   # 1: load at startup
+New-ItemProperty $addinKey -Name 'Title' -Value 'PDMLite' | Out-Null
+New-ItemProperty $addinKey -Name 'Description' -Value 'Check-in, check-out and release in the PDMLite vault' | Out-Null
+
+Write-Host 'Installed. Start SOLIDWORKS and look for Tools > PDMLite.' -ForegroundColor Green
