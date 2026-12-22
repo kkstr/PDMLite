@@ -61,6 +61,7 @@ The starting fields come from the company guideline: Document Number, Part Numbe
 - Material, Heat Treatment and Surface Treatment are edited in the part and shown on the card.
 - Drawing cards fill themselves from the part card.
 - Revision and state are controlled by the vault and can’t be typed in.
+- Parts and assemblies get a running part number, such as `P-00001`, from the vault.
 
 ## Architecture
 
@@ -121,7 +122,7 @@ The notes also rule out employer or customer files on this hardware without writ
 
 1. **SOLIDWORKS trial.** A small Windows test reads and writes properties and lists an assembly’s references. Done when a real part, assembly and drawing survive the round trip. **Passed on 2026-12-22**, with files the trial made itself. The add-in and its steps are in [trial/solidworks-addin](../trial/solidworks-addin/README.md).
 2. **Vault core.** Check-in, check-out, versions, references, backup and restore, driven from a command line. Done when a restored backup matches the original. Started before the trial result, as k asked. The code is in [crates](../crates/README.md).
-3. **Workflow, revisions and data cards.** Done when a part can go through release, minor edit and new revision with the right numbers.
+3. **Workflow, revisions and data cards.** Done when a part can go through release, minor edit and new revision with the right numbers. **Built on 2026-12-22**, with card values typed in until the add-in reads them.
 4. **Web page.** Browse, search and view history.
 5. **SOLIDWORKS add-in.** Daily use without leaving SOLIDWORKS.
 
@@ -141,5 +142,4 @@ If the licence changes later, note that files from the Makers edition [can’t b
 
 ## Open questions
 
-- [ ] Does the four-state workflow suit, or should a review step stay?
-- [ ] Should part numbers be generated automatically, and in what format?
+None at the moment. k's answers are in [decisions.md](decisions.md).

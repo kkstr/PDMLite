@@ -9,7 +9,9 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use vault::{Actor, CheckIn, Health, Reference, UsedVersion, Vault, Version};
+use vault::{
+    Action, Actor, CARD_FIELDS, Card, CheckIn, Health, Reference, UsedVersion, Vault, Version,
+};
 
 #[derive(Parser)]
 #[command(
@@ -74,6 +76,29 @@ enum Command {
         #[arg(long, default_value = ".")]
         to: PathBuf,
     },
+    /// Release a file as the next revision
+    Release { name: String },
+    /// Start work on the next revision of a released file
+    NewRevision { name: String },
+    /// Open a released file for a small fix on the same revision
+    MinorEdit { name: String },
+    /// Release a small fix on the same revision
+    FinishMinorEdit { name: String },
+    /// Make a released file obsolete
+    Retire { name: String },
+    /// Bring an obsolete file back to Released
+    Reinstate { name: String },
+    /// Show the data card
+    Card {
+        name: String,
+        /// Version number [default: the latest]
+        #[arg(long)]
+        version: Option<u32>,
+    },
+    /// Show every release of a file
+    Revisions { name: String },
+    /// Show a file under another folder, such as Projects/Bracket. Use "" for the top level
+    Move { name: String, folder: String },
     /// Hide a file from the vault. Nothing is lost, and `recover` brings it back
     Delete { name: String },
     /// Bring back a deleted file with its whole history
@@ -132,6 +157,15 @@ struct Details {
     /// State that this version uses no other files
     #[arg(long, conflicts_with = "uses")]
     uses_nothing: bool,
+    /// Fill in a data card field, as "FIELD=VALUE". Leave the value out to clear it. Fields that
+    /// aren't mentioned keep their value
+    #[arg(long = "set", value_name = "FIELD=VALUE", value_parser = parse_field)]
+    fields: Vec<(String, String)>,
+}
+
+fn parse_field(text: &str) -> Result<(String, String), String> {
+    let (field, value) = text.split_once('=').ok_or("write it as FIELD=VALUE")?;
+    Ok((field.trim().to_owned(), value.trim().to_owned()))
 }
 
 /// `:` and `*` can't appear in Windows file names, so they are safe as separators.
@@ -252,6 +286,33 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 println!("Got version {} as {}", version.number, path.display());
             }
         }
+        Command::Release { name } => change_state(&vault, &actor()?, &name, Action::Release)?,
+        Command::NewRevision { name } => {
+            change_state(&vault, &actor()?, &name, Action::NewRevision)?;
+        }
+        Command::MinorEdit { name } => {
+            change_state(&vault, &actor()?, &name, Action::MinorEdit)?;
+        }
+        Command::FinishMinorEdit { name } => {
+            change_state(&vault, &actor()?, &name, Action::FinishMinorEdit)?;
+        }
+        Command::Retire { name } => change_state(&vault, &actor()?, &name, Action::Retire)?,
+        Command::Reinstate { name } => {
+            change_state(&vault, &actor()?, &name, Action::Reinstate)?;
+        }
+        Command::Card { name, version } => print_card(&vault.card(&name, version)?),
+        Command::Revisions { name } => {
+            for r in vault.revisions(&name)? {
+                println!(
+                    "rev {}  v{}  {}  checked by {} on {}",
+                    r.revision, r.version, r.at, r.user, r.computer
+                );
+            }
+        }
+        Command::Move { name, folder } => {
+            let folder = vault.move_to(&actor()?, &name, &folder)?;
+            println!("{name} is now in /{folder}");
+        }
         Command::Delete { name } => {
             vault.delete(&actor()?, &name)?;
             println!("Deleted {name}. Use \"pdm recover\" to bring it back");
@@ -270,7 +331,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 let held = file.checkout.map_or(String::new(), |c| {
                     format!("  checked out by {} on {}", c.user, c.computer)
                 });
-                println!("{}  v{}{held}", file.name, file.latest_version);
+                let state = match file.revision {
+                    None => String::new(),
+                    Some(revision) => format!("  {} rev {revision}", file.state),
+                };
+                let folder = if file.folder.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}/", file.folder)
+                };
+                println!(
+                    "{folder}{}  v{}{state}{held}",
+                    file.name, file.latest_version
+                );
             }
         }
         Command::History { name } => {
@@ -373,6 +446,7 @@ fn check_in_details(vault: &Vault, file: &Path, details: Details) -> Result<Chec
         // Taken before the copy, so a file that is saved again halfway through is refused.
         expected: Some(working::checksum(file)?),
         references: (details.uses_nothing || !uses.is_empty()).then_some(uses),
+        card: details.fields.into_iter().collect(),
     })
 }
 
@@ -383,6 +457,35 @@ fn finish_check_in(file: &Path, version: &Version) -> Result<()> {
         eprintln!("warning: {e:#}");
     }
     Ok(())
+}
+
+fn change_state(vault: &Vault, actor: &Actor, name: &str, action: Action) -> Result<()> {
+    let file = vault.change_state(actor, name, action)?;
+    let revision = file
+        .revision
+        .map_or(String::new(), |r| format!(", revision {r}"));
+    println!("{} is now {}{revision}", file.name, file.state);
+    Ok(())
+}
+
+fn print_card(card: &Card) {
+    let released = card.released.as_ref();
+    let line = |field: &str, value: &str| println!("{field:<18} {value}");
+    line("File", &format!("{} v{}", card.name, card.version));
+    line(
+        "Part Number",
+        card.part_number.as_deref().unwrap_or_default(),
+    );
+    line("State", &card.state.to_string());
+    line(
+        "Revision",
+        &released.map_or(String::new(), |r| r.revision.to_string()),
+    );
+    line("Checked By", released.map_or("", |r| &r.user));
+    line("Release Date", released.map_or("", |r| &r.at));
+    for field in CARD_FIELDS {
+        line(field, card.fields.get(field).map_or("", String::as_str));
+    }
 }
 
 fn print_used(used: Vec<UsedVersion>) {

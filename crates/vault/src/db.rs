@@ -1,6 +1,7 @@
 //! Every line of SQL lives here, so a later move to another database touches only this module.
 //! The rules about what is allowed are in `vault.rs`.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -10,7 +11,8 @@ use rusqlite::{
 };
 
 use crate::{
-    Actor, Checkout, Checksum, Error, FileInfo, KeyInfo, LogEntry, Result, UsedVersion, Version,
+    Actor, Checkout, Checksum, Error, FileInfo, KeyInfo, LogEntry, Result, Revision, State,
+    UsedVersion, Version,
 };
 
 /// Marks the database file as a PDMLite vault ("PDML").
@@ -20,6 +22,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_1.sql"),
     include_str!("schema_2.sql"),
     include_str!("schema_3.sql"),
+    include_str!("schema_4.sql"),
 ];
 
 pub(crate) struct Db(Connection);
@@ -153,7 +156,9 @@ const VERSION: &str =
 
 const FILES: &str = "
     SELECT f.uid, f.name, (SELECT max(number) FROM versions WHERE file_id = f.id),
-           f.deleted_at IS NOT NULL, c.user, c.computer, c.at, f.id
+           f.deleted_at IS NOT NULL, c.user, c.computer, c.at, f.id,
+           f.state, (SELECT max(revision) FROM revisions WHERE file_id = f.id),
+           f.part_number, f.folder
     FROM files f LEFT JOIN checkouts c ON c.file_id = f.id";
 
 impl Tx<'_> {
@@ -180,6 +185,85 @@ impl Tx<'_> {
             "{FILES} WHERE (f.deleted_at IS NOT NULL) = ?1 ORDER BY f.name_key"
         ))?;
         let rows = query.query_map([deleted], file_info)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Gives a file the next free part number.
+    pub fn number_part(&self, file: i64) -> Result<()> {
+        self.0.execute(
+            "UPDATE files SET part_number =
+                 (SELECT coalesce(max(part_number), 0) + 1 FROM files)
+             WHERE id = ?1",
+            [file],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_state(&self, file: i64, state: State) -> Result<()> {
+        self.0.execute(
+            "UPDATE files SET state = ?2 WHERE id = ?1",
+            params![file, state],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_folder(&self, file: i64, folder: &str) -> Result<()> {
+        self.0.execute(
+            "UPDATE files SET folder = ?2 WHERE id = ?1",
+            params![file, folder],
+        )?;
+        Ok(())
+    }
+
+    pub fn insert_revision(
+        &self,
+        file: i64,
+        revision: u32,
+        version: i64,
+        actor: &Actor,
+    ) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO revisions (file_id, revision, version_id, user, computer)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![file, revision, version, actor.user, actor.computer],
+        )?;
+        Ok(())
+    }
+
+    /// Every release of a file, newest first.
+    pub fn revisions(&self, file: i64) -> Result<Vec<Revision>> {
+        let mut query = self.0.prepare(
+            "SELECT r.revision, v.number, r.at, r.user, r.computer
+             FROM revisions r JOIN versions v ON v.id = r.version_id
+             WHERE r.file_id = ?1 ORDER BY r.id DESC",
+        )?;
+        let rows = query.query_map([file], |row| {
+            Ok(Revision {
+                revision: row.get(0)?,
+                version: row.get(1)?,
+                at: row.get(2)?,
+                user: row.get(3)?,
+                computer: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn insert_card(&self, version: i64, card: &BTreeMap<String, String>) -> Result<()> {
+        for (field, value) in card {
+            self.0.execute(
+                "INSERT INTO card_values (version_id, field, value) VALUES (?1, ?2, ?3)",
+                params![version, field, value],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn card(&self, version: i64) -> Result<BTreeMap<String, String>> {
+        let mut query = self
+            .0
+            .prepare("SELECT field, value FROM card_values WHERE version_id = ?1")?;
+        let rows = query.query_map([version], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -440,6 +524,12 @@ fn file_info(row: &Row) -> rusqlite::Result<FileInfo> {
         name: row.get(1)?,
         latest_version: row.get(2)?,
         deleted: row.get(3)?,
+        state: row.get(8)?,
+        revision: row.get(9)?,
+        part_number: row
+            .get::<_, Option<u32>>(10)?
+            .map(|number| format!("P-{number:05}")),
+        folder: row.get(11)?,
         checkout: match user {
             None => None,
             Some(user) => Some(Checkout {
@@ -464,6 +554,20 @@ fn version(row: &Row) -> rusqlite::Result<(i64, Version)> {
             computer: row.get(7)?,
         },
     ))
+}
+
+impl ToSql for State {
+    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+        self.id().to_sql(a)
+    }
+}
+
+impl FromSql for State {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let id = value.as_str()?;
+        let known = Self::ALL.into_iter().find(|state| state.id() == id);
+        known.ok_or(FromSqlError::InvalidType)
+    }
 }
 
 impl ToSql for Checksum {

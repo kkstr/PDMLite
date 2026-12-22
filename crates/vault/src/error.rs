@@ -1,7 +1,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::Checksum;
+use crate::{Action, Checksum, State};
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -38,6 +38,24 @@ pub enum Error {
     },
     #[error("\"{0}\" is not checked out")]
     NotCheckedOut(String),
+
+    #[error("\"{name}\" is {state}, so it can't be checked out")]
+    NotEditable { name: String, state: State },
+    #[error("\"{name}\" is {state}, so \"{action}\" isn't possible")]
+    NotAllowed {
+        name: String,
+        state: State,
+        action: Action,
+    },
+    #[error("\"{name}\" can't be released until these are sorted out: {}", problems.join("; "))]
+    NotReady { name: String, problems: Vec<String> },
+    #[error("\"{0}\" has been released, so it can't be deleted; retire it instead")]
+    EverReleased(String),
+
+    #[error("the data card has no field called \"{0}\"")]
+    NoSuchField(String),
+    #[error("\"{0}\" is set by the vault and can't be typed in")]
+    VaultField(String),
 
     #[error("\"{0}\" can't reference itself")]
     SelfReference(String),

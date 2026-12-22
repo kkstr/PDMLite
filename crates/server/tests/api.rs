@@ -188,7 +188,16 @@ fn only_working_keys_get_in() {
         ("GET", "/files/a/versions/1/content"),
         ("GET", "/files/a/versions/1/references"),
         ("GET", "/files/a/versions/1/where-used"),
+        ("GET", "/files/a/versions/1/card"),
+        ("GET", "/files/a/revisions"),
         ("GET", "/log"),
+        ("POST", "/files/a/move"),
+        ("POST", "/files/a/release"),
+        ("POST", "/files/a/new-revision"),
+        ("POST", "/files/a/minor-edit"),
+        ("POST", "/files/a/finish-minor-edit"),
+        ("POST", "/files/a/retire"),
+        ("POST", "/files/a/reinstate"),
         ("POST", "/files/a/add"),
         ("POST", "/files/a/check-out"),
         ("POST", "/files/a/check-in"),
@@ -337,4 +346,45 @@ fn a_damaged_file_is_never_a_complete_download() {
     );
     std::fs::remove_file(&object).unwrap();
     assert!(!get());
+}
+
+#[test]
+fn workflow_and_cards_work_over_the_network() {
+    let s = start();
+    let header = json!({"checksum": sum(b"p"), "card": {"Material": "S355"}});
+    s.json("POST", "/files/P.SLDPRT/add", &upload(header, b"p"));
+    let bad = json!({"checksum": sum(b"p"), "card": {"Revision": "9"}});
+    assert_eq!(
+        s.json("POST", "/files/Q.SLDPRT/add", &upload(bad, b"p")).0,
+        400
+    );
+    let state = |action: &str| {
+        let (status, file) = s.json("POST", &format!("/files/P.SLDPRT/{action}"), b"");
+        (
+            status,
+            file["state"].as_str().unwrap_or_default().to_owned(),
+        )
+    };
+    assert_eq!(state("release"), (200, "released".into()));
+    assert_eq!(state("release").0, 409);
+    assert_eq!(state("minor-edit"), (200, "minor_edit".into()));
+    assert_eq!(state("finish-minor-edit"), (200, "released".into()));
+    assert_eq!(state("retire"), (200, "obsolete".into()));
+    assert_eq!(state("reinstate"), (200, "released".into()));
+    assert_eq!(state("new-revision"), (200, "in_work".into()));
+
+    let (_, card) = s.json("GET", "/files/P.SLDPRT/versions/1/card", b"");
+    assert_eq!(card["fields"]["Material"], "S355");
+    assert_eq!(
+        (&card["part_number"], &card["released"]["revision"]),
+        (&json!("P-00001"), &json!(0))
+    );
+    assert_eq!(
+        s.json("GET", "/files/P.SLDPRT/revisions", b"")
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 }

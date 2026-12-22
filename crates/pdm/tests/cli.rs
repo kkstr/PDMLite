@@ -209,3 +209,46 @@ fn an_old_assembly_can_be_fetched_whole() {
     assert_eq!(ok(dir, &["list", "--deleted"]).trim(), "A.SLDASM  v1");
     ok(dir, &["recover", "A.SLDASM"]);
 }
+
+#[test]
+fn a_part_goes_through_the_workflow() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    ok(dir, &["init"]);
+    fs::write(dir.join("P.SLDPRT"), "one").unwrap();
+    ok(
+        dir,
+        &[
+            "add",
+            "P.SLDPRT",
+            "--set",
+            "Material=S355",
+            "--set",
+            "Description=a = b",
+        ],
+    );
+    assert_eq!(
+        ok(dir, &["release", "P.SLDPRT"]).trim(),
+        "P.SLDPRT is now Released, revision 0"
+    );
+    refused(dir, &["checkout", "P.SLDPRT"], "Released");
+    refused(dir, &["finish-minor-edit", "P.SLDPRT"], "isn't possible");
+    let card = ok(dir, &["card", "P.SLDPRT"]);
+    for (field, value) in [
+        ("Part Number", "P-00001"),
+        ("Material", "S355"),
+        ("Description", "a = b"),
+        ("Checked By", "k"),
+    ] {
+        let line = card.lines().find(|line| line.starts_with(field)).unwrap();
+        assert!(line.ends_with(value), "{line}");
+    }
+    ok(dir, &["new-revision", "P.SLDPRT"]);
+    ok(dir, &["release", "P.SLDPRT"]);
+    assert_eq!(ok(dir, &["revisions", "P.SLDPRT"]).lines().count(), 2);
+    ok(dir, &["move", "P.SLDPRT", "Projects/Bracket"]);
+    let list = ok(dir, &["list"]);
+    assert_eq!(list.trim(), "Projects/Bracket/P.SLDPRT  v1  Released rev 1");
+    ok(dir, &["retire", "P.SLDPRT"]);
+    ok(dir, &["reinstate", "P.SLDPRT"]);
+}

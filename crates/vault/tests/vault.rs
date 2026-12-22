@@ -6,7 +6,7 @@ use std::sync::Barrier;
 use rusqlite::Connection;
 use rusqlite::types::Value;
 use tempfile::TempDir;
-use vault::{Actor, CheckIn, Checksum, Error, Reference, Vault, Version};
+use vault::{Action, Actor, CheckIn, Checksum, Error, Reference, State, Vault, Version};
 
 struct Fixture {
     dir: TempDir,
@@ -28,7 +28,7 @@ impl Fixture {
         object(&self.path("vault"), version)
     }
 
-    /// Two versions of a part, an assembly on each, and one file left checked out.
+    /// Two versions of a part, an assembly on each, a released file, and one left checked out.
     fn fill(&self) {
         let v = &self.vault;
         v.add(&pc(), "Part.SLDPRT", &b"part 1"[..], &comment("first"))
@@ -51,8 +51,15 @@ impl Fixture {
             &uses(&[("part.sldprt", None, 2)]),
         )
         .unwrap();
-        v.add(&pc(), "Empty.txt", io::empty(), &comment(""))
-            .unwrap();
+        v.add(
+            &pc(),
+            "Empty.txt",
+            io::empty(),
+            &card(&[("Material", "none")]),
+        )
+        .unwrap();
+        v.change_state(&pc(), "Empty.txt", Action::Release).unwrap();
+        v.move_to(&pc(), "Empty.txt", "Notes").unwrap();
         v.check_out(&laptop(), "Part.SLDPRT").unwrap();
     }
 }
@@ -79,6 +86,14 @@ fn laptop() -> Actor {
 fn comment(text: &str) -> CheckIn {
     CheckIn {
         comment: text.into(),
+        ..CheckIn::default()
+    }
+}
+
+fn card(fields: &[(&str, &str)]) -> CheckIn {
+    let fields = fields.iter().map(|&(f, v)| (f.to_owned(), v.to_owned()));
+    CheckIn {
+        card: fields.collect(),
         ..CheckIn::default()
     }
 }
@@ -414,6 +429,10 @@ fn the_database_refuses_to_rewrite_history() {
         "DELETE FROM version_references",
         "UPDATE log SET user = 'x'",
         "DELETE FROM log",
+        "UPDATE revisions SET revision = 9",
+        "DELETE FROM revisions",
+        "UPDATE card_values SET value = 'x'",
+        "DELETE FROM card_values",
     ] {
         let error = db.execute(sql, []).unwrap_err().to_string();
         assert!(error.contains("never changed"), "{sql}: {error}");
@@ -659,9 +678,11 @@ fn a_version_1_vault_and_backup_are_upgraded() {
             .unwrap();
         db.pragma_update(None, "user_version", 1).unwrap();
         db.execute_batch(&format!(
-            "INSERT INTO files (uid, name, name_key) VALUES ('u', 'Old.txt', 'old.txt');
+            "INSERT INTO files (uid, name, name_key) VALUES ('u', 'Old.txt', 'old.txt'),
+                 ('p', 'P.SLDPRT', 'p.sldprt'), ('a', 'A.SLDASM', 'a.sldasm');
              INSERT INTO versions (file_id, number, checksum, size, comment, user, computer)
-                 VALUES (1, 1, '{sum}', 3, 'made in v1', 'k', 'PC');"
+                 VALUES (1, 1, '{sum}', 3, 'made in v1', 'k', 'PC'),
+                     (2, 1, '{sum}', 3, '', 'k', 'PC'), (3, 1, '{sum}', 3, '', 'k', 'PC');"
         ))
         .unwrap();
     }
@@ -671,6 +692,280 @@ fn a_version_1_vault_and_backup_are_upgraded() {
         assert_eq!(content(&v, "Old.txt", 1), b"old");
         v.delete(&pc(), "Old.txt").unwrap();
         v.recover(&pc(), "Old.txt").unwrap();
+        let number = |name| v.file(name).unwrap().part_number;
+        assert_eq!(number("Old.txt"), None);
+        assert_eq!(number("P.SLDPRT").unwrap(), "P-00001");
+        assert_eq!(number("A.SLDASM").unwrap(), "P-00002");
+        v.add(&pc(), "New.SLDPRT", &b"new"[..], &comment(""))
+            .unwrap();
+        assert_eq!(number("New.SLDPRT").unwrap(), "P-00003");
+        assert_eq!(v.file("Old.txt").unwrap().state, State::InWork);
         assert!(v.verify().unwrap().problems.is_empty());
     }
+}
+
+/// Takes a new file to a state, using only allowed moves.
+fn file_in(vault: &Vault, name: &str, state: State) {
+    vault
+        .add(&pc(), name, name.as_bytes(), &comment(""))
+        .unwrap();
+    let moves: &[Action] = match state {
+        State::InWork => &[],
+        State::Released => &[Action::Release],
+        State::MinorEdit => &[Action::Release, Action::MinorEdit],
+        State::Obsolete => &[Action::Release, Action::Retire],
+    };
+    for &action in moves {
+        vault.change_state(&pc(), name, action).unwrap();
+    }
+    assert_eq!(vault.file(name).unwrap().state, state);
+}
+
+/// Every action in every state, against the chart in the spec written out by hand.
+#[test]
+fn only_the_charted_moves_are_possible() {
+    let f = fixture();
+    let v = &f.vault;
+    for state in State::ALL {
+        for action in Action::ALL {
+            let name = format!("{state} {action}");
+            file_in(v, &name, state);
+            let before = (v.file(&name).unwrap(), v.revisions(&name).unwrap());
+            let expected = match (state, action) {
+                (State::InWork, Action::Release) => Some((State::Released, 0)),
+                (State::Released, Action::NewRevision) => Some((State::InWork, 0)),
+                (State::Released, Action::MinorEdit) => Some((State::MinorEdit, 0)),
+                (State::Released, Action::Retire) => Some((State::Obsolete, 0)),
+                (State::MinorEdit, Action::FinishMinorEdit) => Some((State::Released, 0)),
+                (State::Obsolete, Action::Reinstate) => Some((State::Released, 0)),
+                _ => None,
+            };
+            match (expected, v.change_state(&pc(), &name, action)) {
+                (Some((to, revision)), Ok(file)) => {
+                    assert_eq!((file.state, file.revision), (to, Some(revision)), "{name}");
+                }
+                (None, Err(Error::NotAllowed { .. })) => {
+                    let after = (v.file(&name).unwrap(), v.revisions(&name).unwrap());
+                    assert_eq!(after, before, "{name}");
+                }
+                (_, result) => panic!("{name}: {result:?}"),
+            }
+        }
+        let name = format!("{state} check out");
+        file_in(v, &name, state);
+        match v.check_out(&pc(), &name) {
+            Ok(_) => assert!(matches!(state, State::InWork | State::MinorEdit)),
+            Err(Error::NotEditable { .. }) => {
+                assert!(matches!(state, State::Released | State::Obsolete));
+            }
+            Err(e) => panic!("{name}: {e}"),
+        }
+    }
+}
+
+/// Build step 3 in the spec is done when this passes.
+#[test]
+fn release_minor_edit_and_new_revision_number_correctly() {
+    let f = fixture();
+    let v = &f.vault;
+    let act = |action| v.change_state(&pc(), "P.SLDPRT", action);
+    let edit = |content: &[u8]| {
+        v.check_out(&pc(), "P.SLDPRT").unwrap();
+        // Nothing moves while the file is out, or the release would miss the edit.
+        for action in Action::ALL {
+            assert!(matches!(act(action), Err(Error::CheckedOut { .. })));
+        }
+        v.check_in(&pc(), "P.SLDPRT", content, &comment(""))
+            .unwrap();
+    };
+    v.add(&pc(), "P.SLDPRT", &b"1"[..], &comment("")).unwrap();
+    edit(b"2");
+    assert_eq!(act(Action::Release).unwrap().revision, Some(0));
+    act(Action::MinorEdit).unwrap();
+    edit(b"3");
+    assert_eq!(act(Action::FinishMinorEdit).unwrap().revision, Some(0));
+    act(Action::NewRevision).unwrap();
+    edit(b"4");
+    assert_eq!(act(Action::Release).unwrap().revision, Some(1));
+    act(Action::Retire).unwrap();
+    assert_eq!(act(Action::Reinstate).unwrap().revision, Some(1));
+
+    let revisions = v.revisions("P.SLDPRT").unwrap();
+    let summary: Vec<_> = revisions.iter().map(|r| (r.revision, r.version)).collect();
+    assert_eq!(summary, [(1, 4), (0, 3), (0, 2)]);
+    assert!(matches!(
+        v.delete(&pc(), "P.SLDPRT"),
+        Err(Error::EverReleased(_))
+    ));
+
+    let released = v.card("P.SLDPRT", Some(3)).unwrap().released.unwrap();
+    assert_eq!((released.revision, released.user.as_str()), (0, "k"));
+    assert!(released.at.starts_with("20"));
+    assert_eq!(v.card("P.SLDPRT", Some(1)).unwrap().released, None);
+}
+
+#[test]
+fn an_assembly_is_only_released_on_released_parts() {
+    let f = fixture();
+    let v = &f.vault;
+    let act = |name, action| v.change_state(&pc(), name, action);
+    let refused = |reason: &str| match act("A.SLDASM", Action::Release) {
+        Err(Error::NotReady { problems, .. }) => {
+            assert!(problems.iter().any(|p| p.contains(reason)), "{problems:?}");
+            problems.len()
+        }
+        other => panic!("{other:?}"),
+    };
+    v.add(&pc(), "P.SLDPRT", &b"p1"[..], &comment("")).unwrap();
+    v.add(&pc(), "Q.SLDPRT", &b"q1"[..], &comment("")).unwrap();
+    let parts = uses(&[("P.SLDPRT", None, 1), ("Q.SLDPRT", None, 1)]);
+    v.add(&pc(), "A.SLDASM", &b"a"[..], &parts).unwrap();
+
+    assert_eq!(refused("P.SLDPRT is In Work"), 2);
+    act("Q.SLDPRT", Action::Release).unwrap();
+    assert_eq!(refused("P.SLDPRT is In Work"), 1);
+    // Releasing a newer version than the one the assembly was built from isn't enough.
+    v.check_out(&pc(), "P.SLDPRT").unwrap();
+    v.check_in(&pc(), "P.SLDPRT", &b"p2"[..], &comment(""))
+        .unwrap();
+    act("P.SLDPRT", Action::Release).unwrap();
+    assert_eq!(
+        refused("version 1 of P.SLDPRT, which was never released"),
+        1
+    );
+    assert_eq!(v.file("A.SLDASM").unwrap().state, State::InWork);
+
+    v.check_out(&pc(), "A.SLDASM").unwrap();
+    v.check_in(&pc(), "A.SLDASM", &b"a"[..], &parts).unwrap();
+    act("P.SLDPRT", Action::MinorEdit).unwrap();
+    refused("P.SLDPRT is Minor Edit");
+    act("P.SLDPRT", Action::FinishMinorEdit).unwrap();
+    assert_eq!(act("A.SLDASM", Action::Release).unwrap().revision, Some(0));
+}
+
+#[test]
+fn data_cards_stay_with_their_version() {
+    let f = fixture();
+    let v = &f.vault;
+    let first = card(&[("Description", " Bracket Ø10 "), ("material", "Steel")]);
+    v.add(&pc(), "P.SLDPRT", &b"1"[..], &first).unwrap();
+    v.check_out(&pc(), "P.SLDPRT").unwrap();
+    for (field, value) in [
+        ("Part Number", "X"),
+        ("revision", "7"),
+        ("Checked By", "me"),
+    ] {
+        let result = v.check_in(&pc(), "P.SLDPRT", &b"2"[..], &card(&[(field, value)]));
+        assert!(matches!(result, Err(Error::VaultField(_))), "{field}");
+    }
+    let typo = v.check_in(&pc(), "P.SLDPRT", &b"2"[..], &card(&[("Materiel", "x")]));
+    assert!(matches!(typo, Err(Error::NoSuchField(_))));
+    let second = card(&[("Material", ""), ("Drawn By", "k")]);
+    v.check_in(&pc(), "P.SLDPRT", &b"2"[..], &second).unwrap();
+
+    let fields = |name, number| {
+        let fields = v.card(name, number).unwrap().fields;
+        fields
+            .into_iter()
+            .map(|(f, v)| format!("{f}={v}"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        fields("P.SLDPRT", Some(1)),
+        ["Description=Bracket Ø10", "Material=Steel"]
+    );
+    assert_eq!(
+        fields("P.SLDPRT", None),
+        ["Description=Bracket Ø10", "Drawn By=k"]
+    );
+
+    // A drawing shows the part version it was made from, except where it has its own value.
+    let drawing = CheckIn {
+        references: uses(&[("P.SLDPRT", Some(1), 1)]).references,
+        ..card(&[("Description", "Machining")])
+    };
+    v.add(&pc(), "P.SLDDRW", &b"d"[..], &drawing).unwrap();
+    assert_eq!(
+        fields("P.SLDDRW", None),
+        ["Description=Machining", "Material=Steel"]
+    );
+    assert_eq!(
+        v.card("P.SLDDRW", None).unwrap().part_number.unwrap(),
+        "P-00001"
+    );
+    assert_eq!(v.file("P.SLDDRW").unwrap().part_number, None);
+}
+
+#[test]
+fn part_numbers_are_never_used_twice() {
+    let f = fixture();
+    let root = f.path("vault");
+    std::thread::scope(|scope| {
+        for i in 0..4 {
+            let root = &root;
+            scope.spawn(move || {
+                let vault = Vault::open(root).unwrap();
+                for j in 0..5 {
+                    let name = format!("{i}-{j}.SLDPRT");
+                    vault
+                        .add(&pc(), &name, name.as_bytes(), &comment(""))
+                        .unwrap();
+                }
+            });
+        }
+    });
+    let numbers = || {
+        let files = f.vault.files().unwrap().into_iter();
+        let mut numbers: Vec<_> = files.filter_map(|file| file.part_number).collect();
+        numbers.sort();
+        numbers
+    };
+    let expected: Vec<_> = (1..=20).map(|n| format!("P-{n:05}")).collect();
+    assert_eq!(numbers(), expected);
+    // Not even the number of a deleted part comes free.
+    let last = f.vault.files().unwrap().into_iter();
+    let last = last
+        .max_by_key(|file| file.part_number.clone())
+        .unwrap()
+        .name;
+    f.vault.delete(&pc(), &last).unwrap();
+    f.vault
+        .add(&pc(), "New.sldasm", &b"n"[..], &comment(""))
+        .unwrap();
+    assert_eq!(numbers().last().unwrap(), "P-00021");
+}
+
+#[test]
+fn folders_are_only_for_browsing() {
+    let f = fixture();
+    let v = &f.vault;
+    for name in ["a", "b", "c"] {
+        v.add(&pc(), name, name.as_bytes(), &comment("")).unwrap();
+    }
+    assert_eq!(
+        v.move_to(&pc(), "a", "/Projects//Bracket/").unwrap(),
+        "Projects/Bracket"
+    );
+    assert_eq!(
+        v.move_to(&pc(), "b", r"projects\Frame").unwrap(),
+        "Projects/Frame"
+    );
+    v.change_state(&pc(), "c", Action::Release).unwrap();
+    assert_eq!(
+        v.move_to(&pc(), "c", "PROJECTS/bracket").unwrap(),
+        "Projects/Bracket"
+    );
+    for bad in ["../x", "a/CON", "a:b"] {
+        assert!(matches!(
+            v.move_to(&pc(), "a", bad),
+            Err(Error::InvalidName { .. })
+        ));
+    }
+    // A name is still unique across the whole vault.
+    assert!(matches!(
+        v.add(&pc(), "A", &b"x"[..], &comment("")),
+        Err(Error::NameTaken(_))
+    ));
+    assert_eq!(v.move_to(&pc(), "a", "").unwrap(), "");
+    assert_eq!(v.file("a").unwrap().folder, "");
 }

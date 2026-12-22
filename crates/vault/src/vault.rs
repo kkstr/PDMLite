@@ -1,5 +1,6 @@
 //! The rules: who may do what to a file, and in which order things reach the disk.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -8,7 +9,8 @@ use crate::db::{Db, Tx};
 use crate::error::{Error, IoContext, Result};
 use crate::store::{Store, sync_dir};
 use crate::{
-    Actor, CheckIn, Checksum, FileInfo, KeyInfo, LogEntry, Reference, UsedVersion, Version, name,
+    Action, Actor, Card, CheckIn, Checksum, FileInfo, KeyInfo, LogEntry, Reference, Revision,
+    State, UsedVersion, Version, card, name,
 };
 
 const DATABASE: &str = "vault.db";
@@ -71,7 +73,10 @@ impl Vault {
                     Error::NameTaken(taken.name)
                 });
             }
-            resolve(tx, None, details.references.as_deref().unwrap_or_default())
+            let mut card = BTreeMap::new();
+            card::apply(&mut card, &details.card)?;
+            let references = details.references.as_deref().unwrap_or_default();
+            Ok((resolve(tx, None, references)?, card))
         };
 
         // Checked before the copy so a refusal is quick, and again after it because things may have
@@ -79,9 +84,13 @@ impl Vault {
         self.db.read(allowed)?;
         let stored = self.store.insert(content, details.expected.as_ref())?;
         self.db.write(|tx| {
-            let references = allowed(tx)?;
+            let (references, card) = allowed(tx)?;
             let file = tx.insert_file(&uuid::Uuid::new_v4().to_string(), name, &key)?;
-            record(tx, actor, "add", file, 1, stored, details, &references)
+            if card::is_numbered(&key) {
+                tx.number_part(file)?;
+            }
+            let id = tx.insert_version(file, 1, stored, &details.comment, actor)?;
+            record(tx, actor, "add", file, id, &references, &card)
         })
     }
 
@@ -90,6 +99,10 @@ impl Vault {
         self.db.write(|tx| {
             let (file, name) = find_live(tx, name)?;
             require_free(tx, file, &name)?;
+            let state = info(tx, &name)?.state;
+            if !state.is_editable() {
+                return Err(Error::NotEditable { name, state });
+            }
             let (id, version) = find_version(tx, file, &name, None)?;
             tx.insert_checkout(file, actor)?;
             tx.insert_log(actor, "check_out", file, Some(id))?;
@@ -114,25 +127,19 @@ impl Vault {
                 None if tx.references(latest_id)?.is_empty() => Vec::new(),
                 None => return Err(Error::ReferencesNotStated(name)),
             };
-            Ok((file, latest.number, references))
+            let mut card = tx.card(latest_id)?;
+            card::apply(&mut card, &details.card)?;
+            Ok((file, latest.number, references, card))
         };
 
         // Checked twice for the same reason as in `add`.
         self.db.read(allowed)?;
         let stored = self.store.insert(content, details.expected.as_ref())?;
         self.db.write(|tx| {
-            let (file, latest, references) = allowed(tx)?;
+            let (file, latest, references, card) = allowed(tx)?;
             tx.delete_checkout(file)?;
-            record(
-                tx,
-                actor,
-                "check_in",
-                file,
-                latest + 1,
-                stored,
-                details,
-                &references,
-            )
+            let id = tx.insert_version(file, latest + 1, stored, &details.comment, actor)?;
+            record(tx, actor, "check_in", file, id, &references, &card)
         })
     }
 
@@ -150,11 +157,114 @@ impl Vault {
         })
     }
 
-    /// Hides a file without losing anything. Refused while it is checked out or in use.
+    /// Moves a file through the workflow, returning its new state and revision.
+    pub fn change_state(&self, actor: &Actor, name: &str, action: Action) -> Result<FileInfo> {
+        self.db.write(|tx| {
+            let (file, name) = find_live(tx, name)?;
+            require_free(tx, file, &name)?;
+            let FileInfo {
+                state, revision, ..
+            } = info(tx, &name)?;
+            let Some(new_state) = state.after(action) else {
+                return Err(Error::NotAllowed {
+                    name,
+                    state,
+                    action,
+                });
+            };
+            let (version, _) = find_version(tx, file, &name, None)?;
+            let revision = match action {
+                Action::Release => Some(revision.map_or(0, |last| last + 1)),
+                Action::FinishMinorEdit => revision,
+                _ => None,
+            };
+            if let Some(revision) = revision {
+                require_released_references(tx, &name, version)?;
+                tx.insert_revision(file, revision, version, actor)?;
+            }
+            tx.set_state(file, new_state)?;
+            tx.insert_log(actor, action.id(), file, Some(version))?;
+            info(tx, &name)
+        })
+    }
+
+    /// Every release of a file, newest first. A minor edit repeats the revision it belongs to.
+    pub fn revisions(&self, name: &str) -> Result<Vec<Revision>> {
+        self.db.read(|tx| tx.revisions(find(tx, name)?.0))
+    }
+
+    /// The data card of a version, or of the latest if `number` is `None`.
+    pub fn card(&self, name: &str, number: Option<u32>) -> Result<Card> {
+        self.db.read(|tx| {
+            let (file, name) = find(tx, name)?;
+            let (id, version) = find_version(tx, file, &name, number)?;
+            let mut fields = tx.card(id)?;
+            let file_info = info(tx, &name)?;
+            let mut part_number = file_info.part_number;
+            // A drawing fills its blanks from what it draws. With several references there is no
+            // telling which one that is, so then it only shows its own fields.
+            if card::is_drawing(&name)
+                && let [drawn] = tx.references(id)?.as_slice()
+            {
+                let (drawn_file, _) = find(tx, &drawn.name)?;
+                let (drawn_id, _) = find_version(tx, drawn_file, &drawn.name, Some(drawn.version))?;
+                for (field, value) in tx.card(drawn_id)? {
+                    fields.entry(field).or_insert(value);
+                }
+                part_number = info(tx, &drawn.name)?.part_number;
+            }
+            let released = tx.revisions(file)?;
+            Ok(Card {
+                version: version.number,
+                state: file_info.state,
+                part_number,
+                released: released.into_iter().find(|r| r.version == version.number),
+                fields,
+                name,
+            })
+        })
+    }
+
+    /// Shows a file under another folder. Folders are only for browsing: they exist while something
+    /// is in them, and don't affect names or references. Returns the folder as stored.
+    pub fn move_to(&self, actor: &Actor, name: &str, folder: &str) -> Result<String> {
+        let mut parts: Vec<String> = folder
+            .split(['/', '\\'])
+            .filter(|part| !part.is_empty())
+            .map(str::to_owned)
+            .collect();
+        for part in &parts {
+            name::check(part)?;
+        }
+        self.db.write(|tx| {
+            let (file, _) = find_live(tx, name)?;
+            // Keep the spelling of folders that already exist, so "projects" joins "Projects".
+            let key = |parts: &[String]| name::key(&parts.join("/"));
+            for other in tx.files(false)?.into_iter().chain(tx.files(true)?) {
+                let other: Vec<String> = other.folder.split('/').map(str::to_owned).collect();
+                for depth in (1..=parts.len().min(other.len())).rev() {
+                    if key(&parts[..depth]) == key(&other[..depth]) {
+                        parts[..depth].clone_from_slice(&other[..depth]);
+                        break;
+                    }
+                }
+            }
+            let folder = parts.join("/");
+            tx.set_folder(file, &folder)?;
+            tx.insert_log(actor, "move", file, None)?;
+            Ok(folder)
+        })
+    }
+
+    /// Hides a file without losing anything. Refused while it is checked out or in
+    /// use, and for anything that was ever released.
     pub fn delete(&self, actor: &Actor, name: &str) -> Result<()> {
         self.db.write(|tx| {
             let (file, name) = find_live(tx, name)?;
             require_free(tx, file, &name)?;
+            if !tx.revisions(file)?.is_empty() {
+                return Err(Error::EverReleased(name));
+            }
             if let Some(parent) = tx.current_user(file)? {
                 return Err(Error::StillUsed { name, parent });
             }
@@ -346,6 +456,39 @@ fn find(tx: &Tx, name: &str) -> Result<(i64, String)> {
         .ok_or_else(|| Error::NoSuchFile(name.to_owned()))
 }
 
+fn info(tx: &Tx, name: &str) -> Result<FileInfo> {
+    tx.file(&name::key(name))?
+        .map(|(_, info)| info)
+        .ok_or_else(|| Error::NoSuchFile(name.to_owned()))
+}
+
+/// A release must only rest on released parts, in the very versions that were released.
+/// Looking one level down is enough, because each part was checked in the same way.
+fn require_released_references(tx: &Tx, name: &str, version: i64) -> Result<()> {
+    let mut problems = Vec::new();
+    for used in tx.references(version)? {
+        let (file, _) = find(tx, &used.name)?;
+        let state = info(tx, &used.name)?.state;
+        let revisions = tx.revisions(file)?;
+        if state != State::Released {
+            problems.push(format!("{} is {state}", used.name));
+        } else if !revisions.iter().any(|r| r.version == used.version) {
+            problems.push(format!(
+                "it uses version {} of {}, which was never released",
+                used.version, used.name
+            ));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::NotReady {
+            name: name.to_owned(),
+            problems,
+        })
+    }
+}
+
 /// Like `find`, for changes and new references, which a deleted file can't take part in.
 fn find_live(tx: &Tx, name: &str) -> Result<(i64, String)> {
     match tx.file(&name::key(name))? {
@@ -409,23 +552,22 @@ fn resolve(tx: &Tx, parent: Option<i64>, references: &[Reference]) -> Result<Vec
     Ok(resolved)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Adds everything that belongs to a new version, and logs it.
 fn record(
     tx: &Tx,
     actor: &Actor,
     action: &str,
     file: i64,
-    number: u32,
-    stored: (Checksum, u64),
-    details: &CheckIn,
+    version: i64,
     references: &[(i64, u32)],
+    card: &BTreeMap<String, String>,
 ) -> Result<Version> {
-    let id = tx.insert_version(file, number, stored, &details.comment, actor)?;
     for &(child, quantity) in references {
-        tx.insert_reference(id, child, quantity)?;
+        tx.insert_reference(version, child, quantity)?;
     }
-    tx.insert_log(actor, action, file, Some(id))?;
-    Ok(find_version(tx, file, "", Some(number))?.1)
+    tx.insert_card(version, card)?;
+    tx.insert_log(actor, action, file, Some(version))?;
+    Ok(find_version(tx, file, "", None)?.1)
 }
 
 fn verify(db: &Db, store: &Store) -> Result<Health> {
