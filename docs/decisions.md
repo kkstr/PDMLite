@@ -17,7 +17,7 @@ treated as agreed.
 | Question | Why it matters |
 | --- | --- |
 | Which SOLIDWORKS version and licence will be used at home? | It decides how file properties can be read and written, which is the project's main risk. |
-| Where will the server run: a home machine, a NAS or a rented server? | It affects packaging, backup and remote access. |
+| Does the vault follow k's home setup notes: server in WSL2 on the main PC first, then an always-on Linux mini PC? | It affects packaging, backup and remote access. The notes were written for a wider home setup and don't mention this vault. |
 | Does the four-state workflow suit, or should a review step stay? | The states and revision rules are built around it. |
 | Should part numbers be generated automatically, and in what format? | It affects data cards and how parts are created. |
 
@@ -28,4 +28,7 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
 - SQLite for the database, and plain folders for file contents named by checksum.
 - A Rust helper on Windows, with a thin C# add-in inside SOLIDWORKS.
 - Four states: In Work, Released, Minor Edit and Obsolete, with no second approver.
+- From k's home setup notes (2026-12-22): nightly USB backup plus an encrypted cloud copy, Tailscale for remote
+  access with no open router ports, and CAD files worked on from the main PC's SSD.
+- AI agents later, through the API: read-only to start, released files always read-only, deletes need k's approval.
 - One owner login, optional check-in comments, and revisions 0, 1, 2 set by the system.
