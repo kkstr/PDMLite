@@ -34,5 +34,6 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   second 512 GB SSD mirrored inside it, a TP-Link 16-port switch and a 6U open rack. No NAS. No rack UPS while testing.
 - From k's home setup notes: nightly USB backup plus an encrypted cloud copy, Tailscale for remote
   access with no open router ports, and CAD files worked on from the main PC's SSD.
+- The vault shares the Dell with k's automation, and agents reach it only through its API with a read-only key.
 - AI agents later, through the API: read-only to start, released files always read-only, deletes need k's approval.
 - One owner login, optional check-in comments, and revisions 0, 1, 2 set by the system.

@@ -68,18 +68,43 @@ server runs in WSL2 on the main PC.
 flowchart LR
     MAIN["Main Windows PC: runs SOLIDWORKS"] <-->|network| SWITCH
     subgraph RACK["6U open rack"]
-        direction TB
-        FREE["5U and 6U: free"] ~~~ SWITCH["4U: TP-Link 16-port switch"]
-        SWITCH <-->|network| DELL["3U: Dell OptiPlex 3070 Micro on a 1U shelf, two mirrored 512 GB SSDs"]
-        DELL ~~~ UPS["1U and 2U: kept free for a rack UPS"]
+        SWITCH["4U: TP-Link 16-port switch"] <-->|network| DELL["3U: Dell OptiPlex 3070 Micro on a 1U shelf, two mirrored 512 GB SSDs"]
     end
     DELL -->|nightly| USB[("2 TB USB drive")]
     DELL --> CLOUD[("Encrypted cloud copy")]
 ```
 
+The top two rack units are free. The bottom two are kept free for a rack UPS.
+
 - **Storage:** there is no NAS. The mirrored SSDs cover one failed drive, and the USB and cloud copies cover the rest.
 - **Power:** the rack UPS is left out while testing, because the house has its own UPS. Before the vault holds real work,
   check that the house UPS covers this power point, switches over fast enough and can warn the server when it runs low.
+
+## How the vault connects to the rest of the home setup
+
+The Dell would also run k's automation, and the Windows PC sleeps until it is needed. The vault only meets the rest at
+the two arrows into it. Sharing the Dell and the read-only key are proposals, not k's decisions.
+
+```mermaid
+flowchart LR
+    subgraph BRAIN["Planned Dell, always on"]
+        AUTO["Automation: n8n, Claude Code, job queue"] --> MCP["MCP servers in Docker"]
+        MCP -->|"read-only key"| VAULT["PDM vault API"]
+    end
+    subgraph SHOP["Main Windows PC, asleep until needed"]
+        WORK["CAD worker, SOLIDWORKS MCP, Ollama"]
+        CLIENT["PDM add-in and helper"]
+    end
+    AUTO -->|"Wake-on-LAN, then jobs"| WORK
+    CLIENT <-->|"check-in, check-out"| VAULT
+```
+
+- **Memory:** 16 GB should be enough to start, though that is an estimate. Claude Code asks for
+  [4 GB or more](https://code.claude.com/docs/en/setup) and n8n for
+  [320 MB to 2 GB](https://docs.n8n.io/deploy/host-n8n/deploy-as-an-oem-integration/prerequisites). The Dell takes
+  [up to 32 GB](https://www.kingston.com/en/memory/search/model/100105/dell-alienware-optiplex-3070-micro).
+- **Waking:** the Windows PC should sleep or hibernate, because Microsoft
+  [doesn't support network wake from a full shutdown](https://learn.microsoft.com/en-US/troubleshoot/windows-client/deployment/wake-on-lan-feature).
 
 ## What happens on check-in
 
