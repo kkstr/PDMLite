@@ -32,8 +32,9 @@ pub fn run(vault: &Vault, folder: &Path, keep: usize, now: Timestamp) -> Result<
             folder.display()
         );
     }
-    // Colons aren't allowed on Windows drives.
-    let name = format!("{PREFIX}{}", now.strftime("%Y-%m-%dT%H%M%SZ"));
+    // Colons aren't allowed on Windows drives. An upgrade makes two backups within a second, so the
+    // name goes down to milliseconds.
+    let name = format!("{PREFIX}{}", now.strftime("%Y-%m-%dT%H%M%S%3fZ"));
     let new = folder.join(name);
     vault.back_up(&new)?;
     remove_leftovers(folder)?;
@@ -74,7 +75,7 @@ fn backups(folder: &Path) -> Result<Vec<PathBuf>> {
                 .chars()
                 .map(|c| if c.is_ascii_digit() { '0' } else { c })
                 .collect();
-            shape == "0000-00-00T000000Z"
+            shape == "0000-00-00T000000000Z"
         });
         if is_time && entry.file_type()?.is_dir() && entry.path().join("backup.db").is_file() {
             found.push(entry.path());
@@ -102,7 +103,7 @@ mod tests {
         assert!(!folder.exists());
 
         prepare(&folder).unwrap();
-        for other in ["photos", "pdmlite-2020-01-01T000000Z", "pdmlite-old"] {
+        for other in ["photos", "pdmlite-2020-01-01T000000000Z", "pdmlite-old"] {
             fs::create_dir(folder.join(other)).unwrap();
         }
         for day in 1..=4 {
@@ -114,9 +115,9 @@ mod tests {
             .collect();
         names.sort();
         let expected = [
-            "pdmlite-2020-01-01T000000Z",
-            "pdmlite-2026-12-03T010000Z",
-            "pdmlite-2026-12-04T010000Z",
+            "pdmlite-2020-01-01T000000000Z",
+            "pdmlite-2026-12-03T010000000Z",
+            "pdmlite-2026-12-04T010000000Z",
             MARKER,
             "pdmlite-old",
             "photos",

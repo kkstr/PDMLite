@@ -75,7 +75,7 @@ On a new machine, install first. Then:
 ```bash
 sudo systemctl stop pdmlite
 sudo mv /var/lib/pdmlite/vault /var/lib/pdmlite/vault-old
-sudo pdmlite restore /mnt/d/pdmlite-backups/pdmlite-2026-12-23T023000Z
+sudo pdmlite restore /mnt/d/pdmlite-backups/pdmlite-2026-12-23T023000123Z
 sudo systemctl start pdmlite
 ```
 

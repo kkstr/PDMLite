@@ -73,7 +73,6 @@ upload_two() { api -X POST "$url/api/v1/files/Part.SLDPRT/check-out" >/dev/null;
 head -c 2000000 /dev/urandom > "$work/two"
 upload_two
 backups=$(count)
-sleep 1   # backups are named by the second
 sudo "$here/install.sh"
 [ "$(count)" -eq $((backups + 2)) ]   # one before the upgrade and one after
 content 1 | cmp - "$work/one"
