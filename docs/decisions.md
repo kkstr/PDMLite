@@ -30,7 +30,9 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
 - From k's home setup notes (2026-12-22): the server starts in WSL2 on the main PC and moves to an always-on Linux mini
   PC when restarts, sleep or gaming get in the way. The notes cover k's wider home setup, not this vault by name, so
   this is a working plan that is easy to change.
-- From the same notes: nightly USB backup plus an encrypted cloud copy, Tailscale for remote
+- Planned server hardware (2026-12-22), not bought and not called final by k: Dell OptiPlex 3070 Micro on a 1U shelf, a
+  second 512 GB SSD mirrored inside it, a TP-Link 16-port switch and a 6U open rack. No NAS. No rack UPS while testing.
+- From k's home setup notes: nightly USB backup plus an encrypted cloud copy, Tailscale for remote
   access with no open router ports, and CAD files worked on from the main PC's SSD.
 - AI agents later, through the API: read-only to start, released files always read-only, deletes need k's approval.
 - One owner login, optional check-in comments, and revisions 0, 1, 2 set by the system.
