@@ -24,7 +24,7 @@ mod background {
     use clap::Parser;
     use pdm_helper::explorer::{self, Folder};
     use pdm_helper::settings::Settings;
-    use windows_registry::CURRENT_USER;
+    use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
 
     #[derive(Parser)]
     #[command(name = "pdm-explorer", version, about = "The vault in File Explorer")]
@@ -126,12 +126,18 @@ mod background {
         folder.sync()
     }
 
-    /// The right-click menu, and starting at sign-in. Both are for this user only.
+    /// The right-click menu, the place under This PC, and starting at sign-in. All for this user
+    /// only.
     mod menu {
         use super::*;
 
         const MENU: &str = r"Software\Classes\*\shell\PDMLite";
         const START: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+        /// The vault under This PC. It leads to the real folder, so files keep a single path, which a
+        /// drive letter would not give them.
+        const PLACE: &str = r"Software\Classes\CLSID\{5B0C2F4E-7E0B-4C1C-9D55-2A6B7D3E9F01}";
+        const THIS_PC: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{5B0C2F4E-7E0B-4C1C-9D55-2A6B7D3E9F01}";
+        const ICON: &str = r"%SystemRoot%\system32\imageres.dll,187";
         const ITEMS: [(&str, &str); 11] = [
             ("get-latest", "Get latest version"),
             ("check-out", "Check out"),
@@ -155,10 +161,10 @@ mod background {
             let _ = CURRENT_USER.remove_tree(MENU);
             let menu = CURRENT_USER.create(MENU)?;
             menu.set_string("MUIVerb", "PDMLite")?;
-            menu.set_string("Icon", r"%SystemRoot%\system32\imageres.dll,187")?;
+            menu.set_string("Icon", ICON)?;
             // An empty value says that the items follow below.
             menu.set_string("SubCommands", "")?;
-            let inside = format!("System.ItemPathDisplay:~<\"{}\\\"", folder.display());
+            let inside = format!("System.ParsingPath:~<\"{}\\\"", folder.display());
             menu.set_string("AppliesTo", inside)?;
             for (i, (action, title)) in ITEMS.iter().enumerate() {
                 let item = CURRENT_USER.create(format!(r"{MENU}\shell\{i:02}"))?;
@@ -166,12 +172,49 @@ mod background {
                 let command = format!("\"{}\" {action} \"%1\"", program.display());
                 item.create("command")?.set_string("", command)?;
             }
+            place(folder)
+        }
+
+        /// Shows the folder under This PC, in the way that Microsoft describes for cloud storage.
+        fn place(folder: &Path) -> Result<()> {
+            let place = CURRENT_USER.create(PLACE)?;
+            place.set_string("", "PDMLite")?;
+            place.set_u32("System.IsPinnedToNameSpaceTree", 1)?;
+            place.set_u32("SortOrderIndex", 0x42)?;
+            place.create("DefaultIcon")?.set_expand_string("", ICON)?;
+            place
+                .create("InProcServer32")?
+                .set_expand_string("", r"%SystemRoot%\system32\shell32.dll")?;
+            let instance = place.create("Instance")?;
+            instance.set_string("CLSID", "{0E5AAE11-A475-4c5b-AB00-C66DE400274E}")?;
+            let target = instance.create("InitPropertyBag")?;
+            target.set_u32("Attributes", 0x11)?;
+            target.set_string("TargetFolderPath", folder.to_string_lossy())?;
+            let shell = place.create("ShellFolder")?;
+            shell.set_u32("FolderValueFlags", 0x28)?;
+            shell.set_u32("Attributes", 0xF080_004D)?;
+            CURRENT_USER.create(THIS_PC)?;
+
+            // Windows also gives the folder an entry of its own beside This PC. One is enough.
+            let name = explorer::registered_name(folder)?;
+            let own = LOCAL_MACHINE
+                .open(format!(
+                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager\{name}"
+                ))
+                .and_then(|details| details.get_string("NamespaceCLSID"));
+            if let Ok(own) = own {
+                CURRENT_USER
+                    .create(format!(r"Software\Classes\CLSID\{own}"))?
+                    .set_u32("System.IsPinnedToNameSpaceTree", 0)?;
+            }
             Ok(())
         }
 
         pub fn remove() {
             // Missing already is just as good.
-            let _ = CURRENT_USER.remove_tree(MENU);
+            for key in [MENU, THIS_PC, PLACE] {
+                let _ = CURRENT_USER.remove_tree(key);
+            }
             if let Ok(start) = CURRENT_USER.create(START) {
                 let _ = start.remove_value("PDMLite");
             }

@@ -100,4 +100,4 @@ New-ItemProperty $addinKey -Name 'Title' -Value 'PDMLite' | Out-Null
 New-ItemProperty $addinKey -Name 'Description' -Value 'Check-in, check-out and release in the PDMLite vault' | Out-Null
 
 Start-AsUser $explorer
-Write-Host 'Installed. Start SOLIDWORKS and look for Tools > PDMLite, and for PDMLite at the side of File Explorer.' -ForegroundColor Green
+Write-Host 'Installed. Start SOLIDWORKS and look for Tools > PDMLite, and for PDMLite under This PC in File Explorer.' -ForegroundColor Green

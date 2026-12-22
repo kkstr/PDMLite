@@ -67,6 +67,7 @@ The starting fields come from the company guideline: Document Number, Part Numbe
 
 k asked on 2026-12-23 for the vault in File Explorer, the way SOLIDWORKS PDM does it.
 
+- It sits under This PC, where a network drive would, without a drive letter.
 - The vault folder on the PC shows every file and folder in the vault. Contents are downloaded when a file is first opened.
 - The Status column shows the state, who has the file checked out, and whether the local copy is old or changed.
 - The right-click menu has the same actions as the add-in, plus getting the latest version.

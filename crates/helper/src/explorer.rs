@@ -234,6 +234,14 @@ fn root_id(folder: &Path) -> Result<SyncRootId> {
         .build())
 }
 
+/// The name Windows files the folder under in the registry.
+pub fn registered_name(folder: &Path) -> Result<String> {
+    Ok(root_id(folder)?
+        .to_os_string()
+        .to_string_lossy()
+        .into_owned())
+}
+
 /// Makes the folder ordinary again. Files that were only listed disappear from it.
 pub fn disconnect(folder: &Path) -> Result<()> {
     root_id(folder)?

@@ -48,7 +48,7 @@ The PDMLite panel at the side of SOLIDWORKS shows where the open file stands. Th
 
 ## The vault in File Explorer
 
-The vault folder appears at the side of File Explorer as **PDMLite**, with every file in the vault. A file is downloaded, and
+The vault appears as **PDMLite** under **This PC**, next to your drives, with every file in the vault. A file is downloaded, and
 checked for damage, when something first opens it. The Status column shows its state, who has it checked out, and whether
 your copy is old or has changes.
 
