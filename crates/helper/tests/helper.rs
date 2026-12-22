@@ -255,7 +255,7 @@ fn an_overview_covers_many_files_at_once() {
     let folder = s.folder("PC");
     let names = [
         "A.SLDASM",
-        "p.sldprt",
+        "P.SLDPRT",
         "New.SLDPRT",
         "Q.SLDPRT",
         "Gone.SLDPRT",
