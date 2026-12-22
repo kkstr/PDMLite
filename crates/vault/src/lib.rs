@@ -94,6 +94,9 @@ pub struct FileInfo {
     /// Where the file is shown when browsing, such as `Projects/Bracket`. Empty is the top level.
     pub folder: String,
     pub checkout: Option<Checkout>,
+    /// Names it had before, which no other file can get.
+    #[serde(default)]
+    pub former_names: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,8 +107,43 @@ pub struct LogEntry {
     pub computer: String,
     pub action: String,
     pub file_uid: String,
+    /// The name the file has now.
     pub file_name: String,
     pub version: Option<u32>,
+    /// The name before a rename, or the folder before a move.
+    #[serde(default)]
+    pub was: Option<String>,
+}
+
+/// Renames and moves that happen together, with new content for the files that use what moves.
+///
+/// Assemblies and drawings store the full paths of what they use, so each one has to be changed in
+/// SOLIDWORKS at the same time as the name or folder.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Relocation {
+    pub moves: Vec<Move>,
+    pub updates: Vec<Update>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Move {
+    pub name: String,
+    pub new_name: String,
+    pub folder: String,
+}
+
+/// A file whose content was changed to use the new names and folders.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Update {
+    /// The name before the change, if the file itself is renamed too.
+    pub name: String,
+    /// The version that the content was made from, which must still be the latest.
+    pub version: u32,
+    pub checksum: Checksum,
+    pub size: u64,
 }
 
 /// A computer's way in over the network. The key itself is not kept.

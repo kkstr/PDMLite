@@ -29,6 +29,11 @@ namespace PdmLite
         public bool Changed { get { return InVault && !Missing && (Unsaved || !_row.Has("local_version")); } }
         public bool Old { get { return !Changed && _row.Has("local_version") && _row.Number("local_version") != Latest; } }
         public int Latest { get { return _file.Number("latest_version"); } }
+        /// <summary>What the vault calls it now, if this copy still has a name from before.</summary>
+        public string NewName
+        {
+            get { return InVault && !string.Equals(_file.Text("name"), Name, StringComparison.OrdinalIgnoreCase) ? _file.Text("name") : ""; }
+        }
         public string RawState { get { return _file.Text("state"); } }
         public string Revision { get { return _file.Text("revision"); } }
         public string PartNumber { get { return _file.Text("part_number"); } }
@@ -100,6 +105,7 @@ namespace PdmLite
             {
                 if (Missing) return "The file is missing on this computer";
                 if (!InVault) return "Not in the vault yet";
+                if (NewName != "") return "Now called " + NewName + " in the vault";
                 if (HeldElsewhere) return "Checked out by " + CheckedOutBy;
                 if (Changed && !HeldHere) return "Changed without being checked out";
                 if (Old) return "There is a newer version in the vault";
@@ -111,8 +117,10 @@ namespace PdmLite
         public string Refusal(string action)
         {
             // Getting, checking out and letting go all work without a local copy.
-            if (Missing && (!InVault || (action != "get-latest" && action != "check-out" && action != "undo-check-out")))
+            if (Missing && (!InVault || (action != "get-latest" && action != "check-out" && action != "undo-check-out" && action != "rename")))
                 return Name + " is missing on this computer.";
+            if (NewName != "" && action != "get-latest")
+                return Name + " is now called " + NewName + " in the vault. Get the latest version, and use that.";
             if (action == "check-in")
                 return !InVault || HeldHere ? null : Name + " is not checked out on this computer.";
             if (!InVault) return Name + " is not in the vault yet. Check it in to add it.";
@@ -120,6 +128,7 @@ namespace PdmLite
             if (action == "undo-check-out") return HeldHere ? null : Name + " is not checked out on this computer.";
             if (HeldHere || HeldElsewhere)
                 return Name + " is checked out by " + (HeldHere ? "you. Check it in first." : CheckedOutBy + ".");
+            if (action == "rename") return null;
             if (action == "check-out")
                 return RawState == "in_work" || RawState == "minor_edit" ? null
                     : Name + " is " + State + ". Start a new revision or a minor edit first.";

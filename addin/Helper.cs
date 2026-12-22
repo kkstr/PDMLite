@@ -44,6 +44,14 @@ namespace PdmLite
             return items;
         }
 
+        public string[] Texts(string name)
+        {
+            List<string> texts = new List<string>();
+            IEnumerable values = Get(name) as IEnumerable;
+            if (values != null) foreach (object value in values) texts.Add(Convert.ToString(value));
+            return texts.ToArray();
+        }
+
         public Answer Part(string name) { return new Answer(Get(name)); }
     }
 

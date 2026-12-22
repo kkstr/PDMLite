@@ -5,7 +5,7 @@ SOLIDWORKS add-in. The owner, k, is an automotive mechanical design engineer who
 so PDM and CAD terms need no explaining, but software choices do.
 
 **Current stage: all five build steps have a first version, and the vault folder in File Explorer.** The server runs in WSL on
-k's PC and the add-in is installed. k still has to try the Explorer folder. `docs/next-steps.md` lists what is left. The Rust code is in `crates/` (see `crates/README.md`): `vault` is the
+k's PC and the add-in is installed. k still has to try the Explorer folder and renaming. `docs/next-steps.md` lists what is left. The Rust code is in `crates/` (see `crates/README.md`): `vault` is the
 core library, `pdm` the command line, `server` the server with its API and web page, `helper` the Windows helper for
 the add-in and the Explorer folder, and `working` the rules for local copies that `pdm` and the helper share. The C# add-in is in `addin/`. The
 first trial add-in, in `trial/solidworks-addin`, has done its job.

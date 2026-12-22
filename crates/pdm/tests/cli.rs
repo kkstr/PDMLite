@@ -249,6 +249,15 @@ fn a_part_goes_through_the_workflow() {
     ok(dir, &["move", "P.SLDPRT", "Projects/Bracket"]);
     let list = ok(dir, &["list"]);
     assert_eq!(list.trim(), "Projects/Bracket/P.SLDPRT  v1  Released rev 1");
+    refused(
+        dir,
+        &["rename", "P.SLDPRT", "P.txt"],
+        "can't change the type",
+    );
+    ok(dir, &["rename", "P.SLDPRT", "Q.SLDPRT"]);
+    assert!(ok(dir, &["log"]).contains("Q.SLDPRT  was P.SLDPRT"));
+    refused(dir, &["retire", "P.SLDPRT"], "is now called \"Q.SLDPRT\"");
+    ok(dir, &["rename", "Q.SLDPRT", "P.SLDPRT"]);
     ok(dir, &["retire", "P.SLDPRT"]);
     ok(dir, &["reinstate", "P.SLDPRT"]);
 }

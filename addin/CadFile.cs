@@ -111,11 +111,19 @@ namespace PdmLite
         }
 
         /// <summary>The files that a saved file uses directly. It need not be open.</summary>
-        public static List<string> Dependencies(ISldWorks sw, string file)
+        public static List<string> Dependencies(ISldWorks sw, string file) { return Used(sw, file, false, true); }
+
+        /// <summary>The same, at every level.</summary>
+        public static List<string> AllDependencies(ISldWorks sw, string file) { return Used(sw, file, true, true); }
+
+        /// <summary>The paths written in the file itself, whether or not there is anything at them.</summary>
+        public static List<string> StoredPaths(ISldWorks sw, string file) { return Used(sw, file, false, false); }
+
+        static List<string> Used(ISldWorks sw, string file, bool allLevels, bool search)
         {
             List<string> used = new List<string>();
             // SOLIDWORKS returns name, path, name, path, and so on.
-            List<string> pairs = Strings(sw.GetDocumentDependencies2(file, false, true, false));
+            List<string> pairs = Strings(sw.GetDocumentDependencies2(file, allLevels, search, false));
             for (int i = 1; i < pairs.Count; i += 2)
                 // A caret marks a virtual component, which is stored inside the assembly itself.
                 if (!Path.GetFileName(pairs[i]).Contains("^")) used.Add(pairs[i]);

@@ -1,0 +1,224 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using SolidWorks.Interop.sldworks;
+
+namespace PdmLite
+{
+    /// <summary>What the user is asked before a file is renamed or moved, and the answers.</summary>
+    public class RelocationQuestion
+    {
+        readonly Answer _about;
+
+        public RelocationQuestion(Answer about)
+        {
+            _about = about;
+            NewName = FileName;
+            Folder = OldFolder;
+            WithDrawing = Drawing != "";
+        }
+
+        public string FileName { get { return _about.Part("file").Text("name"); } }
+        public string OldFolder { get { return _about.Part("file").Text("folder"); } }
+        /// <summary>The drawing with the same name, or an empty text.</summary>
+        public string Drawing { get { return _about.Part("drawing").Text("name"); } }
+        public string[] Folders { get { return _about.Texts("folders"); } }
+
+        /// <summary>The answers. The name includes the file type.</summary>
+        public string NewName, Folder;
+        public bool WithDrawing;
+
+        static bool Same(string a, string b) { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
+
+        /// <summary>The folder as the vault writes it.</summary>
+        static string Clean(string folder)
+        {
+            return string.Join("/", folder.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries).Select(p => p.Trim()));
+        }
+
+        /// <summary>What to ask of the vault. Empty if nothing changes.</summary>
+        public List<object> Moves()
+        {
+            List<object> moves = new List<object>();
+            string folder = Clean(Folder);
+            if (NewName != FileName || folder != OldFolder) moves.Add(new { name = FileName, new_name = NewName, folder = folder });
+            if (moves.Count > 0 && WithDrawing && Drawing != "")
+                moves.Add(new { name = Drawing, new_name = Path.GetFileNameWithoutExtension(NewName) + Path.GetExtension(Drawing), folder = folder });
+            return moves;
+        }
+
+        /// <summary>The files whose content has to follow.</summary>
+        public List<Answer> Users()
+        {
+            List<Answer> users = new List<Answer>();
+            // To Windows, a change between upper and lower case is no change.
+            if (Same(NewName, FileName) && Same(Clean(Folder), OldFolder)) return users;
+            users.AddRange(_about.List("users"));
+            if (WithDrawing)
+                foreach (Answer user in _about.List("drawing_users"))
+                    if (!users.Any(known => known.Text("name") == user.Text("name"))) users.Add(user);
+            return users;
+        }
+    }
+
+    /// <summary>
+    /// Renames and moves files in the vault, together with the paths inside the assemblies and drawings that use them. Those
+    /// are changed in fresh copies, so until the vault accepts everything at once, nothing has changed anywhere.
+    /// </summary>
+    class Relocator
+    {
+        class Window { public string Path; public bool WasActive; }
+        class Step { public string From, To; }
+
+        readonly ISldWorks _sw;
+        readonly Helper _helper;
+        readonly IUser _user;
+        readonly Func<string, IModelDoc2> _open;
+
+        /// <param name="sw">SOLIDWORKS, or null if it isn't running and no SOLIDWORKS file has to change.</param>
+        /// <param name="open">Opens a file in SOLIDWORKS.</param>
+        public Relocator(ISldWorks sw, Helper helper, IUser user, Func<string, IModelDoc2> open)
+        {
+            _sw = sw;
+            _helper = helper;
+            _user = user;
+            _open = open;
+        }
+
+        /// <param name="held">Files checked out here. They aren't in the vault as they are now, so they are changed in place.</param>
+        public void Run(List<object> moves, IEnumerable<string> held)
+        {
+            Answer prepared = _helper.Send(new { moves = moves }, "prepare-relocation");
+            string staging = prepared.Text("staging");
+            List<string> notes = new List<string>();
+            try
+            {
+                List<Step> steps = prepared.List("moves").ConvertAll(m => new Step { From = m.Text("from"), To = m.Text("to") });
+                List<Answer> users = prepared.List("users");
+                HashSet<string> affected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (Step step in steps) affected.Add(step.From);
+                foreach (Answer user in users) affected.Add(user.Text("path"));
+
+                List<Window> closed = new List<Window>();
+                bool done = false;
+                try
+                {
+                    if (_sw != null) Close(affected, closed);
+                    List<object> changed = new List<object>();
+                    foreach (Answer user in users)
+                    {
+                        string copy = user.Text("copy");
+                        if (VaultActions.IsCadFile(copy)) Repoint(copy, steps);
+                        changed.Add(new { name = user.Text("name"), version = user.Number("version"), copy = copy });
+                    }
+                    Answer answer = _helper.Send(new { moves = moves, users = changed }, "relocate");
+                    done = true;
+                    notes.AddRange(answer.Texts("problems"));
+                    foreach (string path in held)
+                    {
+                        try { Repoint(path, steps); }
+                        catch (VaultException ex) { notes.Add(ex.Message); }
+                    }
+                }
+                finally { Reopen(closed, done ? steps : new List<Step>(), notes); }
+            }
+            finally
+            {
+                // Only holds copies of what is in the vault.
+                try { Directory.Delete(staging, true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            if (notes.Count > 0)
+                _user.Tell("The vault is up to date, but not everything on this computer is:\n\n" + string.Join("\n", notes));
+        }
+
+        /// <summary>Changes the paths stored in a closed file, and reads them back to be sure.</summary>
+        void Repoint(string file, List<Step> steps)
+        {
+            string name = Path.GetFileName(file);
+            foreach (string used in CadFile.StoredPaths(_sw, file))
+            {
+                Step step = StepFor(used, steps);
+                if (step != null && !Same(used, step.To)) _sw.ReplaceReferencedDocument(file, used, step.To);
+            }
+            foreach (string used in CadFile.StoredPaths(_sw, file))
+            {
+                Step step = StepFor(used, steps);
+                if (step != null && !Same(used, step.To))
+                    throw new VaultException("SOLIDWORKS could not change the path of " + Path.GetFileName(used) + " in " + name + ".");
+            }
+        }
+
+        /// <summary>By name alone, because names are unique in the vault and the file may have been stored elsewhere once.</summary>
+        static Step StepFor(string used, List<Step> steps)
+        {
+            return steps.Find(step => Same(Path.GetFileName(step.From), Path.GetFileName(used)));
+        }
+
+        static bool Same(string a, string b) { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
+
+        List<IModelDoc2> Loaded()
+        {
+            Array docs = _sw.GetDocuments() as Array;
+            return docs == null ? new List<IModelDoc2>() : docs.Cast<IModelDoc2>().ToList();
+        }
+
+        /// <summary>
+        /// Closes the affected files and everything open that uses them, because SOLIDWORKS holds on to files by their path.
+        /// </summary>
+        void Close(HashSet<string> affected, List<Window> closed)
+        {
+            List<IModelDoc2> loaded = Loaded();
+            if (!loaded.Any(doc => affected.Contains(doc.GetPathName()))) return;
+            List<IModelDoc2> involved = loaded.Where(doc => affected.Contains(doc.GetPathName()) ||
+                (doc.GetPathName() != "" && CadFile.AllDependencies(_sw, doc.GetPathName()).Any(affected.Contains))).ToList();
+
+            List<IModelDoc2> changed = involved.Where(doc => doc.GetSaveFlag()).ToList();
+            List<string> unsaved = Names(changed.Where(doc => !doc.IsOpenedReadOnly()));
+            if (unsaved.Count > 0) throw new VaultException("Save or close these first: " + string.Join(", ", unsaved) + ".");
+            List<string> lost = Names(changed);
+            // SOLIDWORKS also says this of files it only rebuilt.
+            if (lost.Count > 0 && !_user.Confirm("These have to be closed and opened again: " + string.Join(", ", lost) + ".\n\nSOLIDWORKS " +
+                "has changes in them that can't be saved, because they aren't checked out. If you made changes that matter, cancel."))
+                throw new VaultException("Nothing was renamed or moved.");
+
+            IModelDoc2 active = _sw.ActiveDoc as IModelDoc2;
+            string front = active == null ? "" : active.GetPathName();
+            foreach (IModelDoc2 doc in involved.Where(doc => doc.Visible))
+                closed.Add(new Window { Path = doc.GetPathName(), WasActive = Same(doc.GetPathName(), front) });
+            // What uses a file has to go first. A file that is still used only loses its window.
+            foreach (string path in closed.Select(w => w.Path).OrderBy(p => FileStatus.KindOf(p) == "part"))
+            {
+                IModelDoc2 doc = _sw.GetOpenDocumentByName(path) as IModelDoc2;
+                if (doc != null) _sw.CloseDoc(doc.GetTitle());
+            }
+            List<string> left = Names(Loaded().Where(doc => affected.Contains(doc.GetPathName())));
+            if (left.Count > 0)
+                throw new VaultException("Something open in SOLIDWORKS still uses " + string.Join(", ", left) + ". Close it first. Nothing was renamed or moved.");
+        }
+
+        static List<string> Names(IEnumerable<IModelDoc2> docs)
+        {
+            return docs.Select(doc => Path.GetFileName(doc.GetPathName())).ToList();
+        }
+
+        void Reopen(List<Window> closed, List<Step> steps, List<string> notes)
+        {
+            // The one that was in front goes last, so that it ends up there again.
+            foreach (Window window in closed.OrderBy(w => w.WasActive))
+            {
+                Step step = steps.Find(s => Same(s.From, window.Path));
+                string path = step == null ? window.Path : step.To;
+                try
+                {
+                    int errors = 0;
+                    IModelDoc2 doc = _sw.GetOpenDocumentByName(path) as IModelDoc2 ?? _open(path);
+                    _sw.ActivateDoc3(doc.GetTitle(), false, 1, ref errors);
+                }
+                catch (VaultException ex) { notes.Add(ex.Message); }
+            }
+        }
+    }
+}

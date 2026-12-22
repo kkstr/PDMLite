@@ -88,6 +88,15 @@ pub fn place(
     Ok(path)
 }
 
+/// Renames or moves a local copy, which stays read-only.
+pub fn rename(from: &Path, to: &Path) -> Result<()> {
+    // The File Explorer folder refuses to let go of files that are read-only.
+    set_writable(from, true)?;
+    let moved = fs::rename(from, to).with_context(|| format!("moving it to {}", to.display()));
+    set_writable(if moved.is_ok() { to } else { from }, false)?;
+    moved
+}
+
 /// Like SOLIDWORKS PDM, a file is read-only unless it is checked out here.
 pub fn set_writable(path: &Path, writable: bool) -> Result<()> {
     let change = || {

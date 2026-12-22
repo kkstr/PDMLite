@@ -294,6 +294,93 @@ fn an_overview_covers_many_files_at_once() {
 }
 
 #[test]
+fn a_renamed_part_takes_its_assembly_along() {
+    let s = start();
+    s.write("PC", "Old.SLDPRT", "part");
+    s.write("PC", "Old.SLDDRW", "drawing of Old");
+    s.write("PC", "A.SLDASM", "asm with Old");
+    s.check_in("PC", "Old.SLDPRT", &[], json!({}));
+    s.check_in("PC", "Old.SLDDRW", &["Old.SLDPRT"], json!({}));
+    s.check_in("PC", "A.SLDASM", &["Old.SLDPRT"], json!({}));
+    s.ask("LAPTOP", &["open", "A.SLDASM"], "");
+
+    let about = s.ask("PC", &["relocation", "old.sldprt"], "")["ok"].clone();
+    assert_eq!(about["file"]["name"], "Old.SLDPRT");
+    assert_eq!(about["drawing"]["name"], "Old.SLDDRW");
+    assert_eq!(about["folders"], json!([""]));
+    let names = |list: &Value| -> Vec<Value> {
+        let list = list.as_array().unwrap().iter();
+        list.map(|item| item["name"].clone()).collect()
+    };
+    assert_eq!(names(&about["users"]), ["A.SLDASM", "Old.SLDDRW"]);
+
+    let moves = json!([
+        {"name": "Old.SLDPRT", "new_name": "Nytt.SLDPRT", "folder": "Jigs/Drill"},
+        {"name": "Old.SLDDRW", "new_name": "Nytt.SLDDRW", "folder": "Jigs/Drill"},
+    ]);
+    let request = json!({ "moves": moves }).to_string();
+    let prepare = || s.ask("PC", &["prepare-relocation"], &request);
+
+    // Work in progress stops it, and is all named at once.
+    s.on("PC", &["check-out"], "Old.SLDPRT");
+    working::set_writable(&s.folder("PC").join("A.SLDASM"), true).unwrap();
+    s.write("PC", "A.SLDASM", "changed");
+    refused(&prepare(), "Old.SLDPRT is checked out by k on PC\n");
+    refused(&prepare(), "A.SLDASM has changes that are not in the vault");
+    s.on("PC", &["undo-check-out"], "Old.SLDPRT");
+    s.write("PC", "A.SLDASM", "asm with Old");
+    working::set_writable(&s.folder("PC").join("A.SLDASM"), false).unwrap();
+
+    let prepared = prepare()["ok"].clone();
+    let new = s.folder("PC").join("Jigs").join("Drill");
+    assert_eq!(prepared["moves"][0]["to"], json!(new.join("Nytt.SLDPRT")));
+    assert_eq!(names(&prepared["users"]), ["A.SLDASM", "Old.SLDDRW"]);
+    let mut users = Vec::new();
+    for user in prepared["users"].as_array().unwrap() {
+        // What SOLIDWORKS does to the paths inside the files.
+        let copy = user["copy"].as_str().unwrap();
+        let text = fs::read_to_string(copy).unwrap();
+        fs::write(copy, text.replace("Old", "Nytt")).unwrap();
+        users.push(json!({"name": user["name"], "version": user["version"], "copy": copy}));
+    }
+    let request = json!({"moves": moves, "users": users}).to_string();
+    let done = s.ask("PC", &["relocate"], &request);
+    assert_eq!(done["ok"]["problems"], json!([]), "{done}");
+    assert_eq!(done["ok"]["path"], json!(new.join("Nytt.SLDPRT")));
+    fs::remove_dir_all(prepared["staging"].as_str().unwrap()).unwrap();
+
+    // Everything on this computer followed, and is what the vault has.
+    assert!(!s.folder("PC").join("Old.SLDPRT").exists());
+    for (file, content) in [
+        ("Jigs/Drill/Nytt.SLDPRT", "part"),
+        ("Jigs/Drill/Nytt.SLDDRW", "drawing of Nytt"),
+        ("A.SLDASM", "asm with Nytt"),
+    ] {
+        assert_eq!(s.read("PC", file), content);
+        assert!(read_only(&s.folder("PC").join(file)));
+        let version = s.on("PC", &["status"], file)["ok"].clone();
+        assert_eq!(version["local_version"], version["file"]["latest_version"]);
+    }
+    let used = s.vault().references("A.SLDASM", None).unwrap();
+    assert_eq!(
+        (used[0].name.as_str(), used[0].quantity),
+        ("Nytt.SLDPRT", 2)
+    );
+
+    // The other computer gets the new names, and can't check in under the old one.
+    let opened = s.ask("LAPTOP", &["open", "A.SLDASM"], "");
+    assert_eq!(opened["ok"]["fetched"], 2, "{opened}");
+    assert_eq!(s.read("LAPTOP", "Jigs/Drill/Nytt.SLDPRT"), "part");
+    let old = s.folder("LAPTOP").join("Old.SLDPRT");
+    let row = s.ask("LAPTOP", &["overview"], &json!([old]).to_string())["ok"][0].clone();
+    assert_eq!(row["file"]["name"], "Nytt.SLDPRT");
+    refused(
+        &s.on("LAPTOP", &["check-out"], "Old.SLDPRT"),
+        "is now called",
+    );
+}
+
+#[test]
 fn unsaved_work_is_never_overwritten() {
     let s = start();
     s.write("PC", "P.SLDPRT", "one");

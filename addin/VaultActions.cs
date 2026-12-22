@@ -34,6 +34,8 @@ namespace PdmLite
         bool Confirm(string question);
         /// <summary>Lets the user tick files. Returns false if the user cancels.</summary>
         bool Ask(FileQuestion question);
+        /// <summary>Asks for a new name and folder. Returns false if the user cancels.</summary>
+        bool AskName(RelocationQuestion question);
         /// <summary>Returns the name of a file in the vault, or null if the user cancels.</summary>
         string PickFile(Helper helper);
     }
@@ -121,7 +123,9 @@ namespace PdmLite
             foreach (FileStatus status in Statuses(chosen))
                 if (status.Refusal(action) != null) throw new VaultException(status.Refusal(action));
             if (action == "get-latest") { GetLatest(chosen); return; }
-            if (action == "check-in" && _sw == null && chosen.Any(IsCadFile) && !StartSolidWorks(chosen[0])) return;
+            if (action == "rename") { Rename(chosen); return; }
+            // Only SOLIDWORKS can read the properties and the list of parts.
+            if (action == "check-in" && _sw == null && chosen.Any(IsCadFile) && !StartSolidWorks("read the properties of " + Path.GetFileName(chosen[0]))) return;
 
             FileQuestion question = Question(action, chosen);
             // Checking out a single file loses nothing, so it needs no question.
@@ -305,10 +309,24 @@ namespace PdmLite
             finally { _sw.CloseDoc(doc.GetTitle()); }
         }
 
-        bool StartSolidWorks(string path)
+        void Rename(IList<string> chosen)
         {
-            // Only SOLIDWORKS can read the properties and the list of parts.
-            if (_start == null || !_user.Confirm("SOLIDWORKS has to read the properties of " + Path.GetFileName(path) +
+            if (chosen.Count > 1) throw new VaultException("Rename or move one file at a time.");
+            Answer about = _helper.Run("relocation", Path.GetFileName(chosen[0]));
+            RelocationQuestion question = new RelocationQuestion(about);
+            if (!_user.AskName(question)) return;
+            List<object> moves = question.Moves();
+            if (moves.Count == 0) return;
+            List<Answer> users = question.Users();
+            string[] held = users.Count == 0 && !IsCadFile(chosen[0]) ? new string[0] : about.Texts("held").Where(IsCadFile).ToArray();
+            bool needed = held.Length > 0 || users.Any(user => IsCadFile(user.Text("name")));
+            if (_sw == null && needed && !StartSolidWorks("change the paths in the files that use " + question.FileName)) return;
+            new Relocator(_sw, _helper, _user, OpenDocument).Run(moves, held);
+        }
+
+        bool StartSolidWorks(string purpose)
+        {
+            if (_start == null || !_user.Confirm("SOLIDWORKS has to " + purpose +
                 " first. It will start in the background, which can take a minute.")) return false;
             _sw = _start();
             _started = true;

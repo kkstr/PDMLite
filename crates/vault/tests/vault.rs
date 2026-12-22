@@ -6,7 +6,10 @@ use std::sync::Barrier;
 use rusqlite::Connection;
 use rusqlite::types::Value;
 use tempfile::TempDir;
-use vault::{Action, Actor, CheckIn, Checksum, Error, Reference, State, Vault, Version};
+use vault::{
+    Action, Actor, CheckIn, Checksum, Error, FileInfo, Move, Reference, Relocation, State, Update,
+    Vault, Version,
+};
 
 struct Fixture {
     dir: TempDir,
@@ -60,6 +63,7 @@ impl Fixture {
         .unwrap();
         v.change_state(&pc(), "Empty.txt", Action::Release).unwrap();
         v.move_to(&pc(), "Empty.txt", "Notes").unwrap();
+        relocate(v, &[("Empty.txt", "Blank.txt", "Notes")], &[]).unwrap();
         v.check_out(&laptop(), "Part.SLDPRT").unwrap();
     }
 }
@@ -125,6 +129,31 @@ fn used(vault: &Vault, name: &str, number: u32) -> Vec<(String, u32, u32)> {
     used.into_iter()
         .map(|u| (u.name, u.version, u.quantity))
         .collect()
+}
+
+/// Renames and moves, given as name, new name and folder, with new content for what uses them.
+fn relocate(
+    vault: &Vault,
+    moves: &[(&str, &str, &str)],
+    updates: &[(&str, u32, &str)],
+) -> vault::Result<Vec<FileInfo>> {
+    let moves = moves.iter().map(|&(name, new_name, folder)| Move {
+        name: name.into(),
+        new_name: new_name.into(),
+        folder: folder.into(),
+    });
+    let content: String = updates.iter().map(|&(_, _, content)| content).collect();
+    let updates = updates.iter().map(|&(name, version, content)| Update {
+        name: name.into(),
+        version,
+        checksum: Checksum::of(content.as_bytes()).unwrap().0,
+        size: content.len() as u64,
+    });
+    let change = Relocation {
+        moves: moves.collect(),
+        updates: updates.collect(),
+    };
+    vault.relocate(&pc(), &change, content.as_bytes())
 }
 
 /// Every row of every table, read without going through the vault code.
@@ -433,6 +462,8 @@ fn the_database_refuses_to_rewrite_history() {
         "DELETE FROM revisions",
         "UPDATE card_values SET value = 'x'",
         "DELETE FROM card_values",
+        "UPDATE former_names SET name = 'x'",
+        "DELETE FROM former_names",
     ] {
         let error = db.execute(sql, []).unwrap_err().to_string();
         assert!(error.contains("never changed"), "{sql}: {error}");
@@ -587,7 +618,7 @@ fn deleting_hides_a_file_and_loses_nothing() {
 
     v.delete(&pc(), "asm.sldasm").unwrap();
     v.delete(&pc(), "Part.SLDPRT").unwrap();
-    assert_eq!(names(v.files().unwrap()), ["Empty.txt"]);
+    assert_eq!(names(v.files().unwrap()), ["Blank.txt"]);
     assert_eq!(
         names(v.deleted_files().unwrap()),
         ["Asm.SLDASM", "Part.SLDPRT"]
@@ -682,7 +713,8 @@ fn a_version_1_vault_and_backup_are_upgraded() {
                  ('p', 'P.SLDPRT', 'p.sldprt'), ('a', 'A.SLDASM', 'a.sldasm');
              INSERT INTO versions (file_id, number, checksum, size, comment, user, computer)
                  VALUES (1, 1, '{sum}', 3, 'made in v1', 'k', 'PC'),
-                     (2, 1, '{sum}', 3, '', 'k', 'PC'), (3, 1, '{sum}', 3, '', 'k', 'PC');"
+                     (2, 1, '{sum}', 3, '', 'k', 'PC'), (3, 1, '{sum}', 3, '', 'k', 'PC');
+             INSERT INTO version_references VALUES (3, 2, 4);"
         ))
         .unwrap();
     }
@@ -699,9 +731,247 @@ fn a_version_1_vault_and_backup_are_upgraded() {
         v.add(&pc(), "New.SLDPRT", &b"new"[..], &comment(""))
             .unwrap();
         assert_eq!(number("New.SLDPRT").unwrap(), "P-00003");
+        relocate(&v, &[("P.SLDPRT", "Q.SLDPRT", "")], &[("A.SLDASM", 1, "q")]).unwrap();
+        assert_eq!(names(&v, "A.SLDASM", 1), ["A.SLDASM", "P.SLDPRT"]);
+        assert_eq!(names(&v, "A.SLDASM", 2), ["A.SLDASM", "Q.SLDPRT"]);
         assert_eq!(v.file("Old.txt").unwrap().state, State::InWork);
         assert!(v.verify().unwrap().problems.is_empty());
     }
+}
+
+/// The names under which a version and all it uses are fetched.
+fn names(vault: &Vault, name: &str, number: u32) -> Vec<String> {
+    let files = vault.with_references(name, Some(number)).unwrap();
+    files.into_iter().map(|(name, _)| name).collect()
+}
+
+#[test]
+fn renaming_updates_what_uses_a_file_and_keeps_its_history() {
+    let f = fixture();
+    let v = &f.vault;
+    let first = CheckIn {
+        references: Some(Vec::new()),
+        ..card(&[("Material", "Steel")])
+    };
+    v.add(&pc(), "Part.SLDPRT", &b"part"[..], &first).unwrap();
+    let mut sub = uses(&[("Part.SLDPRT", None, 4)]);
+    sub.card.insert("Description".into(), "Sub".into());
+    v.add(&pc(), "Sub.SLDASM", &b"sub"[..], &sub).unwrap();
+    let top = uses(&[("Part.SLDPRT", None, 1), ("Sub.SLDASM", None, 2)]);
+    v.add(&pc(), "Top.SLDASM", &b"top"[..], &top).unwrap();
+    let outer = uses(&[("Top.SLDASM", None, 1)]);
+    v.add(&pc(), "Outer.SLDASM", &b"outer"[..], &outer).unwrap();
+    for name in ["Part.SLDPRT", "Sub.SLDASM", "Top.SLDASM"] {
+        v.change_state(&pc(), name, Action::Release).unwrap();
+    }
+    let uid = v.file("Part.SLDPRT").unwrap().uid;
+    let users: Vec<_> = v.users("Part.SLDPRT").unwrap();
+    let users: Vec<_> = users.into_iter().map(|user| user.name).collect();
+    assert_eq!(users, ["Sub.SLDASM", "Top.SLDASM"]);
+
+    // The part and one of the assemblies that use it get new names in one go.
+    let moved = relocate(
+        v,
+        &[
+            ("part.sldprt", "Bærearm.SLDPRT", "Projects"),
+            ("Sub.SLDASM", "Frame.SLDASM", ""),
+        ],
+        &[("Top.SLDASM", 1, "new top"), ("Sub.SLDASM", 1, "new sub")],
+    )
+    .unwrap();
+    assert_eq!(moved[0].name, "Bærearm.SLDPRT");
+    assert_eq!(moved[0].uid, uid);
+    assert_eq!(moved[0].folder, "Projects");
+    assert_eq!(moved[0].former_names, ["Part.SLDPRT"]);
+    assert_eq!(moved[0].latest_version, 1);
+    assert_eq!(content(v, "Top.SLDASM", 2), b"new top");
+    assert_eq!(content(v, "Frame.SLDASM", 2), b"new sub");
+
+    // The new versions belong together, and carry over the card, the state and the release.
+    let part = ("Bærearm.SLDPRT".to_owned(), 1, 4);
+    assert_eq!(used(v, "Frame.SLDASM", 2), [part]);
+    let sub = ("Frame.SLDASM".to_owned(), 2, 2);
+    assert!(used(v, "Top.SLDASM", 2).contains(&sub));
+    let card = v.card("Frame.SLDASM", None).unwrap();
+    assert_eq!(card.fields["Description"], "Sub");
+    assert_eq!(card.released.unwrap().revision, 0);
+    let top = v.file("Top.SLDASM").unwrap();
+    assert_eq!((top.state, top.revision), (State::Released, Some(0)));
+    let comment = &v.version("Top.SLDASM", None).unwrap().comment;
+    assert!(
+        comment.contains("Part.SLDPRT was renamed to Bærearm.SLDPRT"),
+        "{comment}"
+    );
+
+    // What didn't use the part directly needs no new version, and can still be released.
+    assert_eq!(v.file("Outer.SLDASM").unwrap().latest_version, 1);
+    v.change_state(&pc(), "Outer.SLDASM", Action::Release)
+        .unwrap();
+
+    // Old versions still come with the names that their content asks for.
+    let sorted = |name, number| {
+        let mut names = names(v, name, number);
+        names.sort();
+        names
+    };
+    assert_eq!(
+        sorted("Top.SLDASM", 1),
+        ["Part.SLDPRT", "Sub.SLDASM", "Top.SLDASM"]
+    );
+    assert_eq!(
+        sorted("Top.SLDASM", 2),
+        ["Bærearm.SLDPRT", "Frame.SLDASM", "Top.SLDASM"]
+    );
+
+    // The old name still leads to the file, but only for looking.
+    assert_eq!(v.file("PART.sldprt").unwrap().uid, uid);
+    assert_eq!(v.history("Part.SLDPRT").unwrap().len(), 1);
+    let renamed = |result: vault::Result<_>| matches!(result, Err(Error::Renamed { current, .. }) if current == "Bærearm.SLDPRT");
+    assert!(renamed(v.check_out(&pc(), "Part.SLDPRT")));
+    assert!(renamed(v.add(&pc(), "Part.SLDPRT", &b"x"[..], &first)));
+    let stale = uses(&[("Part.SLDPRT", None, 1)]);
+    assert!(renamed(v.add(&pc(), "X.SLDASM", &b"x"[..], &stale)));
+
+    let log = v.log(0).unwrap();
+    let was = |action| {
+        let entry = log.iter().find(|entry| entry.action == action).unwrap();
+        (entry.file_name.as_str(), entry.was.as_deref())
+    };
+    assert_eq!(was("rename"), ("Bærearm.SLDPRT", Some("Part.SLDPRT")));
+    assert_eq!(was("move"), ("Bærearm.SLDPRT", Some("")));
+
+    // It can have its old name back.
+    let updates = [("Top.SLDASM", 2, "top 3"), ("Frame.SLDASM", 2, "frame 3")];
+    let back = relocate(
+        v,
+        &[("Bærearm.SLDPRT", "Part.SLDPRT", "Projects")],
+        &updates,
+    )
+    .unwrap();
+    assert_eq!(back[0].former_names, ["Bærearm.SLDPRT"]);
+    assert!(v.verify().unwrap().problems.is_empty());
+}
+
+#[test]
+fn a_refused_rename_changes_nothing() {
+    let f = fixture();
+    let v = &f.vault;
+    f.fill();
+    v.undo_check_out(&laptop(), "Part.SLDPRT", false).unwrap();
+    v.add(&pc(), "Free.SLDPRT", &b"free"[..], &comment(""))
+        .unwrap();
+    v.add(&pc(), "Gone.SLDPRT", &b"gone"[..], &comment(""))
+        .unwrap();
+    v.delete(&pc(), "Gone.SLDPRT").unwrap();
+    let before = dump(&f.path("vault").join("vault.db"));
+
+    let part = |new_name| [("Part.SLDPRT", new_name, "")];
+    let asm = [("Asm.SLDASM", 2, "new")];
+    let refused = |moves: &[(&str, &str, &str)], updates: &[(&str, u32, &str)]| {
+        let error = relocate(v, moves, updates).unwrap_err();
+        assert_eq!(dump(&f.path("vault").join("vault.db")), before, "{error}");
+        error
+    };
+    use Error::*;
+    assert!(
+        matches!(refused(&part("New.SLDPRT"), &[]), NeedsUpdates { users, .. } if users == ["Asm.SLDASM"])
+    );
+    assert!(matches!(
+        refused(&[("Part.SLDPRT", "Part.SLDPRT", "Elsewhere")], &[]),
+        NeedsUpdates { .. }
+    ));
+    assert!(matches!(
+        v.move_to(&pc(), "Part.SLDPRT", "Elsewhere"),
+        Err(NeedsUpdates { .. })
+    ));
+    let stale = [("Asm.SLDASM", 1, "new")];
+    assert!(matches!(refused(&part("New.SLDPRT"), &stale), Outdated(_)));
+    let needless = [("Asm.SLDASM", 2, "new"), ("Free.SLDPRT", 1, "x")];
+    assert!(matches!(
+        refused(&part("New.SLDPRT"), &needless),
+        Outdated(_)
+    ));
+    let twice = [asm[0], asm[0]];
+    assert!(matches!(
+        refused(&part("New.SLDPRT"), &twice),
+        ListedTwice(_)
+    ));
+    assert!(matches!(refused(&part("free.sldprt"), &asm), NameTaken(_)));
+    assert!(matches!(refused(&part("Gone.SLDPRT"), &asm), Deleted(_)));
+    let blank = [("Free.SLDPRT", "Empty.txt", "")];
+    assert!(matches!(refused(&blank, &[]), TypeChanged(_)));
+    assert!(matches!(
+        refused(&part("a/b.SLDPRT"), &asm),
+        InvalidName { .. }
+    ));
+    let clash = [
+        ("Part.SLDPRT", "Same.SLDPRT", ""),
+        ("Free.SLDPRT", "same.sldprt", ""),
+    ];
+    assert!(matches!(refused(&clash, &asm), ListedTwice(_)));
+
+    // Content that arrives damaged, or stops early.
+    let change = Relocation {
+        moves: vec![Move {
+            name: "Part.SLDPRT".into(),
+            new_name: "New.SLDPRT".into(),
+            folder: String::new(),
+        }],
+        updates: vec![Update {
+            name: "Asm.SLDASM".into(),
+            version: 2,
+            checksum: Checksum::of(&b"whole"[..]).unwrap().0,
+            size: 5,
+        }],
+    };
+    for bad in ["who", "wrong"] {
+        assert!(matches!(
+            v.relocate(&pc(), &change, bad.as_bytes()),
+            Err(ChecksumMismatch { .. })
+        ));
+    }
+    assert_eq!(dump(&f.path("vault").join("vault.db")), before);
+
+    // Neither the file nor what uses it may be checked out, by anyone.
+    for name in ["Part.SLDPRT", "Asm.SLDASM"] {
+        v.check_out(&pc(), name).unwrap();
+        assert!(matches!(
+            relocate(v, &part("New.SLDPRT"), &asm),
+            Err(CheckedOut { .. })
+        ));
+        v.undo_check_out(&pc(), name, false).unwrap();
+    }
+
+    // A change of case needs no updates, because Windows sees the same name.
+    relocate(v, &part("PART.SLDPRT"), &[]).unwrap();
+    assert_eq!(v.file("Part.SLDPRT").unwrap().name, "PART.SLDPRT");
+    assert!(v.file("Part.SLDPRT").unwrap().former_names.is_empty());
+
+    // A former name stays reserved.
+    relocate(v, &[("Free.SLDPRT", "Taken.SLDPRT", "")], &[]).unwrap();
+    assert!(matches!(
+        relocate(v, &part("Free.SLDPRT"), &asm),
+        Err(Renamed { .. })
+    ));
+}
+
+#[test]
+fn deleted_assemblies_are_updated_too() {
+    let f = fixture();
+    let v = &f.vault;
+    v.add(&pc(), "P.SLDPRT", &b"p"[..], &comment("")).unwrap();
+    let asm = uses(&[("P.SLDPRT", None, 1)]);
+    v.add(&pc(), "A.SLDASM", &b"a"[..], &asm).unwrap();
+    v.delete(&pc(), "A.SLDASM").unwrap();
+    let moves = [("P.SLDPRT", "Q.SLDPRT", "")];
+    assert!(matches!(
+        relocate(v, &moves, &[]),
+        Err(Error::NeedsUpdates { .. })
+    ));
+    relocate(v, &moves, &[("A.SLDASM", 1, "b")]).unwrap();
+    assert!(v.file("A.SLDASM").unwrap().deleted);
+    v.recover(&pc(), "A.SLDASM").unwrap();
+    assert_eq!(names(v, "A.SLDASM", 2), ["A.SLDASM", "Q.SLDPRT"]);
 }
 
 /// Takes a new file to a state, using only allowed moves.

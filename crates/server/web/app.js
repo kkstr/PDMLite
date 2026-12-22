@@ -97,7 +97,8 @@ async function showDeleted() {
 
 async function showLog() {
   const log = await load("/log");
-  const rows = log.reverse().slice(0, 500).map((entry) => row(fixed(time(entry.at)), entry.action.replaceAll("_", " "),
+  const rows = log.reverse().slice(0, 500).map((entry) => row(fixed(time(entry.at)), entry.action.replaceAll("_", " ")
+      + (entry.was == null ? "" : entry.action === "rename" ? " from " + entry.was : " from /" + entry.was),
     fileLink(entry.file_name, entry.version), fixed(entry.version ? "v" + entry.version : ""),
     `${entry.user} on ${entry.computer}`));
   return [el("h1", {}, "Changes"), el("p", { className: "quiet" }, "Newest first, up to 500."),

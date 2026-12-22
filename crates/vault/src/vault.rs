@@ -9,8 +9,8 @@ use crate::db::{Db, Tx};
 use crate::error::{Error, IoContext, Result};
 use crate::store::{Store, sync_dir};
 use crate::{
-    Action, Actor, Card, CheckIn, Checksum, FileInfo, KeyInfo, LogEntry, Reference, Revision,
-    State, UsedVersion, Version, card, name,
+    Action, Actor, Card, CheckIn, Checksum, FileInfo, KeyInfo, LogEntry, Reference, Relocation,
+    Revision, State, UsedVersion, Version, card, name,
 };
 
 const DATABASE: &str = "vault.db";
@@ -65,14 +65,7 @@ impl Vault {
         name::check(name)?;
         let key = name::key(name);
         let allowed = |tx: &Tx| {
-            if let Some((_, taken)) = tx.file(&key)? {
-                // A deleted file keeps its name, so that recovering it can never fail.
-                return Err(if taken.deleted {
-                    Error::Deleted(taken.name)
-                } else {
-                    Error::NameTaken(taken.name)
-                });
-            }
+            require_unused(tx, name)?;
             let mut card = BTreeMap::new();
             card::apply(&mut card, &details.card)?;
             let references = details.references.as_deref().unwrap_or_default();
@@ -119,7 +112,7 @@ impl Vault {
         details: &CheckIn,
     ) -> Result<Version> {
         let allowed = |tx: &Tx| {
-            let (file, name) = find(tx, name)?;
+            let (file, name) = find_present(tx, name)?;
             require_checkout(tx, actor, file, &name)?;
             let (latest_id, latest) = find_version(tx, file, &name, None)?;
             let references = match &details.references {
@@ -225,34 +218,90 @@ impl Vault {
         })
     }
 
-    /// Shows a file under another folder. Folders are only for browsing: they exist while something
-    /// is in them, and don't affect names or references. Returns the folder as stored.
+    /// Moves a file that nothing uses to another folder. Folders exist while something is in them.
+    /// Returns the folder as stored.
     pub fn move_to(&self, actor: &Actor, name: &str, folder: &str) -> Result<String> {
-        let mut parts: Vec<String> = folder
-            .split(['/', '\\'])
-            .filter(|part| !part.is_empty())
-            .map(str::to_owned)
-            .collect();
-        for part in &parts {
-            name::check(part)?;
-        }
         self.db.write(|tx| {
-            let (file, _) = find_live(tx, name)?;
-            // Keep the spelling of folders that already exist, so "projects" joins "Projects".
-            let key = |parts: &[String]| name::key(&parts.join("/"));
-            for other in tx.files(false)?.into_iter().chain(tx.files(true)?) {
-                let other: Vec<String> = other.folder.split('/').map(str::to_owned).collect();
-                for depth in (1..=parts.len().min(other.len())).rev() {
-                    if key(&parts[..depth]) == key(&other[..depth]) {
-                        parts[..depth].clone_from_slice(&other[..depth]);
-                        break;
-                    }
+            let (file, name) = find_live(tx, name)?;
+            let folder = folder_as_stored(tx, folder)?;
+            let old = info(tx, &name)?.folder;
+            if name::key(&folder) != name::key(&old) {
+                let users = tx.current_users(file)?;
+                if !users.is_empty() {
+                    return Err(Error::NeedsUpdates {
+                        name,
+                        users: users.into_iter().map(|user| user.name).collect(),
+                    });
                 }
             }
-            let folder = parts.join("/");
-            tx.set_folder(file, &folder)?;
-            tx.insert_log(actor, "move", file, None)?;
+            if folder != old {
+                tx.set_folder(file, &folder)?;
+                tx.insert_log_was(actor, "move", file, &old)?;
+            }
             Ok(folder)
+        })
+    }
+
+    /// Every file, deleted or not, whose latest version uses this one.
+    pub fn users(&self, name: &str) -> Result<Vec<FileInfo>> {
+        self.db.read(|tx| tx.current_users(find(tx, name)?.0))
+    }
+
+    /// Renames and moves files, and stores a new version of everything that uses them, all or
+    /// nothing. `content` holds the new content of each update, one after the other. The new
+    /// versions keep the data card, the state and any release of the version they replace.
+    pub fn relocate(
+        &self,
+        actor: &Actor,
+        change: &Relocation,
+        mut content: impl Read,
+    ) -> Result<Vec<FileInfo>> {
+        // Checked twice for the same reason as in `add`.
+        self.db.read(|tx| plan(tx, change))?;
+        let mut stored = Vec::new();
+        for update in &change.updates {
+            let content = content.by_ref().take(update.size);
+            stored.push(self.store.insert(content, Some(&update.checksum))?);
+        }
+        self.db.write(|tx| {
+            let plan = plan(tx, change)?;
+            let mut comments = Vec::new();
+            for step in &plan.moves {
+                let old = &step.old;
+                if step.name != old.name {
+                    tx.rename(step.file, &step.name, &name::key(&step.name))?;
+                    tx.insert_log_was(actor, "rename", step.file, &old.name)?;
+                    comments.push(format!("{} was renamed to {}", old.name, step.name));
+                }
+                if step.folder != old.folder {
+                    tx.set_folder(step.file, &step.folder)?;
+                    tx.insert_log_was(actor, "move", step.file, &old.folder)?;
+                    comments.push(format!("{} was moved to /{}", step.name, step.folder));
+                }
+            }
+
+            let comment = comments.join("; ");
+            // From the version replaced to the new one. A version that used one of the others that
+            // are replaced here goes on to use its replacement, so that the new versions fit together.
+            let mut replaced = HashMap::new();
+            for (update, stored) in plan.updates.iter().zip(stored) {
+                let number = update.number + 1;
+                let id = tx.insert_version(update.file, number, stored, &comment, actor)?;
+                replaced.insert(update.version, id);
+            }
+            for update in &plan.updates {
+                let id = replaced[&update.version];
+                for (child, _, quantity) in tx.reference_rows(update.version)? {
+                    tx.insert_reference(id, *replaced.get(&child).unwrap_or(&child), quantity)?;
+                }
+                tx.insert_card(id, &tx.card(update.version)?)?;
+                let released = tx.revisions(update.file)?;
+                if let Some(released) = released.iter().find(|r| r.version == update.number) {
+                    tx.insert_revision(update.file, released.revision, id, actor)?;
+                }
+                tx.insert_log(actor, "update_references", update.file, Some(id))?;
+            }
+            plan.moves.iter().map(|m| info(tx, &m.name)).collect()
         })
     }
 
@@ -265,7 +314,9 @@ impl Vault {
             if !tx.revisions(file)?.is_empty() {
                 return Err(Error::EverReleased(name));
             }
-            if let Some(parent) = tx.current_user(file)? {
+            let users = tx.current_users(file)?;
+            if let Some(parent) = users.into_iter().find(|user| !user.deleted) {
+                let parent = parent.name;
                 return Err(Error::StillUsed { name, parent });
             }
             tx.set_deleted(file, true)?;
@@ -321,16 +372,15 @@ impl Vault {
         self.db.read(|tx| tx.files(true))
     }
 
-    /// A file's name as stored, who has it checked out, and whether it is deleted.
+    /// A file's name as stored, who has it checked out, and whether it is deleted. Like everything
+    /// that only looks, this also finds a file by a name it had before.
     pub fn file(&self, name: &str) -> Result<FileInfo> {
-        self.db
-            .read(|tx| tx.file(&name::key(name)))?
-            .map(|(_, info)| info)
-            .ok_or_else(|| Error::NoSuchFile(name.to_owned()))
+        self.db.read(|tx| info(tx, &find(tx, name)?.1))
     }
 
     /// Everything needed to open a version: the version itself first, then all it was built from,
-    /// at every level. Refused if two versions of one file would be needed.
+    /// at every level. Refused if two versions of one file would be needed. The names are the ones
+    /// that the content asks for, which for a renamed file can be a name it had before.
     pub fn with_references(
         &self,
         name: &str,
@@ -339,27 +389,28 @@ impl Vault {
         self.db.read(|tx| {
             let (file, name) = find(tx, name)?;
             let (id, version) = find_version(tx, file, &name, number)?;
-            let mut ids = vec![id];
+            let mut rows = vec![(id, file)];
             let mut found = vec![(name, version)];
             let mut next = 0;
-            while next < ids.len() {
-                for used in tx.references(ids[next])? {
-                    let known = found.iter().find(|(name, _)| *name == used.name);
-                    match known {
-                        Some((_, known)) if known.number == used.version => {}
-                        Some((_, known)) => {
-                            return Err(Error::MixedVersions {
-                                name: used.name,
-                                first: known.number.min(used.version),
-                                second: known.number.max(used.version),
-                            });
-                        }
-                        None => {
-                            let (file, name) = find(tx, &used.name)?;
-                            let (id, version) = find_version(tx, file, &name, Some(used.version))?;
-                            ids.push(id);
-                            found.push((name, version));
-                        }
+            while next < rows.len() {
+                for (id, name, _) in tx.reference_rows(rows[next].0)? {
+                    let (file, version) = tx.version_row(id)?;
+                    let known = rows.iter().position(|&(_, known)| known == file);
+                    if let Some(at) = known
+                        && rows[at].0 != id
+                    {
+                        let known = found[at].1.number;
+                        return Err(Error::MixedVersions {
+                            name,
+                            first: known.min(version.number),
+                            second: known.max(version.number),
+                        });
+                    }
+                    // The same version can be needed under two names, by parents of different age.
+                    let same = |other: &str| name::key(other) == name::key(&name);
+                    if !found.iter().any(|(other, _)| same(other)) {
+                        rows.push((id, file));
+                        found.push((name, version));
                     }
                 }
                 next += 1;
@@ -473,16 +524,158 @@ impl Vault {
     }
 }
 
+/// Finds a file by its name, or by a name it had before. Returns the name it has now.
 fn find(tx: &Tx, name: &str) -> Result<(i64, String)> {
-    tx.file(&name::key(name))?
-        .map(|(id, file)| (id, file.name))
-        .ok_or_else(|| Error::NoSuchFile(name.to_owned()))
+    match find_present(tx, name) {
+        Err(Error::Renamed { current, .. }) => find_present(tx, &current),
+        other => other,
+    }
+}
+
+/// Like `find`, but refuses names that are no longer in use.
+fn find_present(tx: &Tx, name: &str) -> Result<(i64, String)> {
+    let key = name::key(name);
+    if let Some((id, file)) = tx.file(&key)? {
+        return Ok((id, file.name));
+    }
+    let name = name.to_owned();
+    Err(match tx.renamed(&key)? {
+        Some(current) => Error::Renamed { name, current },
+        None => Error::NoSuchFile(name),
+    })
+}
+
+/// Refuses a name that a file has, or ever had.
+fn require_unused(tx: &Tx, name: &str) -> Result<()> {
+    match find_present(tx, name) {
+        Err(Error::NoSuchFile(_)) => Ok(()),
+        Err(e) => Err(e),
+        // A deleted file keeps its name, so that recovering it can never fail.
+        Ok((_, taken)) if info(tx, &taken)?.deleted => Err(Error::Deleted(taken)),
+        Ok((_, taken)) => Err(Error::NameTaken(taken)),
+    }
 }
 
 fn info(tx: &Tx, name: &str) -> Result<FileInfo> {
     tx.file(&name::key(name))?
         .map(|(_, info)| info)
         .ok_or_else(|| Error::NoSuchFile(name.to_owned()))
+}
+
+/// Checks a folder, and keeps the spelling of folders that already exist, so that "projects" joins
+/// "Projects".
+fn folder_as_stored(tx: &Tx, folder: &str) -> Result<String> {
+    let mut parts: Vec<String> = folder
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect();
+    for part in &parts {
+        name::check(part)?;
+    }
+    let key = |parts: &[String]| name::key(&parts.join("/"));
+    for other in tx.files(false)?.into_iter().chain(tx.files(true)?) {
+        let other: Vec<String> = other.folder.split('/').map(str::to_owned).collect();
+        for depth in (1..=parts.len().min(other.len())).rev() {
+            if key(&parts[..depth]) == key(&other[..depth]) {
+                parts[..depth].clone_from_slice(&other[..depth]);
+                break;
+            }
+        }
+    }
+    Ok(parts.join("/"))
+}
+
+/// What a relocation comes down to, once everything about it has been checked.
+struct Plan {
+    moves: Vec<PlannedMove>,
+    /// In the same order as in the request.
+    updates: Vec<PlannedUpdate>,
+}
+
+struct PlannedMove {
+    file: i64,
+    old: FileInfo,
+    name: String,
+    folder: String,
+}
+
+struct PlannedUpdate {
+    file: i64,
+    /// The row and number of the version that is replaced.
+    version: i64,
+    number: u32,
+}
+
+fn plan(tx: &Tx, change: &Relocation) -> Result<Plan> {
+    let extension = |name: &str| name::key(name.rsplit_once('.').map_or("", |(_, end)| end));
+    let mut moves: Vec<PlannedMove> = Vec::new();
+    // Files whose content has to change, with one of the reasons why.
+    let mut users: Vec<(String, String)> = Vec::new();
+    for step in &change.moves {
+        let (file, name) = find_live(tx, &step.name)?;
+        if moves.iter().any(|other| other.file == file) {
+            return Err(Error::ListedTwice(name));
+        }
+        require_free(tx, file, &name)?;
+        name::check(&step.new_name)?;
+        if extension(&step.new_name) != extension(&name) {
+            return Err(Error::TypeChanged(name));
+        }
+        let key = name::key(&step.new_name);
+        if moves.iter().any(|other| name::key(&other.name) == key) {
+            return Err(Error::ListedTwice(step.new_name.clone()));
+        }
+        match require_unused(tx, &step.new_name) {
+            // Its own name, now or before.
+            Err(Error::NameTaken(owner) | Error::Renamed { current: owner, .. })
+                if owner == name => {}
+            other => other?,
+        }
+        let old = info(tx, &name)?;
+        let folder = folder_as_stored(tx, &step.folder)?;
+        // Windows sees no difference between upper and lower case, so neither do the references.
+        if key != name::key(&name) || name::key(&folder) != name::key(&old.folder) {
+            let found = tx.current_users(file)?;
+            users.extend(found.into_iter().map(|user| (user.name, name.clone())));
+        }
+        moves.push(PlannedMove {
+            file,
+            old,
+            name: step.new_name.clone(),
+            folder,
+        });
+    }
+
+    let mut updates: Vec<PlannedUpdate> = Vec::new();
+    let mut updated = Vec::new();
+    for update in &change.updates {
+        // Deleted files are updated too, so that they still work once they are recovered.
+        let (file, name) = find_present(tx, &update.name)?;
+        require_free(tx, file, &name)?;
+        let (version, latest) = find_version(tx, file, &name, None)?;
+        if latest.number != update.version || !users.iter().any(|(user, _)| *user == name) {
+            return Err(Error::Outdated(name));
+        }
+        if updated.contains(&name) {
+            return Err(Error::ListedTwice(name));
+        }
+        updated.push(name);
+        updates.push(PlannedUpdate {
+            file,
+            version,
+            number: latest.number,
+        });
+    }
+    users.retain(|(user, _)| !updated.contains(user));
+    if let Some((_, name)) = users.first().cloned() {
+        users.retain(|(_, used)| *used == name);
+        return Err(Error::NeedsUpdates {
+            name,
+            users: users.into_iter().map(|(user, _)| user).collect(),
+        });
+    }
+    Ok(Plan { moves, updates })
 }
 
 /// A release must only rest on released parts, in the very versions that were released.
@@ -512,13 +705,13 @@ fn require_released_references(tx: &Tx, name: &str, version: i64) -> Result<()> 
     }
 }
 
-/// Like `find`, for changes and new references, which a deleted file can't take part in.
+/// Like `find_present`, for changes and new references, which a deleted file can't take part in.
 fn find_live(tx: &Tx, name: &str) -> Result<(i64, String)> {
-    match tx.file(&name::key(name))? {
-        None => Err(Error::NoSuchFile(name.to_owned())),
-        Some((_, file)) if file.deleted => Err(Error::Deleted(file.name)),
-        Some((id, file)) => Ok((id, file.name)),
+    let (id, name) = find_present(tx, name)?;
+    if info(tx, &name)?.deleted {
+        return Err(Error::Deleted(name));
     }
+    Ok((id, name))
 }
 
 fn require_free(tx: &Tx, file: i64, name: &str) -> Result<()> {

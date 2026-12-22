@@ -13,6 +13,18 @@ pub enum Error {
     NameTaken(String),
     #[error("there is no file called \"{0}\" in the vault")]
     NoSuchFile(String),
+    #[error("\"{name}\" is now called \"{current}\"")]
+    Renamed { name: String, current: String },
+    #[error("\"{0}\" is listed more than once")]
+    ListedTwice(String),
+    #[error("a new name can't change the type of \"{0}\"")]
+    TypeChanged(String),
+    #[error(
+        "\"{name}\" is used by {}, which must be updated at the same time; rename or move it from SOLIDWORKS or File Explorer", users.join(", ")
+    )]
+    NeedsUpdates { name: String, users: Vec<String> },
+    #[error("\"{0}\" changed in the vault meanwhile; nothing was renamed or moved, so try again")]
+    Outdated(String),
     #[error("\"{0}\" has been deleted; recover it first")]
     Deleted(String),
     #[error("\"{0}\" is not deleted")]
