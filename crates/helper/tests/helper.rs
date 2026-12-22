@@ -241,6 +241,59 @@ fn the_working_revision_is_the_one_a_release_will_give() {
 }
 
 #[test]
+fn an_overview_covers_many_files_at_once() {
+    let s = start();
+    for file in ["P.SLDPRT", "Q.SLDPRT", "A.SLDASM", "New.SLDPRT"] {
+        s.write("PC", file, file);
+    }
+    s.check_in("PC", "P.SLDPRT", &[], json!({"Material": "S355"}));
+    s.check_in("PC", "Q.SLDPRT", &[], json!({}));
+    s.check_in("PC", "A.SLDASM", &["P.SLDPRT"], json!({}));
+    s.on("PC", &["check-out"], "P.SLDPRT");
+    s.write("PC", "P.SLDPRT", "changed");
+
+    let folder = s.folder("PC");
+    let names = [
+        "A.SLDASM",
+        "P.SLDPRT",
+        "New.SLDPRT",
+        "Q.SLDPRT",
+        "Gone.SLDPRT",
+    ];
+    let paths: Vec<_> = names.iter().map(|name| folder.join(name)).collect();
+    let rows = s.ask("PC", &["overview"], &json!(paths).to_string())["ok"].clone();
+    let column = |name: &str| -> Vec<Value> {
+        let rows = rows.as_array().unwrap().iter();
+        rows.map(|row| row[name].clone()).collect()
+    };
+    assert_eq!(
+        json!(column("in_vault")),
+        json!([true, true, false, true, false])
+    );
+    assert_eq!(
+        json!(column("held_here")),
+        json!([false, true, null, false, null])
+    );
+    assert_eq!(
+        json!(column("local_version")),
+        json!([1, null, null, 1, null])
+    );
+    assert_eq!(
+        json!(column("missing")),
+        json!([false, false, false, false, true])
+    );
+
+    let details = s.ask("PC", &["details", "P.SLDPRT"], "")["ok"].clone();
+    assert_eq!(details["card"]["fields"]["Material"], "S355");
+    assert_eq!(details["versions"][0]["number"], 1);
+    assert_eq!(details["where_used"][0]["name"], "A.SLDASM");
+    refused(
+        &s.ask("PC", &["details", "New.SLDPRT"], ""),
+        "not in the vault",
+    );
+}
+
+#[test]
 fn unsaved_work_is_never_overwritten() {
     let s = start();
     s.write("PC", "P.SLDPRT", "one");

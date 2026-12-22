@@ -1,7 +1,6 @@
 // PDMLite add-in. Written in C# 5 so that the compiler built into Windows can build it.
 using System;
 using System.Collections.Generic;
-using System.Drawing;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -12,7 +11,7 @@ using SolidWorks.Interop.swpublished;
 
 namespace PdmLite
 {
-    /// <summary>Loads into SOLIDWORKS and adds the PDMLite menu and side panel.</summary>
+    /// <summary>Loads into SOLIDWORKS and adds the PDMLite menu, toolbar tab and side panel.</summary>
     [ComVisible(true)]
     [Guid(AddinGuid)]
     [ProgId("PdmLite.Addin")]
@@ -73,44 +72,77 @@ namespace PdmLite
             return true;
         }
 
+        /// <summary>The menu and the toolbar tab. An icon's number is its place in Icons.Commands.</summary>
+        static readonly string[] Items =
+        {
+            "Check out", "CheckOut", "check-out", "Check in", "CheckIn", "check-in",
+            "Undo check-out", "UndoCheckOut", "undo-check-out", "Get latest version", "GetLatest", "get-latest",
+            "Release", "Release", "release", "New revision", "NewRevision", "new-revision",
+            "Minor edit", "MinorEdit", "minor-edit", "Finish minor edit", "FinishMinorEdit", "finish-minor-edit",
+            "Retire", "Retire", "retire", "Reinstate", "Reinstate", "reinstate",
+            "Open from vault", "OpenFromVault", "open", "Show in File Explorer", "ShowInExplorer", "show",
+            "Refresh", "RefreshPanel", "refresh", "Settings", "Settings", "settings"
+        };
+
         void AddMenu()
         {
             int errors = 0;
             ICommandGroup group = _commands.CreateCommandGroup2(CommandGroupId, "PDMLite", "PDMLite", "PDMLite", -1, true, ref errors);
             if (group == null) throw new InvalidOperationException("SOLIDWORKS refused the menu, code " + errors + ".");
+            string folder = Path.Combine(Path.GetTempPath(), "PDMLite icons");
+            int[] sizes = { 20, 32, 40, 64, 96, 128 };
+            group.IconList = Icons.Save(folder, "commands", Icons.Commands, sizes);
+            group.MainIconList = Icons.Save(folder, "main", new[] { "vault" }, sizes);
             group.HasMenu = true;
-            group.HasToolbar = false;
+            group.HasToolbar = true;
             group.ShowInDocumentType =
                 (int)swDocTemplateTypes_e.swDocTemplateTypeNONE | (int)swDocTemplateTypes_e.swDocTemplateTypePART |
                 (int)swDocTemplateTypes_e.swDocTemplateTypeASSEMBLY | (int)swDocTemplateTypes_e.swDocTemplateTypeDRAWING;
-            string[] items =
+            Dictionary<string, int> places = new Dictionary<string, int>();
+            for (int i = 0; i < Items.Length; i += 3)
             {
-                "Open from vault...", "OpenFromVault", "Check out", "CheckOut", "Check in...", "CheckIn",
-                "Undo check-out", "UndoCheckOut", "Release", "Release", "New revision", "NewRevision",
-                "Minor edit", "MinorEdit", "Finish minor edit", "FinishMinorEdit", "Retire", "Retire",
-                "Reinstate", "Reinstate", "Settings...", "Settings"
-            };
-            for (int i = 0; i < items.Length; i += 2)
-                group.AddCommandItem2(items[i], -1, items[i], items[i], -1, items[i + 1], "", i / 2 + 1,
-                    (int)swCommandItemType_e.swMenuItem);
+                int icon = Array.IndexOf(Icons.Commands, Items[i + 2]);
+                // SOLIDWORKS asks CanX whether to grey out the button for X.
+                string enable = Items[i + 2] == "open" || Items[i + 2] == "refresh" || Items[i + 2] == "settings" ? "" : "Can" + Items[i + 1];
+                places[Items[i + 2]] = group.AddCommandItem2(Items[i], -1, Items[i], Items[i], icon < 0 ? Array.IndexOf(Icons.Commands, "release") : icon,
+                    Items[i + 1], enable, i / 3 + 1, (int)(swCommandItemType_e.swMenuItem | swCommandItemType_e.swToolbarItem));
+            }
             if (!group.Activate()) throw new InvalidOperationException("SOLIDWORKS did not show the menu.");
+
+            foreach (int type in new[] { (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY, (int)swDocumentTypes_e.swDocDRAWING })
+            {
+                // Made again each time, because one kept from an older PDMLite would hold the wrong buttons.
+                CommandTab tab = _commands.GetCommandTab(type, "PDMLite");
+                if (tab != null) _commands.RemoveCommandTab(tab);
+                tab = _commands.AddCommandTab(type, "PDMLite");
+                if (tab == null) continue; // The menu has everything too.
+                AddButtons(group, places, tab, true, "check-out", "check-in", "undo-check-out", "get-latest");
+                AddButtons(group, places, tab, true, "release", "new-revision", "minor-edit", "finish-minor-edit");
+                AddButtons(group, places, tab, false, "open", "show", "refresh");
+            }
+        }
+
+        static void AddButtons(ICommandGroup group, Dictionary<string, int> places, CommandTab tab, bool large, params string[] commands)
+        {
+            int[] ids = new int[commands.Length], styles = new int[commands.Length];
+            for (int i = 0; i < commands.Length; i++)
+            {
+                ids[i] = group.get_CommandID(places[commands[i]]);
+                styles[i] = (int)(large ? swCommandTabButtonTextDisplay_e.swCommandTabButton_TextBelow
+                    : swCommandTabButtonTextDisplay_e.swCommandTabButton_TextHorizontal);
+            }
+            tab.AddCommandTabBox().AddCommands(ids, styles);
         }
 
         void AddPanel()
         {
             try
             {
-                _pane = _sw.CreateTaskpaneView2(DrawIcon(), "PDMLite");
-                _panel = new SidePanel(_helper);
-                _panel.AddButton("Open from vault...", OpenFromVault);
-                _panel.AddButton("Check out", CheckOut);
-                _panel.AddButton("Check in...", CheckIn);
-                _panel.AddButton("Undo check-out", UndoCheckOut);
-                _panel.AddButton("Release", Release);
-                _panel.AddButton("New revision", NewRevision);
-                _panel.AddButton("Minor edit", MinorEdit);
-                _panel.AddButton("Finish minor edit", FinishMinorEdit);
-                _panel.AddButton("Refresh", delegate { Refresh(); });
+                int[] sizes = { 20, 32, 40, 64, 96, 128 };
+                _pane = _sw.CreateTaskpaneView3(Icons.Save(Path.Combine(Path.GetTempPath(), "PDMLite icons"), "panel", new[] { "vault" }, sizes), "PDMLite");
+                object colours;
+                bool dark = _sw.GetInterfaceBrightnessThemeColors(out colours) == (int)swInterfaceBrightnessTheme_e.swInterfaceBrightnessTheme_Dark;
+                _panel = new SidePanel(_helper, dark, Command);
                 _pane.DisplayWindowFromHandlex64(_panel.Handle.ToInt64());
             }
             catch (Exception ex)
@@ -121,32 +153,29 @@ namespace PdmLite
             }
         }
 
-        static string DrawIcon()
-        {
-            string path = Path.Combine(Path.GetTempPath(), "pdmlite-panel.bmp");
-            using (Bitmap icon = new Bitmap(16, 18))
-            using (Graphics drawing = Graphics.FromImage(icon))
-            using (Font font = new Font("Segoe UI", 11, FontStyle.Bold, GraphicsUnit.Pixel))
-            {
-                drawing.Clear(Color.FromArgb(11, 95, 131));
-                drawing.DrawString("P", font, Brushes.White, 2, 1);
-                icon.Save(path, System.Drawing.Imaging.ImageFormat.Bmp);
-            }
-            return path;
-        }
-
         int Refresh()
         {
-            if (_panel != null) _panel.ShowFile(_actions.ActivePath());
+            if (_panel == null) return 0;
+            try
+            {
+                FileNode tree = _actions.ActiveTree();
+                _panel.ShowFiles(tree, tree == null ? new HashSet<string>() : _actions.Unsaved(PathsOf(tree)));
+            }
+            catch (Exception) { } // Called by SOLIDWORKS, and only the panel's content is at stake.
             return 0;
         }
 
-        int FileClosed(string name, int reason)
+        static List<string> PathsOf(FileNode tree)
         {
-            // The last file closing doesn't count as a change of active file.
-            if (_panel != null) _panel.BeginInvoke((Action)delegate { Refresh(); });
-            return 0;
+            List<string> paths = new List<string>();
+            foreach (FileNode file in tree.PartsFirst()) paths.Add(file.Path);
+            return paths;
         }
+
+        /// <summary>Waits until SOLIDWORKS is done with what it is telling us about.</summary>
+        void Later() { if (_panel != null) _panel.BeginInvoke((Action)delegate { Refresh(); }); }
+
+        int FileClosed(string name, int reason) { Later(); return 0; } // The last file closing isn't a change of active file.
 
         /// <summary>An exception must never escape into SOLIDWORKS.</summary>
         void Run(Action action)
@@ -156,20 +185,56 @@ namespace PdmLite
             catch (VaultException ex) { _dialogs.Tell(ex.Message); }
             catch (Exception ex) { _dialogs.Tell("Something went wrong inside PDMLite.\n\n" + ex); }
             Cursor.Current = Cursors.Default;
-            try { Refresh(); } catch (Exception) { } // Only the panel's text is at stake here.
+            Refresh();
         }
 
-        // SOLIDWORKS calls the methods below by name when a menu item is clicked.
-        public void OpenFromVault() { Run(_actions.OpenFromVault); }
-        public void CheckOut() { Run(_actions.CheckOut); }
-        public void CheckIn() { Run(_actions.CheckIn); }
-        public void UndoCheckOut() { Run(_actions.UndoCheckOut); }
-        public void Release() { Run(delegate { _actions.ChangeState("release"); }); }
-        public void NewRevision() { Run(delegate { _actions.ChangeState("new-revision"); }); }
-        public void MinorEdit() { Run(delegate { _actions.ChangeState("minor-edit"); }); }
-        public void FinishMinorEdit() { Run(delegate { _actions.ChangeState("finish-minor-edit"); }); }
-        public void Retire() { Run(delegate { _actions.ChangeState("retire"); }); }
-        public void Reinstate() { Run(delegate { _actions.ChangeState("reinstate"); }); }
-        public void Settings() { Run(delegate { _dialogs.EditSettings(_helper); }); }
+        /// <summary>A command from the panel or the toolbar, for the given files.</summary>
+        void Command(string command, IList<string> files)
+        {
+            Run(delegate
+            {
+                switch (command)
+                {
+                    case "refresh": break; // Every command ends with one.
+                    case "settings": _dialogs.EditSettings(_helper); break;
+                    case "open": _actions.OpenFromVault(); break;
+                    case "open-local": foreach (string file in files) _actions.Open(file); break;
+                    case "show": if (files.Count > 0) System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + files[0] + "\""); break;
+                    default: _actions.Do(command, files); break;
+                }
+            });
+        }
+
+        /// <summary>From the menu or toolbar. It works on what is selected in the panel, or else on the open file.</summary>
+        void Command(string command) { Command(command, _panel == null ? new string[0] : _panel.Selected()); }
+
+        int Can(string command) { return _panel == null || _panel.Possible(command) ? 1 : 0; }
+
+        // SOLIDWORKS calls the methods below by name: X when its button is clicked, and CanX to see if it should be greyed out.
+        public void CheckOut() { Command("check-out"); }
+        public void CheckIn() { Command("check-in"); }
+        public void UndoCheckOut() { Command("undo-check-out"); }
+        public void GetLatest() { Command("get-latest"); }
+        public void Release() { Command("release"); }
+        public void NewRevision() { Command("new-revision"); }
+        public void MinorEdit() { Command("minor-edit"); }
+        public void FinishMinorEdit() { Command("finish-minor-edit"); }
+        public void Retire() { Command("retire"); }
+        public void Reinstate() { Command("reinstate"); }
+        public void OpenFromVault() { Command("open"); }
+        public void ShowInExplorer() { Command("show"); }
+        public void RefreshPanel() { Command("refresh"); }
+        public void Settings() { Command("settings"); }
+        public int CanCheckOut() { return Can("check-out"); }
+        public int CanCheckIn() { return Can("check-in"); }
+        public int CanUndoCheckOut() { return Can("undo-check-out"); }
+        public int CanGetLatest() { return Can("get-latest"); }
+        public int CanRelease() { return Can("release"); }
+        public int CanNewRevision() { return Can("new-revision"); }
+        public int CanMinorEdit() { return Can("minor-edit"); }
+        public int CanFinishMinorEdit() { return Can("finish-minor-edit"); }
+        public int CanRetire() { return Can("retire"); }
+        public int CanReinstate() { return Can("reinstate"); }
+        public int CanShowInExplorer() { return _panel == null || _panel.Selected().Count > 0 ? 1 : 0; }
     }
 }

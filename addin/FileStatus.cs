@@ -1,0 +1,142 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+
+namespace PdmLite
+{
+    /// <summary>Where one local file stands against the vault, in the words the panel and dialogs use.</summary>
+    public class FileStatus
+    {
+        readonly Answer _row, _file, _checkout;
+
+        public FileStatus(string path, Answer row)
+        {
+            Path = path;
+            _row = row;
+            _file = row.Part("file");
+            _checkout = _file.Part("checkout");
+        }
+
+        public readonly string Path;
+        public string Name { get { return System.IO.Path.GetFileName(Path); } }
+        public bool InVault { get { return _row.Is("in_vault"); } }
+        public bool Missing { get { return _row.Is("missing"); } }
+        public bool HeldHere { get { return _row.Is("held_here"); } }
+        public bool HeldElsewhere { get { return !HeldHere && _file.Has("checkout"); } }
+        /// <summary>In SOLIDWORKS, but not saved yet. Set by whoever can ask SOLIDWORKS.</summary>
+        public bool Unsaved;
+        public bool Changed { get { return InVault && !Missing && (Unsaved || !_row.Has("local_version")); } }
+        public bool Old { get { return !Changed && _row.Has("local_version") && _row.Number("local_version") != Latest; } }
+        public int Latest { get { return _file.Number("latest_version"); } }
+        public string RawState { get { return _file.Text("state"); } }
+        public string Revision { get { return _file.Text("revision"); } }
+        public string PartNumber { get { return _file.Text("part_number"); } }
+
+        public string State { get { return InVault ? StateName(RawState) : Missing ? "Missing" : "Not in vault"; } }
+
+        public static string StateName(string state)
+        {
+            switch (state)
+            {
+                case "in_work": return "In Work";
+                case "released": return "Released";
+                case "minor_edit": return "Minor Edit";
+                case "obsolete": return "Obsolete";
+                default: return state;
+            }
+        }
+
+        /// <summary>Your version and the latest one, as SOLIDWORKS PDM writes it: 2/3.</summary>
+        public string Version
+        {
+            get
+            {
+                if (!InVault) return "-";
+                return (Missing ? "-" : _row.Has("local_version") ? _row.Text("local_version") : "edited") + "/" + Latest;
+            }
+        }
+
+        public string CheckedOutBy
+        {
+            get
+            {
+                if (HeldHere) return "You";
+                return HeldElsewhere ? _checkout.Text("user") + " on " + _checkout.Text("computer") : "";
+            }
+        }
+
+        public string Kind { get { return KindOf(Path); } }
+
+        public static string KindOf(string path)
+        {
+            switch (System.IO.Path.GetExtension(path).ToUpperInvariant())
+            {
+                case ".SLDPRT": return "part";
+                case ".SLDASM": return "assembly";
+                case ".SLDDRW": return "drawing";
+                default: return "other";
+            }
+        }
+
+        public string Badge
+        {
+            get
+            {
+                if (Missing) return "missing";
+                if (!InVault) return "new";
+                if (HeldHere) return "mine";
+                if (HeldElsewhere) return "other";
+                if (Changed) return "changed";
+                if (Old) return "old";
+                return RawState == "released" ? "released" : "";
+            }
+        }
+
+        /// <summary>What deserves attention, or an empty text.</summary>
+        public string Warning
+        {
+            get
+            {
+                if (Missing) return "The file is missing on this computer";
+                if (!InVault) return "Not in the vault yet";
+                if (HeldElsewhere) return "Checked out by " + CheckedOutBy;
+                if (Changed && !HeldHere) return "Changed without being checked out";
+                if (Old) return "There is a newer version in the vault";
+                return HeldHere && Changed ? "Changed since it was checked out" : "";
+            }
+        }
+
+        /// <summary>Why an action can't be done on this file, or null if it can.</summary>
+        public string Refusal(string action)
+        {
+            // Getting, checking out and letting go all work without a local copy.
+            if (Missing && (!InVault || (action != "get-latest" && action != "check-out" && action != "undo-check-out")))
+                return Name + " is missing on this computer.";
+            if (action == "check-in")
+                return !InVault || HeldHere ? null : Name + " is not checked out on this computer.";
+            if (!InVault) return Name + " is not in the vault yet. Check it in to add it.";
+            if (action == "get-latest") return null;
+            if (action == "undo-check-out") return HeldHere ? null : Name + " is not checked out on this computer.";
+            if (HeldHere || HeldElsewhere)
+                return Name + " is checked out by " + (HeldHere ? "you. Check it in first." : CheckedOutBy + ".");
+            if (action == "check-out")
+                return RawState == "in_work" || RawState == "minor_edit" ? null
+                    : Name + " is " + State + ". Start a new revision or a minor edit first.";
+            return StateActions(RawState).Contains(action) ? null : Name + " is " + State + ", so that isn't possible now.";
+        }
+
+        /// <summary>The ways out of a state, as charted in the spec.</summary>
+        public static string[] StateActions(string state)
+        {
+            switch (state)
+            {
+                case "in_work": return new[] { "release" };
+                case "released": return new[] { "new-revision", "minor-edit", "retire" };
+                case "minor_edit": return new[] { "finish-minor-edit" };
+                case "obsolete": return new[] { "reinstate" };
+                default: return new string[0];
+            }
+        }
+    }
+}

@@ -126,6 +126,11 @@ impl Client {
         self.need(name, &path)
     }
 
+    pub fn where_used(&self, name: &str, version: u32) -> Result<Vec<UsedVersion>> {
+        let path = format!("/files/{}/versions/{version}/where-used", encode(name));
+        self.need(name, &path)
+    }
+
     /// Runs an action that needs nothing but the file's name.
     pub fn act<T: DeserializeOwned>(&self, name: &str, action: &str) -> Result<T> {
         self.post(name, action, SendBody::none())

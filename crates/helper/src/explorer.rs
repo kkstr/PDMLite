@@ -206,6 +206,11 @@ fn local(path: &Path) -> Result<Local> {
     })
 }
 
+/// Which version a local file is, if Windows keeps track of it. Reads no content, so it is quick.
+pub fn tracked_version(path: &Path) -> Option<u32> {
+    Some(local(path).ok()?.identity?.version)
+}
+
 /// Everything about a file that decides what the folder shows.
 struct Known {
     latest: u32,

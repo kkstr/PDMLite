@@ -21,6 +21,7 @@ treated as agreed.
 | 2026-12-22 | Renaming waits for the SOLIDWORKS add-in. | Assemblies store their parts' file names, so SOLIDWORKS has to update them. See [next steps](next-steps.md#renaming-needs-solidworks). |
 | 2026-12-23 | Backups can wait, but there must be a way to connect them. | The server installs without them. `install.sh --backups FOLDER` turns them on later. Until then the vault is the only copy, so k keeps copies of any CAD file that matters. |
 | 2026-12-23 | The vault must be usable from Windows File Explorer, the way SOLIDWORKS PDM is. | The vault folder lists every file, downloads one when it is opened, and has the vault actions on the right-click menu. It sits under This PC, where a network drive would. |
+| 2026-12-23 | The add-in's interface should be like SOLIDWORKS PDM's. | A panel with the assembly's files, their versions and states, a toolbar tab, and dialogs that list every file they touch. |
 
 ## Found out by testing
 
@@ -30,6 +31,7 @@ treated as agreed.
 | 2026-12-22 | The trial's part, assembly and drawing went through check-in, backup and restore. | They came back byte-for-byte identical. |
 | 2026-12-23 | The daily-use add-in's code passed 33 checks in a hidden SOLIDWORKS 2026 against a temporary vault. | Check-in, check-out, release and open from vault work on a part, an assembly with two instances and a drawing. The menu, panel and installer were not part of that test. |
 | 2026-12-23 | The Explorer menu's actions passed the same hidden SOLIDWORKS test, on open and closed files. | Checking in a closed CAD file from Explorer reads its card. Starting SOLIDWORKS just for that was not part of the test. |
+| 2026-12-23 | The new add-in's actions passed in a hidden SOLIDWORKS: an assembly checked in and released with its parts, and an open file reloaded with a newer version. | Get latest can replace files that are open. The panel, tab and dialogs were only looked at with sample data, outside SOLIDWORKS. |
 
 ## Open: waiting on k
 
@@ -64,6 +66,9 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   program, `pdm-explorer`, runs in the background from sign-in. The add-in's working folder became the vault folder, with the
   vault's folders in it. Vault files can't be renamed, moved or deleted in Explorer unless checked out. Downloaded files are
   never updated by themselves.
+- Details Claude chose for the add-in's interface (2026-12-23): checking in an assembly offers its new and changed parts, and
+  releasing one offers the parts that aren't released yet, all ticked. Checking out a single file asks nothing. Get latest
+  reloads files that are open. The dialogs stay light even when SOLIDWORKS is dark.
 - Details Claude chose for the server (2026-12-23): backups at 02:30 keeping the newest 14, a damage check every Sunday, a
   backup before each upgrade, and warnings on the web page when one fails or is overdue. The encrypted cloud copy uses
   restic and is off until k picks a provider. Nothing about backups runs or warns until k connects them.

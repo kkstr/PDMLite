@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
-using System.Threading;
 using System.Windows.Forms;
 
 namespace PdmLite
@@ -19,23 +18,67 @@ namespace PdmLite
             return MessageBox.Show(question, Title, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK;
         }
 
-        public string AskComment(string title)
+        public bool Ask(FileQuestion question)
         {
-            using (Form form = NewForm(title, 420, 190))
+            bool many = question.Files.Count > 1;
+            using (Form form = NewForm(question.Title + (many ? "" : " " + question.Files[0].Status.Name), 640, question.AsksComment ? 430 : 330))
             {
-                TextBox comment = new TextBox { Multiline = true, Dock = DockStyle.Fill, AcceptsReturn = true };
-                form.Controls.Add(comment);
-                form.Controls.Add(new Label { Text = "What changed? (can be left blank)", Dock = DockStyle.Top, Height = 24 });
-                AddButtons(form, "Check in");
-                return form.ShowDialog() == DialogResult.OK ? comment.Text.Trim() : null;
+                form.FormBorderStyle = FormBorderStyle.Sizable;
+                form.MinimumSize = form.Size;
+                float scale = form.CreateGraphics().DpiX / 96f;
+                FileIcons icons = new FileIcons((int)(18 * scale));
+                ListView list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, CheckBoxes = true, SmallImageList = icons.List };
+                object[] columns = { "File", 240, "Version", 64, "State", 86, "Note", 210 };
+                for (int i = 0; i < columns.Length; i += 2) list.Columns.Add((string)columns[i], (int)((int)columns[i + 1] * scale));
+                foreach (FileChoice file in question.Files)
+                    list.Items.Add(new ListViewItem(new[] { file.Status.Name, file.Status.Version, file.Status.State,
+                        file.Status.InVault ? file.Status.Warning : "Will be added to the vault" })
+                        { Checked = file.Ticked, IndentCount = file.Depth, ImageKey = icons.For(file.Status.Kind, file.Status.Badge), ToolTipText = file.Path });
+                list.ShowItemToolTips = true;
+                form.Controls.Add(list);
+                new Theme(false).Apply(list);
+
+                TextBox comment = new TextBox { Multiline = true, Dock = DockStyle.Fill, AcceptsReturn = true, ScrollBars = ScrollBars.Vertical };
+                CheckBox keep = new CheckBox { Text = "Keep checked out", Dock = DockStyle.Bottom, Height = (int)(28 * scale) };
+                if (question.AsksComment)
+                {
+                    Panel below = new Panel { Dock = DockStyle.Bottom, Height = (int)(125 * scale), Padding = new Padding(0, 8, 0, 0) };
+                    below.Controls.Add(comment);
+                    below.Controls.Add(new Label { Text = "Comment (can be left blank)", Dock = DockStyle.Top, Height = (int)(20 * scale) });
+                    below.Controls.Add(keep);
+                    form.Controls.Add(below);
+                    form.Shown += delegate { comment.Focus(); };
+                }
+                if (question.Hint != "")
+                    form.Controls.Add(new Label { Text = question.Hint, Dock = DockStyle.Top, Height = (int)(38 * scale) });
+                Button ok = AddButtons(form, question.Button);
+                Action count = delegate
+                {
+                    int ticked = list.CheckedItems.Count;
+                    ok.Enabled = ticked > 0;
+                    ok.Text = question.Button + (many ? " (" + ticked + ")" : "");
+                };
+                list.ItemChecked += delegate { count(); };
+                count();
+                if (ShowForm(form) != DialogResult.OK) return false;
+                for (int i = 0; i < question.Files.Count; i++) question.Files[i].Ticked = list.Items[i].Checked;
+                question.Comment = comment.Text.Trim();
+                question.KeepCheckedOut = keep.Checked;
+                return true;
             }
         }
+
+        /// <summary>The test replaces this to look at a dialog without showing it.</summary>
+        public Func<Form, DialogResult> ShowForm = delegate(Form form) { return form.ShowDialog(); };
 
         public string PickFile(Helper helper)
         {
             using (Form form = NewForm("Open from vault", 560, 420))
             {
                 ListView list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false };
+                FileIcons icons = new FileIcons((int)(18 * form.CreateGraphics().DpiX / 96f));
+                list.SmallImageList = icons.List;
+                new Theme(false).Apply(list);
                 list.Columns.Add("Name", 230);
                 list.Columns.Add("Part number", 90);
                 list.Columns.Add("State", 90);
@@ -57,7 +100,7 @@ namespace PdmLite
                         list.Items.Clear();
                         foreach (Answer file in files)
                             list.Items.Add(new ListViewItem(new[] { file.Text("name"), file.Text("part_number"),
-                                file.Text("state").Replace('_', ' '), file.Text("folder") }));
+                                FileStatus.StateName(file.Text("state")), file.Text("folder") }) { ImageKey = icons.For(FileStatus.KindOf(file.Text("name")), "") });
                         if (list.Items.Count > 0) list.Items[0].Selected = true;
                     }
                     catch (VaultException ex) { Tell(ex.Message); }
@@ -68,7 +111,7 @@ namespace PdmLite
                 list.Enter += delegate { form.AcceptButton = open; };
                 list.DoubleClick += delegate { if (list.SelectedItems.Count > 0) form.DialogResult = DialogResult.OK; };
                 form.Shown += delegate { text.Focus(); find(null, null); };
-                bool chosen = form.ShowDialog() == DialogResult.OK && list.SelectedItems.Count > 0;
+                bool chosen = ShowForm(form) == DialogResult.OK && list.SelectedItems.Count > 0;
                 return chosen ? list.SelectedItems[0].Text : null;
             }
         }
@@ -116,7 +159,7 @@ namespace PdmLite
             return new Form
             {
                 Text = title, ClientSize = new Size(width, height), Padding = new Padding(10), Font = SystemFonts.MessageBoxFont,
-                StartPosition = FormStartPosition.CenterScreen, MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false,
+                StartPosition = FormStartPosition.CenterScreen, ShowIcon = false, MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false,
             };
         }
 
@@ -130,50 +173,6 @@ namespace PdmLite
             form.Controls.Add(panel);
             form.CancelButton = cancel;
             return ok;
-        }
-    }
-
-    /// <summary>The panel at the side of SOLIDWORKS: where the open file stands, and the buttons.</summary>
-    public class SidePanel : UserControl
-    {
-        readonly Helper _helper;
-        readonly Label _name = new Label { AutoSize = true, Font = new Font(SystemFonts.MessageBoxFont, FontStyle.Bold) };
-        readonly Label _status = new Label { AutoSize = true };
-        readonly FlowLayoutPanel _rows = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(8) };
-        int _turn;
-
-        public SidePanel(Helper helper)
-        {
-            _helper = helper;
-            Font = SystemFonts.MessageBoxFont;
-            BackColor = SystemColors.Window;
-            _rows.Controls.Add(_name);
-            _rows.Controls.Add(_status);
-            Controls.Add(_rows);
-        }
-
-        public void AddButton(string text, Action click)
-        {
-            Button button = new Button { Text = text, Width = 190, Height = 28 };
-            button.Click += delegate { click(); };
-            _rows.Controls.Add(button);
-        }
-
-        /// <summary>Asks in the background, so that a slow server never holds up SOLIDWORKS.</summary>
-        public void ShowFile(string path)
-        {
-            int turn = ++_turn;
-            _name.Text = path == null ? "No saved file open" : Path.GetFileName(path);
-            _status.Text = "";
-            if (path == null) return;
-            ThreadPool.QueueUserWorkItem(delegate
-            {
-                string text;
-                try { text = VaultActions.Describe(_helper, path); }
-                catch (Exception ex) { text = ex.Message; }
-                try { BeginInvoke((Action)delegate { if (turn == _turn) _status.Text = text; }); }
-                catch (InvalidOperationException) { } // The panel closed meanwhile.
-            });
         }
     }
 }

@@ -16,7 +16,21 @@ namespace PdmLite.Test
         public readonly List<string> Told = new List<string>();
         public void Tell(string message) { Told.Add(message); }
         public bool Confirm(string question) { return true; }
-        public string AskComment(string title) { return "From the test: Ø10 ±0.05"; }
+        /// <summary>What was asked last, before the answers.</summary>
+        public string Offered = "";
+        /// <summary>Names to leave out. The rest stays as it was proposed.</summary>
+        public string LeaveOut = "";
+        public bool Keep;
+
+        public bool Ask(FileQuestion question)
+        {
+            Offered = string.Join(", ", question.Files.ConvertAll(f => (f.Ticked ? "+" : "-") + f.Status.Name));
+            foreach (FileChoice file in question.Files) if (LeaveOut.Contains(file.Status.Name)) file.Ticked = false;
+            question.Comment = "From the test: Ø10 ±0.05";
+            question.KeepCheckedOut = Keep;
+            return true;
+        }
+
         public string PickFile(Helper helper) { return Pick; }
     }
 
@@ -68,29 +82,29 @@ namespace PdmLite.Test
             string assemblyPath = Path.Combine(folder, "Test assembly.SLDASM");
             string drawingPath = Path.Combine(folder, "Test drawing.SLDDRW");
 
-            Refused("Nothing open is explained", "Open a part", actions.CheckOut);
+            Refused("Nothing open is explained", "Open a part", delegate { actions.Do("check-out", null); });
             IModelDoc2 part = New(swUserPreferenceStringValue_e.swDefaultTemplatePart, 0);
-            Refused("An unsaved file is explained", "Save the file", actions.CheckIn);
+            Refused("An unsaved file is explained", "Save the file", delegate { actions.Do("check-in", null); });
             Block(part);
             CadFile file = new CadFile(_sw, part);
             file.WriteProperty("Description", "Bracket Ø10");
             SaveAs(part, partPath);
-            Refused("A file outside the vault can't be checked out", "not in the vault", actions.CheckOut);
+            Refused("A file outside the vault can't be checked out", "not in the vault", delegate { actions.Do("check-out", null); });
 
-            actions.CheckIn();
+            actions.Do("check-in", null);
             Answer status = helper.Run("status", partPath);
             Equal("The part is added", 1, status.Part("file").Number("latest_version"));
             Equal("The card is read from the part", "Bracket Ø10", status.Part("card").Part("fields").Text("Description"));
             Equal("The local copy matches", 1, status.Number("local_version"));
             Check("SOLIDWORKS now has it read-only", part.IsOpenedReadOnly(), "");
             Check("So has Windows", new FileInfo(partPath).IsReadOnly, "");
-            Refused("Check-in needs a check-out", "not checked out", actions.CheckIn);
+            Refused("Check-in needs a check-out", "not checked out", delegate { actions.Do("check-in", null); });
 
-            actions.CheckOut();
+            actions.Do("check-out", null);
             Check("Checked out, SOLIDWORKS has it editable", !part.IsOpenedReadOnly(), "");
             file.WriteProperty("Description", "Changed");
             file.WriteProperty("Material", "S355");
-            actions.CheckIn();
+            actions.Do("check-in", null);
             status = helper.Run("status", partPath);
             Equal("Checking in makes version 2", 2, status.Part("file").Number("latest_version"));
             Equal("The card follows the part", "Changed", status.Part("card").Part("fields").Text("Description"));
@@ -105,8 +119,12 @@ namespace PdmLite.Test
             Dictionary<string, int> used = new CadFile(_sw, assembly).ReadReferences();
             Check("The assembly uses the part twice", used.Count == 1 && used.ContainsKey(partPath) && used[partPath] == 2,
                 string.Join(", ", used));
-            actions.CheckIn();
-            Refused("An assembly isn't released on parts in work", "In Work", delegate { actions.ChangeState("release"); });
+            actions.Do("check-in", null);
+            user.LeaveOut = "Test part.SLDPRT";
+            Refused("An assembly isn't released on parts in work", "In Work", delegate { actions.Do("release", null); });
+            user.LeaveOut = "";
+            Equal("But its parts are offered with it", "+Test assembly.SLDASM, +Test part.SLDPRT", user.Offered);
+            Several(helper, user, actions, folder);
 
             IModelDoc2 drawing = New(swUserPreferenceStringValue_e.swDefaultTemplateDrawing, 0);
             // The view name is translated in some languages, so fall back to the current view.
@@ -116,24 +134,24 @@ namespace PdmLite.Test
             SaveAs(drawing, drawingPath);
             used = new CadFile(_sw, drawing).ReadReferences();
             Check("The drawing uses the part", used.Count == 1 && used.ContainsKey(partPath), string.Join(", ", used));
-            actions.CheckIn();
+            actions.Do("check-in", null);
             Equal("The drawing shows the part's number", "P-00001", helper.Run("status", drawingPath).Part("card").Text("part_number"));
 
             foreach (string path in new[] { partPath, assemblyPath, drawingPath })
             {
                 Activate(path);
-                actions.ChangeState("release");
+                actions.Do("release", null);
                 Equal("Released: " + Path.GetFileName(path), "released", helper.Run("status", path).Part("file").Text("state"));
             }
-            Refused("A released file can't be checked out", "Released", actions.CheckOut);
+            Refused("A released file can't be checked out", "Released", delegate { actions.Do("check-out", null); });
 
             Activate(partPath);
-            actions.ChangeState("new-revision");
-            actions.CheckOut();
+            actions.Do("new-revision", null);
+            actions.Do("check-out", null);
             file.WriteProperty("Description", "Never checked in");
             file.Save();
             user.Told.Clear();
-            actions.UndoCheckOut();
+            actions.Do("undo-check-out", null);
             Check("Changes left behind are explained", user.Told.Count == 1 && user.Told[0].Contains("changed copy"), string.Join("; ", user.Told));
 
             FromExplorer(helper, folder, partPath);
@@ -153,9 +171,46 @@ namespace PdmLite.Test
             Check("Read-only", opened.IsOpenedReadOnly(), "");
             used = new CadFile(_sw, opened).ReadReferences();
             Check("With its part, twice", File.Exists(partPath) && used.ContainsKey(partPath) && used[partPath] == 2, string.Join(", ", used));
-            Equal("The panel's text", "Released, revision 0|Version 1 is the latest|Part number P-00002",
-                VaultActions.Describe(helper, assemblyPath).Trim().Replace(Environment.NewLine, "|"));
+            FileStatus shown = helper.Overview(new[] { assemblyPath })[0];
+            Equal("The panel's texts", "1/1 Released 0 P-00002 released", string.Join(" ", shown.Version, shown.State, shown.Revision, shown.PartNumber, shown.Badge));
+            FileNode tree = actions.ActiveTree();
+            Check("The panel's tree", tree.Children.Count == 1 && tree.Children[0].Path == partPath, "");
             WhileOpen(helper, partPath);
+        }
+
+        /// <summary>A new assembly with a new part, handled together.</summary>
+        static void Several(Helper helper, Robot user, VaultActions actions, string folder)
+        {
+            string before = actions.ActivePath();
+            string partPath = Path.Combine(folder, "Several part.SLDPRT"), assemblyPath = Path.Combine(folder, "Several assembly.SLDASM");
+            IModelDoc2 part = New(swUserPreferenceStringValue_e.swDefaultTemplatePart, 0);
+            Block(part);
+            SaveAs(part, partPath);
+            IModelDoc2 assembly = New(swUserPreferenceStringValue_e.swDefaultTemplateAssembly, 0);
+            ((IAssemblyDoc)assembly).AddComponent5(partPath, 0, "", false, "", 0, 0, 0);
+            SaveAs(assembly, assemblyPath);
+
+            user.Keep = true;
+            actions.Do("check-in", null);
+            user.Keep = false;
+            Equal("Several: new parts are offered with the assembly", "+Several assembly.SLDASM, +Several part.SLDPRT", user.Offered);
+            List<FileStatus> both = helper.Overview(new[] { partPath, assemblyPath });
+            Check("Several: both are stored and kept checked out", both.TrueForAll(f => f.HeldHere && f.Latest == 1), "");
+            Check("Several: and stay editable", !part.IsOpenedReadOnly() && !assembly.IsOpenedReadOnly(), "");
+            Equal("Several: the assembly stays in front", assemblyPath, actions.ActivePath());
+
+            // Changed in SOLIDWORKS only, and not saved.
+            new CadFile(_sw, part).WriteProperty("Description", "Not saved yet");
+            part.SetSaveFlag();
+            actions.Do("check-in", null);
+            both = helper.Overview(new[] { partPath, assemblyPath });
+            Equal("Several: unsaved changes in a part are noticed", "2/2", both[0].Version);
+            actions.Do("release", null);
+            both = helper.Overview(new[] { partPath, assemblyPath });
+            Check("Several: released together", both.TrueForAll(f => f.State == "Released"), both[0].State + ", " + both[1].State);
+            actions.Do("new-revision", null);
+            Check("Several: a new revision is only for the chosen file", helper.Overview(new[] { partPath })[0].State == "Released", user.Offered);
+            Activate(before);
         }
 
         /// <summary>The same actions from the menu in File Explorer, on files that are open and files that aren't.</summary>
@@ -204,6 +259,25 @@ namespace PdmLite.Test
             menu.Run("get-latest", path);
             Check("Explorer: get latest brings a file back", File.Exists(path), "");
             new VaultActions(_sw, helper, user).Open(path);
+            // Another computer makes a new version while the file is open here.
+            string other = Path.Combine(Path.GetTempPath(), "pdmlite-old-" + Guid.NewGuid().ToString("N"));
+            File.Copy(path, other);
+            int old = helper.Overview(new[] { path })[0].Latest;
+            menu.Run("check-out", path);
+            new CadFile(_sw, (IModelDoc2)_sw.ActiveDoc).WriteProperty("Description", "Newer");
+            menu.Run("check-in", path);
+            _sw.CloseAllDocuments(true);
+            File.SetAttributes(path, FileAttributes.Normal);
+            File.Copy(other, path, true);
+            File.SetAttributes(path, FileAttributes.ReadOnly);
+            File.SetAttributes(other, FileAttributes.Normal);
+            File.Delete(other);
+            new VaultActions(_sw, helper, user).Open(path);
+            Equal("Reload: an old copy is noticed", old + "/" + (old + 1), helper.Overview(new[] { path })[0].Version);
+            menu.Run("get-latest", path);
+            Equal("Reload: get latest replaces a file that is open", (old + 1) + "/" + (old + 1), helper.Overview(new[] { path })[0].Version);
+            Equal("Reload: and SOLIDWORKS shows it", "Newer", Property((IModelDoc2)_sw.GetOpenDocumentByName(path), "Description"));
+            Check("Reload: nothing to complain about", user.Told.Count == 0, string.Join("; ", user.Told));
             menu.Run("check-out", path);
             Check("Explorer: SOLIDWORKS follows a check-out", !((IModelDoc2)_sw.ActiveDoc).IsOpenedReadOnly(), "");
             menu.Run("undo-check-out", path);

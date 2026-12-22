@@ -1,0 +1,417 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace PdmLite
+{
+    /// <summary>
+    /// The panel at the side of SOLIDWORKS: buttons, the open file with everything it uses, and details of the selected
+    /// file. It knows nothing of SOLIDWORKS itself, so it can be tried without.
+    /// </summary>
+    public class SidePanel : UserControl
+    {
+        readonly Helper _helper;
+        /// <summary>Runs a command on files. No files means the open one.</summary>
+        readonly Action<string, IList<string>> _run;
+        readonly Theme _theme;
+        readonly float _scale;
+        readonly FileIcons _icons;
+        readonly ToolStrip _buttons = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Top, Padding = new Padding(4, 3, 4, 3) };
+        readonly ToolStripDropDownButton _state = new ToolStripDropDownButton("State") { ToolTipText = "Change state" };
+        readonly ListView _files, _card, _history, _uses;
+        readonly Label _message = new Label { Dock = DockStyle.Bottom, AutoEllipsis = true, Padding = new Padding(6, 5, 6, 5) };
+        readonly Dictionary<string, FileStatus> _statuses = new Dictionary<string, FileStatus>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Branches the user closed, by the path from the top, so they stay closed after a refresh.</summary>
+        readonly HashSet<string> _closed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        FileNode _root;
+        int _turn, _detailsTurn;
+        DateTime _asked;
+        string _detailsOf;
+
+        class Row { public FileNode Node; public string Key; }
+
+        public SidePanel(Helper helper, bool dark, Action<string, IList<string>> run)
+        {
+            _helper = helper;
+            _run = run;
+            _theme = new Theme(dark);
+            Font = SystemFonts.MessageBoxFont;
+            BackColor = _theme.Back;
+            ForeColor = _theme.Text;
+            using (Graphics g = CreateGraphics()) _scale = g.DpiX / 96f;
+            _icons = new FileIcons(Px(18));
+
+            AddButton("check-out", "Check out");
+            AddButton("check-in", "Check in");
+            AddButton("undo-check-out", "Undo check-out");
+            AddButton("get-latest", "Get latest version");
+            _buttons.Items.Add(new ToolStripSeparator());
+            _state.Image = Icons.Command("release", Px(20));
+            _state.DropDownOpening += delegate { FillStates(_state.DropDownItems); };
+            _state.DropDownItems.Add("-"); // Otherwise the menu wouldn't open to be filled.
+            _buttons.Items.Add(_state);
+            _buttons.Items.Add(new ToolStripSeparator());
+            AddButton("open", "Open from vault");
+            AddButton("show", "Show in File Explorer");
+            AddButton("refresh", "Refresh");
+            AddButton("settings", "Settings").Alignment = ToolStripItemAlignment.Right;
+            _buttons.ImageScalingSize = new Size(Px(20), Px(20));
+            _theme.Apply(_buttons);
+
+            _files = NewList("File", 215, "Version", 58, "State", 78, "Checked out by", 100, "Rev", 36, "Part number", 82);
+            _files.MultiSelect = true;
+            _files.ShowItemToolTips = true;
+            _files.SmallImageList = _icons.List;
+            _files.StateImageList = new ImageList { ImageSize = new Size(Px(16), Px(16)), ColorDepth = ColorDepth.Depth32Bit };
+            _files.StateImageList.Images.Add(new Bitmap(Px(16), Px(16)));
+            _files.StateImageList.Images.Add(Icons.Branch(true, Px(16), _theme.Faint));
+            _files.StateImageList.Images.Add(Icons.Branch(false, Px(16), _theme.Faint));
+            _files.SelectedIndexChanged += delegate { SelectionChanged(); };
+            _files.MouseDown += FilesMouseDown;
+            _files.KeyDown += FilesKeyDown;
+            // Files are also saved, and changed from File Explorer, without the panel being told.
+            _files.MouseEnter += delegate { if (_root != null && DateTime.UtcNow - _asked > TimeSpan.FromSeconds(15)) _run("refresh", null); };
+            _files.ItemActivate += delegate { _run("open-local", Selected()); };
+            _files.ContextMenuStrip = NewMenu();
+
+            _card = NewList("Field", 120, "Value", 260);
+            _history = NewList("Version", 58, "Date", 118, "By", 70, "Comment", 260);
+            _uses = NewList("File", 200, "Version", 58, "Quantity", 62);
+            _uses.SmallImageList = _icons.List;
+            // Windows can't draw dark tabs, so these buttons stand in for them.
+            Control below = Tabs("Data card", _card, "History", _history, "Where used", _uses);
+
+            SplitContainer split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, BackColor = _theme.Line, SplitterWidth = Px(4) };
+            split.Panel1.BackColor = split.Panel2.BackColor = _theme.Back;
+            split.Panel1.Controls.Add(_files);
+            split.Panel2.Controls.Add(below);
+            bool placed = false;
+            split.SizeChanged += delegate
+            {
+                if (placed || split.Height < 200) return;
+                split.SplitterDistance = split.Height * 58 / 100;
+                placed = true;
+            };
+            _message.Height = Px(26);
+            Controls.Add(split);
+            Controls.Add(_buttons);
+            Controls.Add(_message);
+            Say("", false);
+            SelectionChanged();
+        }
+
+        int Px(int size) { return (int)Math.Round(size * _scale); }
+
+        ToolStripButton AddButton(string command, string text)
+        {
+            ToolStripButton button = new ToolStripButton(text, Icons.Command(command, Px(20))) { DisplayStyle = ToolStripItemDisplayStyle.Image, Tag = command, AutoToolTip = true };
+            button.Click += delegate { Do(command); };
+            _buttons.Items.Add(button);
+            return button;
+        }
+
+        ListView NewList(params object[] columns)
+        {
+            ListView list = new SmoothList { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false };
+            for (int i = 0; i < columns.Length; i += 2) list.Columns.Add((string)columns[i], Px((int)columns[i + 1]));
+            _theme.Apply(list);
+            return list;
+        }
+
+        Control Tabs(params object[] pages)
+        {
+            Panel all = new Panel { Dock = DockStyle.Fill };
+            EventHandler first = null;
+            ToolStrip heads = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Top, Padding = new Padding(4, 2, 4, 2) };
+            _theme.Apply(heads);
+            for (int i = 0; i < pages.Length; i += 2)
+            {
+                Control page = (Control)pages[i + 1];
+                ToolStripButton head = new ToolStripButton((string)pages[i]) { DisplayStyle = ToolStripItemDisplayStyle.Text };
+                EventHandler choose = delegate
+                {
+                    foreach (ToolStripItem item in heads.Items)
+                    {
+                        item.Font = new Font(Font, item == head ? FontStyle.Bold : FontStyle.Regular);
+                        item.ForeColor = item == head ? _theme.Text : _theme.Faint;
+                    }
+                    for (int other = 1; other < pages.Length; other += 2) ((Control)pages[other]).Visible = pages[other] == page;
+                };
+                head.Click += choose;
+                first = first ?? choose;
+                heads.Items.Add(head);
+                all.Controls.Add(page);
+            }
+            all.Controls.Add(heads);
+            first(null, null);
+            return all;
+        }
+
+        ContextMenuStrip NewMenu()
+        {
+            ContextMenuStrip menu = new ContextMenuStrip();
+            _theme.Apply(menu);
+            menu.Opening += delegate(object sender, System.ComponentModel.CancelEventArgs e)
+            {
+                menu.Items.Clear();
+                e.Cancel = _files.SelectedItems.Count == 0;
+                if (e.Cancel) return;
+                AddItem(menu.Items, "open-local", "Open", null, true);
+                menu.Items.Add(new ToolStripSeparator());
+                foreach (string action in new[] { "check-out", "check-in", "undo-check-out", "get-latest" })
+                    AddItem(menu.Items, action, action == "get-latest" ? "Get latest version" : VaultActions.Sentence(action), action, Possible(action));
+                menu.Items.Add(new ToolStripSeparator());
+                ToolStripMenuItem states = new ToolStripMenuItem("Change state", Icons.Command("release", Px(16)));
+                FillStates(states.DropDownItems);
+                _theme.Apply(states.DropDown);
+                menu.Items.Add(states);
+                menu.Items.Add(new ToolStripSeparator());
+                AddItem(menu.Items, "show", "Show in File Explorer", "show", true);
+            };
+            return menu;
+        }
+
+        void AddItem(ToolStripItemCollection items, string command, string text, string icon, bool enabled)
+        {
+            ToolStripMenuItem item = new ToolStripMenuItem(text, icon == null ? null : Icons.Command(icon, Px(16))) { Enabled = enabled };
+            item.ForeColor = _theme.Text;
+            item.Click += delegate { Do(command); };
+            items.Add(item);
+        }
+
+        void FillStates(ToolStripItemCollection items)
+        {
+            items.Clear();
+            foreach (string action in States())
+                AddItem(items, action, VaultActions.Sentence(action), Array.IndexOf(Icons.Commands, action) >= 0 ? action : "release", true);
+            if (items.Count == 0) AddItem(items, "", "No change is possible now", null, false);
+        }
+
+        /// <summary>The state changes that every selected file allows.</summary>
+        IEnumerable<string> States()
+        {
+            FileStatus first = SelectedStatuses().FirstOrDefault();
+            return first == null ? new string[0] : FileStatus.StateActions(first.RawState).Where(Possible).ToArray();
+        }
+
+        /// <summary>Whether an action can be done on all selected files. SOLIDWORKS asks this for its own buttons too.</summary>
+        public bool Possible(string action)
+        {
+            List<FileStatus> statuses = SelectedStatuses();
+            return statuses.Count > 0 && statuses.All(s => s.Refusal(action) == null);
+        }
+
+        List<FileStatus> SelectedStatuses()
+        {
+            List<FileStatus> found = new List<FileStatus>();
+            foreach (string path in Selected())
+            {
+                FileStatus status;
+                if (!_statuses.TryGetValue(path, out status)) return new List<FileStatus>();
+                found.Add(status);
+            }
+            return found;
+        }
+
+        /// <summary>The selected files, or the open one if nothing is selected.</summary>
+        public IList<string> Selected()
+        {
+            List<string> paths = _files.SelectedItems.Cast<ListViewItem>().Select(i => ((Row)i.Tag).Node.Path)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (paths.Count == 0 && _root != null) paths.Add(_root.Path);
+            return paths;
+        }
+
+        void Do(string command) { if (command != "") _run(command, Selected()); }
+
+        void Say(string text, bool warning)
+        {
+            _message.Text = text;
+            _message.ForeColor = warning ? _theme.Warning : _theme.Faint;
+        }
+
+        /// <summary>Shows a file and all it uses. The vault is asked in the background, so a slow server never holds up SOLIDWORKS.</summary>
+        public void ShowFiles(FileNode root, HashSet<string> unsaved)
+        {
+            if (root == null || _root == null || !string.Equals(root.Path, _root.Path, StringComparison.OrdinalIgnoreCase)) { _closed.Clear(); _statuses.Clear(); }
+            _root = root;
+            _asked = DateTime.UtcNow;
+            int turn = ++_turn;
+            Fill();
+            if (root == null) { Say("No saved file open", false); return; }
+            Say("Asking the vault...", false);
+            List<string> paths = root.PartsFirst().Select(f => f.Path).ToList();
+            InBackground(delegate { return _helper.Overview(paths); }, delegate(object answer, string error)
+            {
+                if (turn != _turn) return;
+                if (error != null) { Say(error, true); return; }
+                _statuses.Clear();
+                foreach (FileStatus status in (List<FileStatus>)answer)
+                {
+                    status.Unsaved = unsaved.Contains(status.Path);
+                    _statuses[status.Path] = status;
+                }
+                _detailsOf = null;
+                Fill();
+                Summarise();
+            });
+        }
+
+        void Summarise()
+        {
+            List<string> parts = new List<string>();
+            Action<int, string> count = delegate(int n, string what) { if (n > 0) parts.Add(n + " " + what); };
+            count(_statuses.Values.Count(s => !s.InVault && !s.Missing), "not in vault");
+            count(_statuses.Values.Count(s => s.Missing), "missing");
+            count(_statuses.Values.Count(s => s.HeldHere), "checked out by you");
+            count(_statuses.Values.Count(s => s.Old), "out of date");
+            count(_statuses.Values.Count(s => s.Changed && !s.HeldHere), "changed without check-out");
+            string files = _statuses.Count == 1 ? "1 file" : _statuses.Count + " files";
+            Say(files + (parts.Count == 0 ? ", all up to date" : ": " + string.Join(", ", parts)),
+                _statuses.Values.Any(s => s.Missing || s.Old || (s.Changed && !s.HeldHere)));
+        }
+
+        void Fill()
+        {
+            HashSet<string> selected = new HashSet<string>(_files.SelectedItems.Cast<ListViewItem>().Select(i => ((Row)i.Tag).Key));
+            int top = _files.TopItem == null ? 0 : _files.TopItem.Index;
+            _files.BeginUpdate();
+            _files.Items.Clear();
+            if (_root != null) Add(_root, 0, "");
+            foreach (ListViewItem item in _files.Items) if (selected.Contains(((Row)item.Tag).Key)) item.Selected = true;
+            if (_files.Items.Count > 0 && _files.SelectedItems.Count == 0) _files.Items[0].Selected = true;
+            _files.EndUpdate();
+            if (top > 0 && top < _files.Items.Count) _files.TopItem = _files.Items[top];
+            SelectionChanged();
+        }
+
+        void Add(FileNode node, int depth, string above)
+        {
+            string key = above + "|" + node.Name;
+            FileStatus status;
+            bool known = _statuses.TryGetValue(node.Path, out status);
+            ListViewItem item = new ListViewItem(node.Name)
+            {
+                Tag = new Row { Node = node, Key = key },
+                IndentCount = depth,
+                ImageKey = _icons.For(FileStatus.KindOf(node.Path), known ? status.Badge : ""),
+                ToolTipText = node.Path + (known && status.Warning != "" ? "\n" + status.Warning : ""),
+                StateImageIndex = node.Children.Count == 0 ? 0 : _closed.Contains(key) ? 2 : 1,
+            };
+            if (known)
+            {
+                item.SubItems.AddRange(new[] { status.Version, status.State, status.CheckedOutBy, status.Revision, status.PartNumber });
+                if (status.Warning != "" && !status.HeldHere) item.ForeColor = _theme.Warning;
+            }
+            _files.Items.Add(item);
+            if (_closed.Contains(key)) return;
+            foreach (FileNode child in node.Children) Add(child, depth + 1, key);
+        }
+
+        void Toggle(ListViewItem item, bool? open)
+        {
+            Row row = (Row)item.Tag;
+            if (row.Node.Children.Count == 0) return;
+            bool isOpen = !_closed.Contains(row.Key);
+            if (open == isOpen) return;
+            if (isOpen) _closed.Add(row.Key); else _closed.Remove(row.Key);
+            Fill();
+        }
+
+        void FilesMouseDown(object sender, MouseEventArgs e)
+        {
+            ListViewHitTestInfo hit = _files.HitTest(e.Location);
+            if (hit.Item != null && hit.Location == ListViewHitTestLocations.StateImage) Toggle(hit.Item, null);
+        }
+
+        void FilesKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.F5) { Do("refresh"); e.Handled = true; }
+            if (_files.FocusedItem == null || (e.KeyCode != Keys.Left && e.KeyCode != Keys.Right)) return;
+            Toggle(_files.FocusedItem, e.KeyCode == Keys.Right);
+            e.Handled = true;
+        }
+
+        void SelectionChanged()
+        {
+            foreach (ToolStripItem item in _buttons.Items)
+            {
+                string command = item.Tag as string;
+                if (command == "check-out" || command == "check-in" || command == "undo-check-out" || command == "get-latest")
+                    item.Enabled = Possible(command);
+                if (command == "show") item.Enabled = _root != null;
+            }
+            _state.Enabled = States().Any();
+            ShowDetails();
+        }
+
+        void ShowDetails()
+        {
+            IList<string> selected = Selected();
+            FileStatus status;
+            string name = selected.Count == 1 && _statuses.TryGetValue(selected[0], out status) && status.InVault ? status.Name : "";
+            if (name == _detailsOf) return;
+            _detailsOf = name;
+            int turn = ++_detailsTurn;
+            foreach (ListView list in new[] { _card, _history, _uses }) list.Items.Clear();
+            if (name == "") return;
+            InBackground(delegate { return _helper.Run("details", name); }, delegate(object answer, string error)
+            {
+                if (turn != _detailsTurn) return;
+                if (error != null) { Say(error, true); return; }
+                FillDetails((Answer)answer);
+            });
+        }
+
+        void FillDetails(Answer details)
+        {
+            Answer card = details.Part("card"), fields = card.Part("fields"), released = card.Part("released");
+            Action<string, string> line = delegate(string field, string value) { if (value != "") _card.Items.Add(new ListViewItem(new[] { field, value })); };
+            line("Part Number", card.Text("part_number"));
+            foreach (string field in fields.Names()) line(field, fields.Text(field));
+            if (card.Has("released"))
+            {
+                line("Revision", released.Text("revision"));
+                line("Checked By", released.Text("user"));
+                line("Released", Local(released.Text("at")));
+            }
+            if (_card.Items.Count == 0) _card.Items.Add(new ListViewItem(new[] { "Nothing filled in", "" }) { ForeColor = _theme.Faint });
+            foreach (Answer version in details.List("versions"))
+                _history.Items.Add(new ListViewItem(new[] { version.Text("number"), Local(version.Text("at")), version.Text("user"),
+                    version.Text("comment").Replace("\r", "").Replace('\n', ' ') }));
+            foreach (Answer use in details.List("where_used"))
+                _uses.Items.Add(new ListViewItem(new[] { use.Text("name"), use.Text("version"), use.Text("quantity") })
+                    { ImageKey = _icons.For(FileStatus.KindOf(use.Text("name")), "") });
+            if (_uses.Items.Count == 0) _uses.Items.Add(new ListViewItem(new[] { "Not used by anything", "", "" }) { ForeColor = _theme.Faint });
+        }
+
+        /// <summary>The vault keeps time in UTC.</summary>
+        static string Local(string at)
+        {
+            DateTime time;
+            return DateTime.TryParse(at, System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out time) ? time.ToString("g") : at;
+        }
+
+        void InBackground(Func<object> work, Action<object, string> done)
+        {
+            IntPtr handle = Handle; // Answers can only come back to a panel that has a window.
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                object answer = null;
+                string error = null;
+                try { answer = work(); }
+                catch (Exception ex) { error = ex.Message; }
+                try { BeginInvoke((Action)delegate { done(answer, error); }); }
+                catch (InvalidOperationException) { } // The panel closed meanwhile.
+            });
+        }
+
+        /// <summary>A list that doesn't flicker when it is filled again.</summary>
+        class SmoothList : ListView { public SmoothList() { DoubleBuffered = true; } }
+    }
+}
