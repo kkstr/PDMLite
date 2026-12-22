@@ -170,10 +170,16 @@ namespace PdmLite
         /// </summary>
         void Close(HashSet<string> affected, List<Window> closed)
         {
-            List<IModelDoc2> loaded = Loaded();
-            if (!loaded.Any(doc => affected.Contains(doc.GetPathName()))) return;
-            List<IModelDoc2> involved = loaded.Where(doc => affected.Contains(doc.GetPathName()) ||
-                (doc.GetPathName() != "" && CadFile.AllDependencies(_sw, doc.GetPathName()).Any(affected.Contains))).ToList();
+            // Every open file that is affected or uses something that is, with the number of files it uses. The affected files
+            // themselves may be missing from SOLIDWORKS' list, if an assembly loaded them as lightweight.
+            Dictionary<IModelDoc2, int> uses = new Dictionary<IModelDoc2, int>();
+            foreach (IModelDoc2 doc in Loaded())
+            {
+                string path = doc.GetPathName();
+                List<string> used = path == "" ? new List<string>() : CadFile.AllDependencies(_sw, path);
+                if (affected.Contains(path) || used.Any(affected.Contains)) uses[doc] = used.Distinct(StringComparer.OrdinalIgnoreCase).Count();
+            }
+            List<IModelDoc2> involved = uses.Keys.ToList();
 
             List<IModelDoc2> changed = involved.Where(doc => doc.GetSaveFlag()).ToList();
             List<string> unsaved = Names(changed.Where(doc => !doc.IsOpenedReadOnly()));
@@ -186,13 +192,14 @@ namespace PdmLite
 
             IModelDoc2 active = _sw.ActiveDoc as IModelDoc2;
             string front = active == null ? "" : active.GetPathName();
-            foreach (IModelDoc2 doc in involved.Where(doc => doc.Visible))
-                closed.Add(new Window { Path = doc.GetPathName(), WasActive = Same(doc.GetPathName(), front) });
-            // What uses a file has to go first. A file that is still used only loses its window.
-            foreach (string path in closed.Select(w => w.Path).OrderBy(p => FileStatus.KindOf(p) == "part"))
+            // What uses a file always uses more files than it, so this closes assemblies before their parts. Whatever is still
+            // loaded when its turn comes has a window of its own.
+            foreach (string path in involved.OrderByDescending(doc => uses[doc]).Select(doc => doc.GetPathName()).ToList())
             {
                 IModelDoc2 doc = _sw.GetOpenDocumentByName(path) as IModelDoc2;
-                if (doc != null) _sw.CloseDoc(doc.GetTitle());
+                if (doc == null) continue;
+                closed.Add(new Window { Path = path, WasActive = Same(path, front) });
+                _sw.CloseDoc(doc.GetTitle());
             }
             List<string> left = Names(Loaded().Where(doc => affected.Contains(doc.GetPathName())));
             if (left.Count > 0)

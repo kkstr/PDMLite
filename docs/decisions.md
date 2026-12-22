@@ -34,6 +34,7 @@ treated as agreed.
 | 2026-12-23 | The Explorer menu's actions passed the same hidden SOLIDWORKS test, on open and closed files. | Checking in a closed CAD file from Explorer reads its card. Starting SOLIDWORKS just for that was not part of the test. |
 | 2026-12-23 | The new add-in's actions passed in a hidden SOLIDWORKS: an assembly checked in and released with its parts, and an open file reloaded with a newer version. | Get latest can replace files that are open. The panel, tab and dialogs were only looked at with sample data, outside SOLIDWORKS. |
 | 2026-12-23 | SOLIDWORKS can change the path of a part inside a closed assembly, even before the part is at its new place. | A rename can be prepared in copies and stored all at once. Tried on two small assemblies only. |
+| 2026-12-23 | Renaming and moving passed in a hidden SOLIDWORKS: a part and its drawing, used twice and mated in a released assembly inside another one, with everything open. | Mates, quantities, the drawing view, the state and the revision survive. Several configurations, virtual components and Toolbox parts were not part of it. |
 
 ## Open: waiting on k
 

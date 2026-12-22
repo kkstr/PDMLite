@@ -3,7 +3,7 @@
 Build step 5 of the [spec](../docs/spec.md#build-order): check in, check out and release without leaving SOLIDWORKS. The same
 installer puts the vault in File Explorer.
 
-> **Partly tested.** The code behind the buttons passed 33 checks in SOLIDWORKS 2026 on 2026-12-23. The installer, menu,
+> **Partly tested.** The code behind the buttons passed 93 checks in SOLIDWORKS 2026 on 2026-12-23. The installer, menu,
 > panel and dialogs have not been tried yet. Use new parts or copies until you trust it.
 
 ## Install

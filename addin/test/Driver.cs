@@ -265,6 +265,7 @@ namespace PdmLite.Test
             // An assembly that isn't in the vault yet, but is open, and one with unsaved changes.
             actions.Do("new-revision", new[] { sub });
             actions.Do("check-out", new[] { sub });
+            user.NewName = "Not used.SLDPRT";
             Refused("Rename: refused while an assembly is checked out", "Lever.SLDASM is checked out", delegate { actions.Do("rename", new[] { newPart }); });
             actions.Do("undo-check-out", new[] { sub });
             user.NewName = null;
@@ -276,13 +277,14 @@ namespace PdmLite.Test
 
             // A checked-out assembly that started to use the part since its last check-in.
             string fresh = at("Fresh.SLDASM");
+            actions.Open(sub); // SOLIDWORKS only adds components that are open.
             assembly = New(swUserPreferenceStringValue_e.swDefaultTemplateAssembly, 0);
-            ((IAssemblyDoc)assembly).AddComponent5(sub, 0, "", false, "", 0, 0, 0);
+            Check("Rename: added an assembly", ((IAssemblyDoc)assembly).AddComponent5(sub, 0, "", false, "", 0, 0, 0) != null, "");
             SaveAs(assembly, fresh);
             user.Keep = true;
             actions.Do("check-in", new[] { fresh });
             user.Keep = false;
-            ((IAssemblyDoc)assembly).AddComponent5(at("Ærm 2.SLDPRT"), 0, "", false, "", 0.5, 0, 0);
+            Check("Rename: added a part", ((IAssemblyDoc)assembly).AddComponent5(at("Ærm 2.SLDPRT"), 0, "", false, "", 0.5, 0, 0) != null, "");
             user.NewName = "Arm 3.SLDPRT";
             assembly.SetSaveFlag();
             Refused("Rename: refused while there is unsaved work", "Save or close these first: Fresh.SLDASM", delegate { actions.Do("rename", new[] { at("Ærm 2.SLDPRT") }); });
