@@ -1,6 +1,6 @@
 # Vault core, command line and server
 
-Build step 2 of the [spec](../docs/spec.md#build-order), plus the first version of the server. `pdm` works on the vault
+Build steps 2 and 3 of the [spec](../docs/spec.md#build-order), plus the first version of the server. `pdm` works on the vault
 folder directly, and can be used on the server's machine while the server is running.
 
 - `vault` is the library. The rules are in `vault.rs`, all SQL is in `db.rs`, and file contents are handled in `store.rs`.
@@ -37,6 +37,23 @@ pdm backup D:\backups\2026-12-22
 - Deleting only hides a file: `pdm recover` brings it back. Until then its name stays taken. A file can't be deleted
   while the latest version of something else uses it.
 - Files are read-only unless checked out, and local changes that aren't in the vault are never overwritten.
+
+## Workflow and data cards
+
+```powershell
+pdm checkin Bracket.SLDPRT --set "Material=S355" --set "Description=Mounting bracket"
+pdm card Bracket.SLDPRT
+pdm release Bracket.SLDPRT            # revision 0
+pdm minor-edit Bracket.SLDPRT         # check out, fix, check in, then:
+pdm finish-minor-edit Bracket.SLDPRT  # still revision 0
+pdm new-revision Bracket.SLDPRT       # back to In Work; the next release is revision 1
+pdm move Bracket.SLDPRT Projects/Bracket
+```
+
+- A released or obsolete file can't be checked out, and a checked-out file can't change state.
+- An assembly or drawing is only released if everything it uses is Released, in versions that were released.
+- Card values belong to a version. Fields that a check-in doesn't mention keep their value.
+- The vault sets the part number, revision, state, Checked By and release date.
 
 ## Vault folder
 
@@ -85,10 +102,13 @@ Send the key as `Authorization: Bearer KEY`. It decides which computer a check-o
 | `POST /files/NAME/add`, `.../check-in` | Uploads a version, as described below |
 | `POST /files/NAME/check-out`, `.../undo-check-out?force=true` | Takes or lets go of a file |
 | `POST /files/NAME/delete`, `.../recover` | Hides a file or brings it back |
+| `GET /files/NAME/versions/N/card`, `GET /files/NAME/revisions` | Data card of a version, and every release |
+| `POST /files/NAME/release`, `.../new-revision`, `.../minor-edit`, `.../finish-minor-edit`, `.../retire`, `.../reinstate` | Changes the state |
+| `POST /files/NAME/move` with `{"folder": "Projects/Bracket"}` | Shows it under another folder |
 | `GET /log?after=N` | Changes after entry N, oldest first |
 
 An upload is one line of JSON, a line break, and then the file's bytes. `checksum` is the SHA-256 of the file and is
-required. `references` can be left out if the last version had none, and `version` in a reference if the latest is meant.
+required. `card` holds data card fields to change, such as `{"Material": "S355"}`. `references` can be left out if the last version had none, and `version` in a reference if the latest is meant.
 
 ```json
 {"checksum": "ab12...", "comment": "Thicker flange", "references": [{"name": "Bracket.SLDPRT", "version": 2, "quantity": 4}]}

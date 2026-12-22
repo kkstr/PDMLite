@@ -3,18 +3,24 @@
 //! Content is stored first and history last, so an interruption never leaves a broken version.
 //! See `docs/spec.md` for the behaviour this follows.
 
+mod card;
 mod checksum;
 mod db;
 mod error;
 mod name;
 mod store;
 mod vault;
+mod workflow;
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use card::CARD_FIELDS;
 pub use checksum::{Checksum, ParseChecksumError};
 pub use error::{Error, Result};
 pub use vault::{Health, Vault};
+pub use workflow::{Action, State};
 
 /// Who is doing something, and from which computer.
 #[derive(Debug, Clone)]
@@ -32,6 +38,8 @@ pub struct CheckIn {
     /// What this version was built from. `None` means "not stated", which is refused if the last
     /// version had references, so they can't be lost by accident.
     pub references: Option<Vec<Reference>>,
+    /// Changes to the data card. Fields left out keep their value, and an empty value clears one.
+    pub card: BTreeMap<String, String>,
 }
 
 /// A file that an assembly or drawing uses.
@@ -78,6 +86,12 @@ pub struct FileInfo {
     pub name: String,
     pub latest_version: u32,
     pub deleted: bool,
+    pub state: State,
+    /// The latest revision released, if any.
+    pub revision: Option<u32>,
+    pub part_number: Option<String>,
+    /// Where the file is shown when browsing, such as `Projects/Bracket`. Empty is the top level.
+    pub folder: String,
     pub checkout: Option<Checkout>,
 }
 
@@ -99,4 +113,30 @@ pub struct KeyInfo {
     pub actor: Actor,
     pub can_write: bool,
     pub created_at: String,
+}
+
+/// A permanent record that a version was released.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Revision {
+    pub revision: u32,
+    pub version: u32,
+    /// The release date.
+    pub at: String,
+    /// Checked By.
+    pub user: String,
+    pub computer: String,
+}
+
+/// The data card of one version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Card {
+    pub name: String,
+    pub version: u32,
+    /// The state of the file now, not at the time of the version.
+    pub state: State,
+    pub part_number: Option<String>,
+    /// How this version was released, if it was.
+    pub released: Option<Revision>,
+    /// Filled-in fields only. `CARD_FIELDS` lists them all, in order.
+    pub fields: BTreeMap<String, String>,
 }

@@ -1,6 +1,7 @@
 //! The vault over HTTP. This only translates requests into calls on the `vault` library, which
 //! holds every rule. See `crates/README.md` for the list of requests.
 
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
@@ -10,14 +11,14 @@ use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
 use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{MethodRouter, get, post};
 use axum::{Json, Router};
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::io::{StreamReader, SyncIoBridge};
-use vault::{Actor, CheckIn, Checksum, Error, Reference, Vault, Version};
+use vault::{Action, Actor, Card, CheckIn, Checksum, Error, Reference, Vault, Version};
 
 type Root = Arc<FsPath>;
 
@@ -41,6 +42,21 @@ pub fn app(vault: PathBuf) -> Router {
         .route("/files/{name}/undo-check-out", post(undo_check_out))
         .route("/files/{name}/delete", post(delete))
         .route("/files/{name}/recover", post(recover))
+        .route("/files/{name}/versions/{number}/card", get(card))
+        .route("/files/{name}/revisions", get(revisions))
+        .route("/files/{name}/move", post(move_to))
+        .route("/files/{name}/release", change_state(Action::Release))
+        .route(
+            "/files/{name}/new-revision",
+            change_state(Action::NewRevision),
+        )
+        .route("/files/{name}/minor-edit", change_state(Action::MinorEdit))
+        .route(
+            "/files/{name}/finish-minor-edit",
+            change_state(Action::FinishMinorEdit),
+        )
+        .route("/files/{name}/retire", change_state(Action::Retire))
+        .route("/files/{name}/reinstate", change_state(Action::Reinstate))
         .route("/log", get(log));
     Router::new()
         .route("/health", get(health))
@@ -68,12 +84,18 @@ impl From<Error> for Failure {
             | Error::DuplicateReference(_)
             | Error::ZeroQuantity(_)
             | Error::ReferencesNotStated(_)
+            | Error::NoSuchField(_)
+            | Error::VaultField(_)
             | Error::ChecksumMismatch { .. } => StatusCode::BAD_REQUEST,
             Error::NameTaken(_)
             | Error::CheckedOut { .. }
             | Error::NotCheckedOut(_)
             | Error::Deleted(_)
             | Error::NotDeleted(_)
+            | Error::NotEditable { .. }
+            | Error::NotAllowed { .. }
+            | Error::NotReady { .. }
+            | Error::EverReleased(_)
             | Error::StillUsed { .. }
             | Error::MixedVersions { .. } => StatusCode::CONFLICT,
             _ => {
@@ -279,6 +301,8 @@ struct UploadHeader {
     #[serde(default)]
     comment: String,
     references: Option<Vec<Reference>>,
+    #[serde(default)]
+    card: BTreeMap<String, String>,
 }
 
 /// Far more than an assembly with ten thousand references needs.
@@ -300,6 +324,7 @@ fn read_header(body: &mut impl BufRead) -> Result<CheckIn, Failure> {
         comment: header.comment,
         expected: Some(header.checksum),
         references: header.references,
+        card: header.card,
     })
 }
 
@@ -397,6 +422,54 @@ async fn recover(
     with_vault(root, move |vault| {
         vault.recover(&actor, &name)?;
         Ok(Json(Done {}))
+    })
+    .await
+}
+
+async fn card(
+    _: Caller,
+    State(root): State<Root>,
+    Path((name, number)): Path<(String, u32)>,
+) -> Reply<Card> {
+    with_vault(root, move |vault| {
+        Ok(Json(vault.card(&name, Some(number))?))
+    })
+    .await
+}
+
+async fn revisions(
+    _: Caller,
+    State(root): State<Root>,
+    Path(name): Path<String>,
+) -> Reply<Vec<vault::Revision>> {
+    with_vault(root, move |vault| Ok(Json(vault.revisions(&name)?))).await
+}
+
+fn change_state(action: Action) -> MethodRouter<Root> {
+    post(
+        move |Caller(actor): Caller, State(root): State<Root>, Path(name): Path<String>| async move {
+            with_vault(root, move |vault| {
+                Ok(Json(vault.change_state(&actor, &name, action)?))
+            })
+            .await
+        },
+    )
+}
+
+#[derive(Deserialize, Serialize)]
+struct Folder {
+    folder: String,
+}
+
+async fn move_to(
+    Caller(actor): Caller,
+    State(root): State<Root>,
+    Path(name): Path<String>,
+    Json(to): Json<Folder>,
+) -> Reply<Folder> {
+    with_vault(root, move |vault| {
+        let folder = vault.move_to(&actor, &name, &to.folder)?;
+        Ok(Json(Folder { folder }))
     })
     .await
 }

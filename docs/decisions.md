@@ -15,6 +15,12 @@ treated as agreed.
 | 2026-12-22 | The planned Dell runs the vault, k's automation and the AI agents together. | The vault must share memory and disk with them. Agents still reach it only through its API. |
 | 2026-12-22 | Start the Rust code now. | The vault core (build step 2) goes ahead without waiting for the SOLIDWORKS trial result. The trial was run later the same day and passed. |
 
+| 2026-12-22 | Four states, with no review step: In Work, Released, Minor Edit and Obsolete. | Built as charted in the [spec](spec.md#workflow-and-revisions). |
+| 2026-12-22 | Part numbers are generated as a plain running number, such as `P-00001`. | The number carries no meaning and is never used twice. |
+| 2026-12-22 | An assembly can't be released while a part it uses is still In Work. | The release is refused and lists the parts to sort out first. |
+| 2026-12-22 | The vault has folders, for browsing only. | File names stay unique across the whole vault. |
+| 2026-12-22 | Renaming waits for the SOLIDWORKS add-in. | Assemblies store their parts' file names, so SOLIDWORKS has to update them. See [next steps](next-steps.md#renaming-needs-solidworks). |
+
 ## Found out by testing
 
 | Date | Result | What it means for the build |
@@ -24,10 +30,7 @@ treated as agreed.
 
 ## Open: waiting on k
 
-| Question | Why it matters |
-| --- | --- |
-| Does the four-state workflow suit, or should a review step stay? | The states and revision rules are built around it. |
-| Should part numbers be generated automatically, and in what format? | It affects data cards and how parts are created. |
+Nothing at the moment.
 
 ## Proposed, not yet confirmed
 
@@ -35,7 +38,6 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
 
 - SQLite for the database, and plain folders for file contents named by checksum.
 - A Rust helper on Windows, with a thin C# add-in inside SOLIDWORKS.
-- Four states: In Work, Released, Minor Edit and Obsolete, with no second approver.
 - From k's home setup notes (2026-12-22): the server starts in WSL2 on the main PC and moves to an always-on Linux mini
   PC when restarts, sleep or gaming get in the way. The notes cover k's wider home setup, not this vault by name, so
   this is a working plan that is easy to change.
@@ -44,4 +46,8 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
 - From k's home setup notes: nightly USB backup plus an encrypted cloud copy, Tailscale for remote
   access with no open router ports, and CAD files worked on from the main PC's SSD.
 - AI agents later, through the API: read-only to start, released files always read-only, deletes need k's approval.
+- Details Claude chose while building step 3 (2026-12-22): only parts and assemblies get a part number. A release needs
+  every part to be Released, so Minor Edit and Obsolete also block it, and needs the exact versions used to have been
+  released. A file that was ever released can't be deleted, only retired. A drawing with exactly one reference fills the
+  blanks on its card from that part or assembly.
 - One owner login, optional check-in comments, and revisions 0, 1, 2 set by the system.
