@@ -390,8 +390,9 @@ fn a_damaged_file_is_never_a_complete_download() {
         s.key
     );
     let complete = |reply: &[u8]| {
-        let split = reply.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
-        reply.len() - split == content.len()
+        // The connection can be cut before even the headers are sent, which is no download either.
+        let split = reply.windows(4).position(|w| w == b"\r\n\r\n");
+        split.is_some_and(|at| reply.len() - at - 4 == content.len())
     };
     let get = || {
         let mut stream = TcpStream::connect(s.address).unwrap();
