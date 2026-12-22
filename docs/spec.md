@@ -94,6 +94,8 @@ Taken from k's home setup notes as the working plan. It is easy to change.
 - **Power:** a rack UPS is left out while testing, because the house has its own UPS. Check that it covers the server, switches over fast enough and can signal a low battery before the vault holds real work.
 - **Backups:** nightly to a 2 TB USB drive, plus an encrypted cloud copy. While the server shares the main PC, these are the only copies on other hardware.
 
+**Sharing the Dell:** the same machine would also run k's automation, so agents reach the vault only through its API with a read-only key. This is a proposal. 16 GB of memory should be enough to start, and the Dell takes up to 32 GB.
+
 Two WSL2 limits shape the first stage. Background services [don't keep WSL running](https://learn.microsoft.com/en-us/windows/wsl/systemd), so Windows has to start the server and keep it alive. The vault's files should sit in [the Linux file system](https://learn.microsoft.com/en-us/windows/wsl/filesystems) for speed, not in a Windows folder.
 
 ### Room for an ERP later
