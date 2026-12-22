@@ -50,4 +50,6 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   every part to be Released, so Minor Edit and Obsolete also block it, and needs the exact versions used to have been
   released. A file that was ever released can't be deleted, only retired. A drawing with exactly one reference fills the
   blanks on its card from that part or assembly.
+- The web page only views the vault (Claude's suggestion, 2026-12-22; k said to continue without choosing). Buttons such as
+  Release can be added later.
 - One owner login, optional check-in comments, and revisions 0, 1, 2 set by the system.

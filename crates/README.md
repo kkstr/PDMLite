@@ -89,12 +89,19 @@ It only listens on its own machine unless started with `--listen`. The connectio
 only with an address on an encrypted network such as Tailscale. Put backups and `pdm verify` on a timer; the server
 doesn't run them.
 
+### Web page
+
+Open the server's address in a browser and paste a key. You can browse folders, search, download, and see data cards,
+history and where a version is used. The page can't change anything, so make its key read-only.
+
+### API
+
 Send the key as `Authorization: Bearer KEY`. It decides which computer a check-out belongs to. Paths start with
 `/api/v1`, except `/health`, which needs no key. Refusals come back as `{"error": "..."}`.
 
 | Request | Does |
 | --- | --- |
-| `GET /files`, `GET /files?deleted=true` | Lists files |
+| `GET /files`, `GET /files?deleted=true`, `GET /files?search=TEXT` | Lists files. A search needs every word to appear in the name, folder, part number or latest card |
 | `GET /files/NAME` | Latest version number and who has it checked out |
 | `GET /files/NAME/versions` | History, newest first |
 | `GET /files/NAME/versions/N/content` | Downloads a version. A download that ends early must be thrown away |

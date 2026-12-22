@@ -1,0 +1,223 @@
+// The vault's web page. It only reads. All text from the vault is added as text, never as HTML.
+"use strict";
+
+const CARD_FIELDS = ["Document Number", "CAD Number", "Part Name", "Description", "Drawn By", "Project Name",
+  "Project Number", "Material", "Heat Treatment", "Surface Treatment"];
+const STATES = { in_work: "In Work", released: "Released", minor_edit: "Minor Edit", obsolete: "Obsolete" };
+
+const $ = (selector) => document.querySelector(selector);
+const main = $("main");
+const saved = { get key() { return localStorage.getItem("pdm-key"); } };
+
+class NeedKey extends Error {}
+
+async function request(path) {
+  const response = await fetch("/api/v1" + path, { headers: { Authorization: "Bearer " + saved.key } });
+  if (response.status === 401) throw new NeedKey();
+  if (!response.ok) {
+    const reply = await response.json().catch(() => ({}));
+    throw new Error(reply.error || "The server answered with status " + response.status);
+  }
+  return response;
+}
+const load = async (path) => (await request(path)).json();
+const filePath = (name) => "/files/" + encodeURIComponent(name);
+
+function el(tag, options, ...children) {
+  const element = Object.assign(document.createElement(tag), options);
+  element.append(...children.filter((child) => child !== null && child !== undefined));
+  return element;
+}
+const link = (text, ...parts) =>
+  el("a", { href: "#/" + parts.map((part) => encodeURIComponent(part)).join("/") }, text);
+const fileLink = (name, version) =>
+  version ? link(name, "file", name, version) : link(name, "file", name);
+const time = (utc) => new Date(utc).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+const size = (bytes) => bytes < 1024 ? bytes + " B" : bytes < 1048576 ? (bytes / 1024).toFixed(0) + " KB"
+  : (bytes / 1048576).toFixed(1) + " MB";
+
+function table(headings, rows, empty) {
+  if (!rows.length) return el("p", { className: "quiet" }, empty);
+  const head = el("tr", {}, ...headings.map((text) => el("th", { scope: "col" }, text)));
+  return el("div", { className: "scroll" }, el("table", {}, el("thead", {}, head), el("tbody", {}, ...rows)));
+}
+const row = (...cells) => el("tr", {}, ...cells.map((cell) => cell instanceof HTMLTableCellElement ? cell
+  : el("td", {}, cell ?? "")));
+const fixed = (content) => el("td", { className: "fixed" }, content ?? "");
+
+function stateText(file) {
+  return STATES[file.state] + (file.revision === null ? "" : ", rev " + file.revision);
+}
+function heldBy(file) {
+  return file.checkout ? el("span", { className: "held" }, `${file.checkout.user} on ${file.checkout.computer}`) : "";
+}
+function fileTable(files, empty, showFolder) {
+  const rows = files.map((file) => row(fileLink(file.name),
+    ...(showFolder ? [file.folder ? link(file.folder, "folder", file.folder) : ""] : []),
+    fixed(file.part_number), fixed(stateText(file)), fixed("v" + file.latest_version), heldBy(file)));
+  const headings = ["Name", ...(showFolder ? ["Folder"] : []), "Part number", "State", "Version", "Checked out by"];
+  return table(headings, rows, empty);
+}
+function breadcrumbs(folder) {
+  const parts = folder ? folder.split("/") : [];
+  const links = [link("Vault")];
+  parts.forEach((part, i) => links.push(" / ", link(part, "folder", parts.slice(0, i + 1).join("/"))));
+  return el("p", { className: "quiet" }, ...links);
+}
+
+async function showFolder(folder) {
+  const files = await load("/files");
+  const inside = folder ? folder + "/" : "";
+  const below = files.filter((file) => folder ? file.folder.startsWith(inside) : file.folder);
+  const folders = [...new Set(below.map((file) => file.folder.slice(inside.length).split("/")[0]))].sort();
+  return [
+    breadcrumbs(folder),
+    el("h1", {}, folder ? folder.split("/").pop() : "Vault"),
+    ...(folders.length ? [el("h2", {}, "Folders"), table(["Name", "Files"], folders.map((name) => {
+      const path = inside + name;
+      const count = below.filter((file) => file.folder === path || file.folder.startsWith(path + "/")).length;
+      return row(link(name, "folder", path), fixed(String(count)));
+    }))] : []),
+    el("h2", {}, "Files"),
+    fileTable(files.filter((file) => file.folder === folder), "No files directly in this folder."),
+  ];
+}
+
+async function showSearch(text) {
+  const files = await load("/files?search=" + encodeURIComponent(text));
+  return [el("h1", {}, "Search"), el("p", { className: "quiet" }, `${files.length} found for "${text}"`),
+    fileTable(files, "Every word must appear in the name, folder, part number or latest data card.", true)];
+}
+
+async function showDeleted() {
+  return [el("h1", {}, "Deleted files"),
+    el("p", { className: "quiet" }, "Nothing here is lost. Bring a file back with pdm recover NAME."),
+    fileTable(await load("/files?deleted=true"), "No deleted files.", true)];
+}
+
+async function showLog() {
+  const log = await load("/log");
+  const rows = log.reverse().slice(0, 500).map((entry) => row(fixed(time(entry.at)), entry.action.replaceAll("_", " "),
+    fileLink(entry.file_name, entry.version), fixed(entry.version ? "v" + entry.version : ""),
+    `${entry.user} on ${entry.computer}`));
+  return [el("h1", {}, "Changes"), el("p", { className: "quiet" }, "Newest first, up to 500."),
+    table(["When", "What", "File", "Version", "Who"], rows, "Nothing has happened yet.")];
+}
+
+async function download(name, version, button) {
+  button.disabled = true;
+  try {
+    const response = await request(`${filePath(name)}/versions/${version}/content`);
+    // Waiting for all of it means a download that is cut short is never offered as a file.
+    const url = URL.createObjectURL(await response.blob());
+    el("a", { href: url, download: name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (error) {
+    report(error);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function showFile(name, wanted) {
+  const file = await load(filePath(name));
+  const number = Number(wanted) || file.latest_version;
+  const version = `${filePath(name)}/versions/${number}`;
+  const [card, versions, revisions, uses, usedBy] = await Promise.all([load(version + "/card"),
+    load(filePath(name) + "/versions"), load(filePath(name) + "/revisions"), load(version + "/references"),
+    load(version + "/where-used")]);
+  const released = card.released;
+  const cardRows = [["Part Number", card.part_number], ["Revision", released?.revision],
+    ["Checked By", released?.user], ["Release Date", released && time(released.at)],
+    ...CARD_FIELDS.map((field) => [field, card.fields[field]])];
+  const button = el("button", { type: "button" }, `Download v${number}`);
+  button.onclick = () => download(file.name, number, button);
+  const used = (list, empty) => table(["Name", "Version", "Quantity"],
+    list.map((item) => row(fileLink(item.name, item.version), fixed("v" + item.version), fixed(String(item.quantity)))), empty);
+  const history = versions.map((item) => {
+    const release = revisions.find((revision) => revision.version === item.number);
+    const line = row(fixed(link("v" + item.number, "file", file.name, item.number)),
+      fixed(release ? "rev " + release.revision : ""), fixed(time(item.at)), `${item.user} on ${item.computer}`,
+      fixed(size(item.size)), item.comment);
+    if (item.number === number) line.className = "current";
+    return line;
+  });
+  return [
+    breadcrumbs(file.folder),
+    el("h1", {}, file.name),
+    el("p", {}, file.deleted ? "Deleted" : stateText(file), file.checkout ? ", checked out by " : null,
+      file.checkout ? heldBy(file) : null),
+    el("p", {}, button, number === file.latest_version ? null
+      : el("span", { className: "quiet" }, `  Older version. The latest is v${file.latest_version}.`)),
+    el("div", { className: "columns" },
+      el("section", {}, el("h2", {}, `Data card, v${number}`), el("table", { className: "card" }, el("tbody", {},
+        ...cardRows.map(([field, value]) => el("tr", {}, el("th", { scope: "row" }, field), el("td", {}, String(value ?? ""))))))),
+      el("section", {}, el("h2", {}, `v${number} uses`), used(uses, "Nothing recorded."),
+        el("h2", {}, `Where v${number} is used`), used(usedBy, "Nothing uses this version."))),
+    el("h2", {}, "History"),
+    table(["Version", "Revision", "When", "Who", "Size", "Comment"], history),
+  ];
+}
+
+function report(error) {
+  if (error instanceof NeedKey) {
+    if (saved.key) $("#message").textContent = "That key doesn't work. It may have been mistyped or revoked.";
+    $("#message").hidden = !saved.key;
+    localStorage.removeItem("pdm-key");
+    main.replaceChildren();
+    $("header").hidden = true;
+    $("#sign-in").hidden = false;
+    $("#key").focus();
+    return;
+  }
+  $("#message").textContent = error instanceof TypeError ? "The server can't be reached." : error.message;
+  $("#message").hidden = false;
+}
+
+let latest = 0;
+async function show() {
+  const turn = ++latest;
+  $("#message").hidden = true;
+  if (!saved.key) return report(new NeedKey());
+  $("#sign-in").hidden = true;
+  $("header").hidden = false;
+  const [page = "", ...rest] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
+  try {
+    const content = await ({ file: () => showFile(...rest), folder: () => showFolder(rest[0]),
+      search: () => showSearch(rest[0]), log: showLog, deleted: showDeleted }[page] ?? (() => showFolder("")))();
+    // A slow page must not replace one that was asked for later.
+    if (turn !== latest) return;
+    main.replaceChildren(...content);
+    document.title = main.querySelector("h1").textContent + " - PDMLite";
+    if (page !== "search") $("#search").value = "";
+  } catch (error) {
+    if (turn !== latest) return;
+    main.replaceChildren();
+    report(error);
+  }
+}
+
+let typing;
+$("#search").addEventListener("input", (event) => {
+  clearTimeout(typing);
+  typing = setTimeout(() => {
+    const text = event.target.value.trim();
+    const target = text ? "#/search/" + encodeURIComponent(text) : "#/";
+    // Typing replaces the last search, so Back leaves the search in one step.
+    if (location.hash.startsWith("#/search/")) history.replaceState(null, "", target);
+    else history.pushState(null, "", target);
+    show();
+  }, 200);
+});
+$("#sign-in").addEventListener("submit", (event) => {
+  event.preventDefault();
+  localStorage.setItem("pdm-key", $("#key").value.trim());
+  $("#key").value = "";
+  show();
+});
+$("#sign-out").addEventListener("click", () => {
+  localStorage.removeItem("pdm-key");
+  show();
+});
+window.addEventListener("hashchange", show);
+show();

@@ -1,7 +1,7 @@
 # PDMLite
 
 A personal, SOLIDWORKS PDM-style vault that will run as a Rust server on Linux. Two pieces exist so far: the
-[vault with its command line and server API](crates/README.md), which has no web page yet, and the
+[vault with its command line, server and web page](crates/README.md), and the
 [SOLIDWORKS trial add-in](trial/solidworks-addin/README.md).
 
 - [Spec](docs/spec.md): what it will do, how it is put together and the build order (draft).
