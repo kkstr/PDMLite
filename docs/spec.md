@@ -97,25 +97,25 @@ SQLite suits one user. If the vault later serves a team, moving to PostgreSQL wo
 - **Damage:** a scheduled check re-reads stored files against their checksums and reports any mismatch.
 - **Backup:** one command makes a consistent copy of the database and files. A restore is only trusted once an automated test has performed one.
 - **Server unreachable:** checked-out files stay editable locally and are checked in later.
-- **Access:** encrypted connections and a separate key per computer. A computer or browser gets its key by signing in with
+- **Access:** a separate key per computer. A computer or browser gets its key by signing in with
   the owner's username and password, or has one made for it with `pdm key-add`. The password is never stored, only a hash of
-  it on the server. Away from home, use a VPN rather than exposing the server to the internet. k's notes name Tailscale, with no router ports opened.
+  it on the server. The server speaks plain HTTP, so another computer reaches it only over a VPN that encrypts the connection, never through an open router port. k's notes name Tailscale.
 
 ### Where it runs
 
 Taken from k's home setup notes as the working plan. It is easy to change. The first stage ended on 2026-12-24: the vault in
 WSL was deleted, and the Dell's is now the only one.
 
-- **Start:** the server runs in WSL2, the Linux system inside Windows, on the main PC. SOLIDWORKS, the add-in and the desktop helper run on the same PC.
-- **Later:** the server moves to an always-on Linux mini PC when restarts, sleep or gaming get in the way. The machine is a Dell OptiPlex 5000 SFF, bought along with a 16-port switch. A 12U open rack and mirrored SSDs are planned, with no NAS. The parts are in [the charts](architecture.md#planned-server-hardware). The move is a backup followed by a restore, so the restore test in build step 2 also proves the move.
+- **Start (over):** the server ran in WSL2, the Linux system inside Windows, on the main PC, beside SOLIDWORKS, the add-in and the desktop helper.
+- **Now:** the server runs on an always-on Linux mini PC, so that restarts, sleep or gaming don't get in the way. The machine is a Dell OptiPlex 5000 SFF, bought along with a 16-port switch. A 12U open rack and mirrored SSDs are planned, with no NAS. The parts are in [the charts](architecture.md#planned-server-hardware). Moving a vault to another machine is a backup followed by a restore, so the restore test in build step 2 also proves a move.
 - **Working files:** CAD files are opened from the main PC's own SSD, never directly from the server. Check-in sends them to the vault.
 - **Power:** a rack UPS is left out while testing, because the house has its own UPS. Check that it covers the server, switches over fast enough and can signal a low battery before the vault holds real work.
 - **Setting it up:** the installer, damage check and timed backups are in [deploy](../deploy/README.md). k decided on 2026-12-23 that backups are connected later.
-- **Backups:** nightly to a 2 TB USB drive, plus an encrypted cloud copy. While the server shares the main PC, these are the only copies on other hardware.
+- **Backups:** nightly to a 2 TB USB drive, plus an encrypted cloud copy. Until they are connected, the vault is the only copy.
 
 **Sharing the Dell:** k decided that the same machine also runs the automation and AI agents. Agents reach the vault only through its API, proposed with a read-only key to start. 16 GB of memory should be enough to start, and the Dell takes up to 128 GB.
 
-Two WSL2 limits shape the first stage. Background services [don't keep WSL running](https://learn.microsoft.com/en-us/windows/wsl/systemd), so Windows has to start the server and keep it alive. The vault's files should sit in [the Linux file system](https://learn.microsoft.com/en-us/windows/wsl/filesystems) for speed, not in a Windows folder.
+Anyone who runs the server in WSL2 meets two limits. Background services [don't keep WSL running](https://learn.microsoft.com/en-us/windows/wsl/systemd), so Windows has to start the server and keep it alive. The vault's files should sit in [the Linux file system](https://learn.microsoft.com/en-us/windows/wsl/filesystems) for speed, not in a Windows folder.
 
 ### Room for an ERP later
 

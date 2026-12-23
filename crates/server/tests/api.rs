@@ -677,3 +677,28 @@ fn only_one_password_is_checked_at_a_time() {
             .all(|&status| status == 403 || status == 429)
     );
 }
+
+#[test]
+fn health_says_when_nothing_can_be_stored() {
+    let health = |s: &Server| {
+        let (status, body) = s.send("", "GET", "/health", b"");
+        (status, String::from_utf8(body).unwrap())
+    };
+    let s = start();
+    assert_eq!(health(&s), (200, "ok".to_owned()));
+    // Nothing is left behind by the look.
+    let incoming = s.root().join("incoming");
+    assert_eq!(std::fs::read_dir(&incoming).unwrap().count(), 0);
+
+    // A file where uploads should arrive: the database still opens, and nothing can be stored.
+    let s = start();
+    let incoming = s.root().join("incoming");
+    std::fs::remove_dir(&incoming).unwrap();
+    std::fs::write(&incoming, "in the way").unwrap();
+    let (status, body) = health(&s);
+    assert_eq!(status, 503, "{body}");
+    assert!(
+        body.contains("can't store") && !body.contains("incoming"),
+        "{body}"
+    );
+}

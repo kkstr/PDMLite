@@ -24,6 +24,8 @@ pub fn prepare(folder: &Path) -> Result<()> {
 }
 
 /// Makes a new backup, then removes the oldest beyond `keep`. Nothing is removed if it fails.
+/// The new one is never removed. Ones dated later than now, as after the clock was set back, are
+/// left alone and don't count.
 pub fn run(vault: &Vault, folder: &Path, keep: usize, now: Timestamp) -> Result<PathBuf> {
     if !folder.join(MARKER).is_file() {
         bail!(
@@ -38,8 +40,9 @@ pub fn run(vault: &Vault, folder: &Path, keep: usize, now: Timestamp) -> Result<
     let new = folder.join(name);
     vault.back_up(&new)?;
     remove_leftovers(folder)?;
-    let old = backups(folder)?;
-    for old in old.iter().rev().skip(keep.max(1)) {
+    // The names sort by time.
+    let older = backups(folder)?.into_iter().filter(|old| *old < new);
+    for old in older.collect::<Vec<_>>().iter().rev().skip(keep.max(1) - 1) {
         fs::remove_dir_all(old).with_context(|| format!("removing {}", old.display()))?;
     }
     Ok(new)
@@ -125,5 +128,23 @@ mod tests {
         assert_eq!(names, expected);
         // A second one at the same moment is refused rather than replacing the first.
         assert!(run(4).is_err());
+
+        let days = || -> Vec<String> {
+            backups(&folder)
+                .unwrap()
+                .iter()
+                .map(|path| path.file_name().unwrap().to_str().unwrap()[16..18].to_owned())
+                // Not the folder made above by hand, which holds no backup.
+                .collect()
+        };
+        // The clock is set back. What was just made stays, and so do those from its future.
+        let made = run(1).unwrap();
+        assert!(made.is_dir(), "the new backup was removed");
+        assert_eq!(days(), ["01", "03", "04"]);
+        run(2).unwrap();
+        assert_eq!(days(), ["01", "02", "03", "04"]);
+        // Put right again, and the usual two are kept.
+        run(5).unwrap();
+        assert_eq!(days(), ["04", "05"]);
     }
 }

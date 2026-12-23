@@ -39,7 +39,7 @@ treated as agreed.
 | 2026-12-23 | The new add-in's actions passed in a hidden SOLIDWORKS: an assembly checked in and released with its parts, and an open file reloaded with a newer version. | Get latest can replace files that are open. The panel, tab and dialogs were only looked at with sample data, outside SOLIDWORKS. |
 | 2026-12-23 | SOLIDWORKS can change the path of a part inside a closed assembly, even before the part is at its new place. | A rename can be prepared in copies and stored all at once. Tried on two small assemblies only. |
 | 2026-12-23 | Renaming and moving passed in a hidden SOLIDWORKS: a part and its drawing, used twice and mated in a released assembly inside another one, with everything open. | Mates, quantities, the drawing view, the state and the revision survive. Several configurations, virtual components and Toolbox parts were not part of it. |
-| 2026-12-23 | Ubuntu Server 26.04.1 is installed on the Dell. | PDMLite isn't installed on it yet. |
+| 2026-12-23 | Ubuntu Server 26.04.1 is installed on the Dell. | PDMLite wasn't installed on it then. It has been since 2026-12-24. |
 
 ## Open: waiting on k
 
@@ -52,7 +52,7 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
 - SQLite for the database, and plain folders for file contents named by checksum.
 - A Rust helper on Windows, with a thin C# add-in inside SOLIDWORKS.
 - From k's home setup notes (2026-12-22): the server starts in WSL2 on the main PC and moves to an always-on Linux mini
-  PC when restarts, sleep or gaming get in the way. The notes cover k's wider home setup, not this vault by name, so
+  PC when restarts, sleep or gaming get in the way (it now runs on the Dell, 2026-12-24). The notes cover k's wider home setup, not this vault by name, so
   this is a working plan that is easy to change.
 - The rest of the server hardware, not called final by k: a second SSD mirrored inside the Dell, a deeper shelf for it and a
   12U open rack. No NAS for now. No rack UPS while testing.

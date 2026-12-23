@@ -11,9 +11,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cloud_filter::placeholder::{OpenOptions, UpdateOptions};
+use cloud_filter::root::{SecurityId, SyncRootIdBuilder};
 use pdm_helper::explorer::tracked_version;
 use serde_json::json;
 use vault::{Action, Actor, CheckIn, Vault};
+use windows_registry::LOCAL_MACHINE;
 
 /// Windows gives files this mark while their content is not on the computer.
 const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
@@ -29,8 +31,91 @@ struct Setup {
     _runtime: tokio::runtime::Runtime,
 }
 
+const SYNC_ROOTS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager";
+
+/// The folders that Windows knows as PDMLite's, under the folder these tests make theirs in, with
+/// the last part of the name Windows files each under.
+fn registered_test_folders() -> Vec<(String, PathBuf)> {
+    let Ok(all) = LOCAL_MACHINE.open(SYNC_ROOTS) else {
+        return Vec::new();
+    };
+    let mine = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let mut found = Vec::new();
+    for name in all.keys().into_iter().flatten() {
+        let Some(account) = name
+            .strip_prefix("PDMLite!")
+            .and_then(|rest| rest.split('!').nth(1))
+        else {
+            continue;
+        };
+        let Ok(roots) = all.open(format!(r"{name}\UserSyncRoots")) else {
+            continue;
+        };
+        for (user, _) in roots.values().into_iter().flatten() {
+            if let Ok(folder) = roots.get_string(user).map(PathBuf::from)
+                && folder.starts_with(mine)
+            {
+                found.push((account.to_owned(), folder));
+            }
+        }
+    }
+    found
+}
+
+fn running(process: &str) -> bool {
+    let output = Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {process}"), "/NH", "/FO", "CSV"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).contains(&format!("\"{process}\""))
+}
+
+/// A run that was stopped half way leaves its folder registered with Windows. Only folders made by
+/// these tests, by a process that has ended, are touched.
+fn clear_earlier_runs() {
+    for (account, folder) in registered_test_folders() {
+        // .../explorer-NAME-PROCESS/folder
+        let Some(run) = folder.parent() else {
+            continue;
+        };
+        let name = run.file_name().unwrap_or_default().to_string_lossy();
+        let ours = name.starts_with("explorer-") && folder.ends_with("folder");
+        if !ours || name.rsplit('-').next().is_none_or(running) {
+            continue;
+        }
+        if unregister(&account, &folder) {
+            remove_folder(run);
+        }
+    }
+}
+
+/// By its registered name, which works when the folder is long gone.
+fn unregister(account: &str, folder: &Path) -> bool {
+    let done = SecurityId::current_user().and_then(|user| {
+        SyncRootIdBuilder::new("PDMLite")
+            .user_security_id(user)
+            .account_name(account)
+            .build()
+            .unregister()
+    });
+    if let Err(e) = &done {
+        eprintln!("left registered: {}: {e}", folder.display());
+    }
+    done.is_ok()
+}
+
+fn remove_folder(run: &Path) {
+    // Read-only files can't be deleted on Windows.
+    for entry in fs::read_dir(run.join("folder")).into_iter().flatten() {
+        let _ = working::set_writable(&entry.unwrap().path(), true);
+    }
+    let _ = fs::remove_dir_all(run);
+}
+
 impl Setup {
     fn new(name: &str) -> Self {
+        static CLEARED: std::sync::Once = std::sync::Once::new();
+        CLEARED.call_once(clear_earlier_runs);
         // Windows refuses vault folders inside the Temp folder.
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("explorer-{name}-{}", std::process::id()));
@@ -150,11 +235,15 @@ impl Drop for Setup {
     fn drop(&mut self) {
         self.stop();
         let _ = self.command().arg("--remove").status();
-        // Read-only files can't be deleted on Windows.
-        for entry in fs::read_dir(self.dir.join("folder")).into_iter().flatten() {
-            let _ = working::set_writable(&entry.unwrap().path(), true);
+        // Now and then that fails, with nothing to show for it.
+        let folder = self.dir.join("folder");
+        for (account, registered) in registered_test_folders() {
+            if registered == folder {
+                eprintln!("--remove did not unregister {}", folder.display());
+                unregister(&account, &folder);
+            }
         }
-        let _ = fs::remove_dir_all(&self.dir);
+        remove_folder(&self.dir);
     }
 }
 
@@ -179,6 +268,38 @@ fn status(path: &Path) -> String {
         .output()
         .unwrap();
     String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn what_an_interrupted_run_left_registered_is_cleared() {
+    // A process that has ended stands in for the run that was stopped.
+    let mut gone = Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+    gone.wait().unwrap();
+    let run = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("explorer-left-{}", gone.id()));
+    let folder = run.join("folder");
+    fs::create_dir_all(&folder).unwrap();
+    let settings = run.join("helper.json");
+    let content = json!({"server": "http://127.0.0.1:1", "key": "-", "folder": folder});
+    fs::write(&settings, content.to_string()).unwrap();
+    // Registers the folder, and is stopped before it can take that back.
+    let mut program = Command::new(env!("CARGO_BIN_EXE_pdm-explorer"))
+        .args(["--folder-only", "--every", "100", "--settings"])
+        .arg(&settings)
+        .spawn()
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(15);
+    let registered = || registered_test_folders().iter().any(|(_, f)| *f == folder);
+    while !registered() {
+        assert!(Instant::now() < end, "the folder was never registered");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    program.kill().unwrap();
+    program.wait().unwrap();
+    fs::remove_dir_all(&run).unwrap();
+
+    clear_earlier_runs();
+    assert!(!registered());
+    assert!(!run.exists());
 }
 
 #[test]

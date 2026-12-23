@@ -56,6 +56,11 @@ impl Vault {
         })
     }
 
+    /// Whether a file could be stored now. This writes to disk, so don't ask more than needed.
+    pub fn check_can_store(&self) -> Result<()> {
+        self.store.probe()
+    }
+
     /// Removes temporary files older than this that interrupted uploads left in the vault.
     pub fn clean_incoming(&self, older_than: Duration) -> Result<usize> {
         self.store.clean_incoming(older_than)

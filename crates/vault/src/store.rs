@@ -79,6 +79,15 @@ impl Store {
         Ok((checksum, length))
     }
 
+    /// Writes a megabyte where uploads arrive, makes sure it is on disk, and removes it. Fails on
+    /// a full or read-only disk.
+    pub fn probe(&self) -> Result<()> {
+        let mut temp = NamedTempFile::new_in(&self.incoming).at(&self.incoming)?;
+        temp.write_all(&vec![0; 1 << 20]).at(temp.path())?;
+        temp.as_file().sync_all().at(temp.path())?;
+        temp.close().at(&self.incoming)
+    }
+
     /// Removes what uploads cut short by a power cut or a kill left behind. Only old files, because
     /// a newer one may belong to a command that is still running. Returns how many were removed.
     pub fn clean_incoming(&self, older_than: Duration) -> Result<usize> {
