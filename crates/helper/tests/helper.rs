@@ -660,9 +660,12 @@ fn a_server_from_before_passwords_is_named_as_such() {
         .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
         .unwrap();
     let server = format!("http://{}", listener.local_addr().unwrap());
-    // An older server has no such request.
+    // An older server has no such request. This one reads it before saying so, because Windows can
+    // report an answer that comes sooner as a lost connection.
+    let app = axum::Router::new()
+        .fallback(|_: axum::body::Bytes| async { axum::http::StatusCode::NOT_FOUND });
     s._runtime
-        .spawn(async move { axum::serve(listener, axum::Router::new()).await });
+        .spawn(async move { axum::serve(listener, app).await });
     let request = json!({"server": server, "folder": s.folder("NEW"),
         "username": "owner", "password": a_password()});
     refused(&s.ask("NEW", &["setup"], &request.to_string()), "too old");
