@@ -8,6 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use ureq::http::Response;
 use ureq::{Agent, Body, SendBody, Timeout};
 use vault::{Actor, Card, FileInfo, Relocation, UsedVersion, Version};
@@ -203,6 +204,42 @@ impl Client {
             .send(SendBody::none());
         self.check(reply)?;
         Ok(())
+    }
+
+    /// One request for the administration window, answered with the status and whatever came
+    /// back. An error means that the server never answered.
+    pub fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value)> {
+        let url = self.url(path);
+        let auth = self.auth();
+        let empty = serde_json::json!({});
+        let body = body.unwrap_or(&empty);
+        let reply = match method {
+            "GET" => self.agent.get(url).header("Authorization", auth).call(),
+            "DELETE" => self.agent.delete(url).header("Authorization", auth).call(),
+            "POST" => self
+                .agent
+                .post(url)
+                .header("Authorization", auth)
+                .send_json(body),
+            "PUT" => self
+                .agent
+                .put(url)
+                .header("Authorization", auth)
+                .send_json(body),
+            _ => bail!("there is no such kind of request"),
+        };
+        let reply = match reply {
+            Err(e) if method != "GET" && !never_sent(&e) => bail!(
+                "the vault server at {} didn't answer: {e}. {UNSURE}",
+                self.server
+            ),
+            other => other.map_err(|e| {
+                anyhow!("the vault server at {} can't be reached: {e}", self.server)
+            })?,
+        };
+        let status = reply.status().as_u16();
+        let text = reply.into_body().read_to_string().unwrap_or_default();
+        Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
     }
 
     pub fn me(&self) -> Result<Actor> {

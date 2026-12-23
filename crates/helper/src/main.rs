@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use vault::{FileInfo, Move, Relocation, State, Update, UsedVersion, Version};
 use working::Source;
 
+use pdm_helper::api::{self, Refused};
 use pdm_helper::client::{Client, UploadHeader, unsure};
 use pdm_helper::settings::{self, Settings};
 
@@ -40,6 +41,11 @@ enum Command {
     Setup,
     /// Show the server and vault folder in use
     Settings,
+    /// Say who is signed in on this computer, and with what rights
+    Session,
+    /// Ask the server something for the administration window: {method, path, body} as JSON on
+    /// standard input
+    Api,
     /// Say how a local file stands against the vault
     Status { file: PathBuf },
     /// Say briefly how many local files stand. A JSON list of paths comes on standard input
@@ -134,7 +140,21 @@ struct LocalReference {
 fn main() -> ExitCode {
     let (answer, code) = match run(Cli::parse()) {
         Ok(answer) => (json!({ "ok": answer }), ExitCode::SUCCESS),
-        Err(e) => (json!({ "error": format!("{e:#}") }), ExitCode::FAILURE),
+        Err(e) => {
+            let mut answer = json!({ "error": format!("{e:#}") });
+            if let Some(refused) = e.downcast_ref::<Refused>() {
+                if let Some(status) = refused.status {
+                    answer["status"] = json!(status);
+                }
+                if refused.signed_out {
+                    answer["signed_out"] = json!(true);
+                }
+                if refused.older {
+                    answer["older"] = json!(true);
+                }
+            }
+            (answer, ExitCode::FAILURE)
+        }
     };
     println!("{answer}");
     code
@@ -146,10 +166,24 @@ fn run(cli: Cli) -> Result<Value> {
         return setup(&path);
     }
 
-    let settings = Settings::load(&path)?;
+    if let Command::Session = cli.command {
+        return Ok(api::session(Settings::load(&path).ok().as_ref()));
+    }
+
+    let settings = Settings::load(&path).map_err(|e| Refused {
+        message: format!("{e:#}"),
+        signed_out: true,
+        ..Refused::default()
+    })?;
     let client = Client::new(&settings.server, &settings.key);
     match cli.command {
-        Command::Setup => unreachable!("handled above"),
+        Command::Setup | Command::Session => unreachable!("handled above"),
+        Command::Api => {
+            // In fixed words, because what the parser says can quote a password in the body.
+            let request = serde_json::from_str(&input()?)
+                .map_err(|_| anyhow::anyhow!("the request made no sense"))?;
+            api::api(&client, &request)
+        }
         // Never the key: nothing needs it back.
         Command::Settings => Ok(json!({ "server": settings.server, "folder": settings.folder })),
         Command::Status { file } => status(&client, &settings, &file),
