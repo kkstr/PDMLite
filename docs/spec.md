@@ -103,7 +103,8 @@ SQLite suits one user. If the vault later serves a team, moving to PostgreSQL wo
 
 ### Where it runs
 
-Taken from k's home setup notes as the working plan. It is easy to change.
+Taken from k's home setup notes as the working plan. It is easy to change. The first stage ended on 2026-12-24: the vault in
+WSL was deleted, and the Dell's is now the only one.
 
 - **Start:** the server runs in WSL2, the Linux system inside Windows, on the main PC. SOLIDWORKS, the add-in and the desktop helper run on the same PC.
 - **Later:** the server moves to an always-on Linux mini PC when restarts, sleep or gaming get in the way. The machine is a Dell OptiPlex 5000 SFF, bought along with a 16-port switch. A 12U open rack and mirrored SSDs are planned, with no NAS. The parts are in [the charts](architecture.md#planned-server-hardware). The move is a backup followed by a restore, so the restore test in build step 2 also proves the move.
