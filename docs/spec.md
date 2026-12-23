@@ -7,7 +7,7 @@
 
 ## Goal and scope
 
-This is a brand new vault for one person that keeps the habits of SOLIDWORKS PDM and runs as a Rust server on Linux. The company PDM guideline is a reference for familiar behaviour, not a list of requirements.
+This is a brand new vault for one person that keeps the habits of SOLIDWORKS PDM and runs as a Rust server on Linux.
 
 **In the first release:** check-in and check-out, version history, revisions, a short workflow, data cards, search, backup and restore, and a SOLIDWORKS add-in.
 
@@ -17,14 +17,14 @@ This is a brand new vault for one person that keeps the habits of SOLIDWORKS PDM
 
 These are guesses for a one-person vault. Change any that don’t suit.
 
-| Topic | Company guideline | Proposed here |
-| --- | --- | --- |
-| Workflow | 7 states with manager approval | 4 states, no second approver |
-| Accounts | Groups with different rights | One owner, with a username and password; every record still stores who did it |
-| Check-in comment | Required | Prompted for, can be left blank |
-| Revisions | 0, 1, 2, set by the system | Same |
-| File names | No duplicates in the vault | Same, enforced by the server |
-| Deleting | Recoverable; only the admin can destroy | Recoverable; destroying is a separate, confirmed step |
+| Topic | Proposed |
+| --- | --- |
+| Workflow | 4 states, no second approver |
+| Accounts | One owner, with a username and password; every record still stores who did it |
+| Check-in comment | Prompted for, can be left blank |
+| Revisions | 0, 1, 2, set by the system |
+| File names | No duplicates in the vault, enforced by the server |
+| Deleting | Recoverable; destroying is a separate, confirmed step |
 
 ## How the vault behaves
 
@@ -59,7 +59,7 @@ The first release is revision 0, and each later full release adds one. A minor e
 
 ### Data cards
 
-The starting fields come from the company guideline: Document Number, Part Number, CAD Number, Part Name, Description, Drawn By, Checked By, Project Name, Project Number, Material, Heat Treatment and Surface Treatment. Company Name is dropped as a guess.
+The starting fields are Document Number, Part Number, CAD Number, Part Name, Description, Drawn By, Checked By, Project Name, Project Number, Material, Heat Treatment and Surface Treatment.
 
 - Material, Heat Treatment and Surface Treatment are edited in the part and shown on the card.
 - Drawing cards fill themselves from the part card.
@@ -134,7 +134,7 @@ k's notes plan for AI agents on the same hardware. No agent code is written now.
 - Access starts read-only, and write access is added one action at a time.
 - Released files stay read-only to agents, and deleting always needs k's approval.
 
-The notes also rule out employer or customer files on this hardware without written approval, so the vault holds only k's own work.
+The vault holds only k's own work: nobody else's files without written approval.
 
 ## Build order
 
