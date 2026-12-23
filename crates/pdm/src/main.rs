@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use jiff::Timestamp;
 use vault::{
-    Action, Actor, CARD_FIELDS, Card, CheckIn, Health, Move, Reference, Relocation, UsedVersion,
+    Action, Actor, Card, CheckIn, Health, Move, Reference, Relocation, UsedVersion, Variable,
     Vault, Version,
 };
 
@@ -340,7 +340,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Reinstate { name } => {
             change_state(&vault, &actor()?, &name, Action::Reinstate)?;
         }
-        Command::Card { name, version } => print_card(&vault.card(&name, version)?),
+        Command::Card { name, version } => {
+            print_card(&vault.card(&name, version)?, &vault.variables()?);
+        }
         Command::Revisions { name } => {
             for r in vault.revisions(&name)? {
                 println!(
@@ -587,7 +589,7 @@ fn change_state(vault: &Vault, actor: &Actor, name: &str, action: Action) -> Res
     Ok(())
 }
 
-fn print_card(card: &Card) {
+fn print_card(card: &Card, variables: &[Variable]) {
     let released = card.released.as_ref();
     let line = |field: &str, value: &str| println!("{field:<18} {value}");
     line("File", &format!("{} v{}", card.name, card.version));
@@ -602,8 +604,11 @@ fn print_card(card: &Card) {
     );
     line("Checked By", released.map_or("", |r| &r.user));
     line("Release Date", released.map_or("", |r| &r.at));
-    for field in CARD_FIELDS {
-        line(field, card.fields.get(field).map_or("", String::as_str));
+    for variable in variables {
+        let value = card.fields.get(&variable.name);
+        if !variable.retired || value.is_some() {
+            line(&variable.name, value.map_or("", String::as_str));
+        }
     }
 }
 

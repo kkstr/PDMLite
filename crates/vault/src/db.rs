@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 mod accounts;
+mod variables;
 
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
 use rusqlite::{
@@ -29,6 +30,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_6.sql"),
     include_str!("schema_7.sql"),
     include_str!("schema_8.sql"),
+    include_str!("schema_9.sql"),
 ];
 
 /// The migration after which the owner of older vaults becomes a user.
@@ -386,7 +388,9 @@ impl Tx<'_> {
             .0
             .prepare("SELECT field, value FROM card_values WHERE version_id = ?1")?;
         let rows = query.query_map([version], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let card = rows.collect::<rusqlite::Result<_>>()?;
+        // Under the names the variables have now, whatever they were called then.
+        Ok(crate::variables::renamed(&self.variable_names()?, card))
     }
 
     pub fn set_deleted(&self, file: i64, deleted: bool) -> Result<()> {
@@ -736,6 +740,25 @@ impl Tx<'_> {
         let rows = query.query_map([], |row| row.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+}
+
+/// The word that an enum is stored as, which is the one it has in JSON.
+fn name_of<T: serde::Serialize>(value: &T) -> String {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(name)) => name,
+        _ => unreachable!("only used for enums without data"),
+    }
+}
+
+fn from_name<T: serde::de::DeserializeOwned>(name: &str) -> Option<T> {
+    serde_json::from_value(name.into()).ok()
+}
+
+fn stored<T: serde::de::DeserializeOwned>(row: &Row, column: usize) -> rusqlite::Result<T> {
+    from_name(&row.get::<_, String>(column)?).ok_or_else(|| {
+        let kind = rusqlite::types::Type::Text;
+        rusqlite::Error::FromSqlConversionFailure(column, kind, "not a known word".into())
+    })
 }
 
 fn key_info(row: &Row) -> rusqlite::Result<KeyInfo> {

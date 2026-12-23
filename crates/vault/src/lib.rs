@@ -13,6 +13,7 @@ pub mod jobs;
 mod name;
 mod rights;
 mod store;
+mod variables;
 mod vault;
 mod workflow;
 
@@ -28,6 +29,7 @@ pub use error::{Error, Result};
 /// Whether a file or folder name can be used. Programs that get names from a server check them again.
 pub use name::check as check_name;
 pub use rights::{Right, Rights};
+pub use variables::{FileKind, Source, Variable, VariableInput, VariableType};
 pub use vault::{Health, Vault};
 pub use workflow::{Action, State};
 

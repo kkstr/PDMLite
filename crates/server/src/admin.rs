@@ -5,7 +5,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
-use vault::{Group, GroupInput, NewUser, SignIn, User, UserInput, Vault};
+use vault::{Group, GroupInput, NewUser, SignIn, User, UserInput, Variable, VariableInput, Vault};
 
 use crate::{Caller, Done, Failure, Reply, Root, from_json, with_vault};
 
@@ -133,4 +133,44 @@ pub(crate) async fn delete_group(
         Ok(Done {})
     })
     .await
+}
+
+pub(crate) async fn variables(State(root): State<Root>) -> Reply<Vec<Variable>> {
+    answer(root, |vault| vault.variables()).await
+}
+
+pub(crate) async fn add_variable(
+    Caller(actor): Caller,
+    State(root): State<Root>,
+    body: Bytes,
+) -> Reply<Variable> {
+    let variable: VariableInput = from_json(&body)?;
+    answer(root, move |vault| vault.add_variable(&actor, &variable)).await
+}
+
+pub(crate) async fn change_variable(
+    Caller(actor): Caller,
+    State(root): State<Root>,
+    Path(variable): Path<String>,
+    body: Bytes,
+) -> Reply<Variable> {
+    let (variable, change) = (id(&variable)?, from_json::<VariableInput>(&body)?);
+    answer(root, move |vault| {
+        vault.change_variable(&actor, variable, &change)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct Order {
+    ids: Vec<i64>,
+}
+
+pub(crate) async fn order_variables(
+    Caller(actor): Caller,
+    State(root): State<Root>,
+    body: Bytes,
+) -> Reply<Vec<Variable>> {
+    let order: Order = from_json(&body)?;
+    answer(root, move |vault| vault.order_variables(&actor, &order.ids)).await
 }

@@ -12,8 +12,8 @@ use crate::db::{Db, Tx};
 use crate::error::{Error, IoContext, Result};
 use crate::store::{Store, sync_dir};
 use crate::{
-    Action, Actor, Card, CheckIn, Checksum, FileInfo, KeyInfo, LogEntry, Reference, Relocation,
-    Revision, Right, State, UsedVersion, Version, card, name,
+    Action, Actor, Card, CheckIn, Checksum, FileInfo, FileKind, KeyInfo, LogEntry, Reference,
+    Relocation, Revision, Right, State, UsedVersion, Version, card, name,
 };
 
 const DATABASE: &str = "vault.db";
@@ -80,7 +80,7 @@ impl Vault {
         let allowed = |tx: &Tx| {
             require_unused(tx, name)?;
             let mut card = BTreeMap::new();
-            card::apply(&mut card, &details.card)?;
+            card::apply(&mut card, &details.card, &tx.variable_names()?)?;
             let references = details.references.as_deref().unwrap_or_default();
             Ok((resolve(tx, None, references)?, card))
         };
@@ -134,7 +134,7 @@ impl Vault {
                 None => return Err(Error::ReferencesNotStated(name)),
             };
             let mut card = tx.card(latest_id)?;
-            card::apply(&mut card, &details.card)?;
+            card::apply(&mut card, &details.card, &tx.variable_names()?)?;
             Ok((file, latest.number, references, card))
         };
 
@@ -196,6 +196,7 @@ impl Vault {
             };
             if let Some(revision) = revision {
                 require_released_references(tx, &name, version)?;
+                require_values(tx, &name, version)?;
                 tx.insert_revision(file, revision, version, actor)?;
             }
             tx.set_state(file, new_state)?;
@@ -214,21 +215,12 @@ impl Vault {
         self.db.read(|tx| {
             let (file, name) = find(tx, name)?;
             let (id, version) = find_version(tx, file, &name, number)?;
-            let mut fields = tx.card(id)?;
             let file_info = info(tx, &name)?;
-            let mut part_number = file_info.part_number;
-            // A drawing fills its blanks from what it draws. With several references there is no
-            // telling which one that is, so then it only shows its own fields.
-            if card::is_drawing(&name)
-                && let [drawn] = tx.references(id)?.as_slice()
-            {
-                let (drawn_file, _) = find(tx, &drawn.name)?;
-                let (drawn_id, _) = find_version(tx, drawn_file, &drawn.name, Some(drawn.version))?;
-                for (field, value) in tx.card(drawn_id)? {
-                    fields.entry(field).or_insert(value);
-                }
-                part_number = info(tx, &drawn.name)?.part_number;
-            }
+            let (fields, drawn) = full_card(tx, &name, id)?;
+            let part_number = match drawn {
+                Some(drawn) => info(tx, &drawn)?.part_number,
+                None => file_info.part_number,
+            };
             let released = tx.revisions(file)?;
             Ok(Card {
                 version: version.number,
@@ -253,7 +245,7 @@ impl Vault {
             if folder.is_empty() {
                 return Err(Error::Invalid("give the folder a name".into()));
             }
-            // The names that Office and SOLIDWORKS give their lock files.
+            // How the names of lock files start.
             if folder.split('/').any(|part| part.starts_with("~$")) {
                 return Err(Error::Invalid("a folder name can't start with ~$".into()));
             }
@@ -769,6 +761,49 @@ fn plan(tx: &Tx, change: &Relocation) -> Result<Plan> {
         });
     }
     Ok(Plan { moves, updates })
+}
+
+/// The values of a version's card, and the file that a drawing takes its blanks from.
+fn full_card(
+    tx: &Tx,
+    name: &str,
+    version: i64,
+) -> Result<(BTreeMap<String, String>, Option<String>)> {
+    let mut fields = tx.card(version)?;
+    // A drawing fills its blanks from what it draws. With several references there is no
+    // telling which one that is, so then it only shows its own fields.
+    if card::is_drawing(name)
+        && let [drawn] = tx.references(version)?.as_slice()
+    {
+        let (file, _) = find(tx, &drawn.name)?;
+        let (id, _) = find_version(tx, file, &drawn.name, Some(drawn.version))?;
+        for (field, value) in tx.card(id)? {
+            fields.entry(field).or_insert(value);
+        }
+        return Ok((fields, Some(drawn.name.clone())));
+    }
+    Ok((fields, None))
+}
+
+/// Refuses a release while a variable that must be filled in is empty.
+fn require_values(tx: &Tx, name: &str, version: i64) -> Result<()> {
+    let kind = FileKind::of(name);
+    let (fields, _) = full_card(tx, name, version)?;
+    let problems: Vec<String> = tx
+        .variables()?
+        .into_iter()
+        .filter(|v| v.required_for_release && !v.retired && v.applies_to.contains(&kind))
+        .filter(|v| !fields.contains_key(&v.name))
+        .map(|v| format!("{} is empty", v.name))
+        .collect();
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::NotReady {
+            name: name.to_owned(),
+            problems,
+        })
+    }
 }
 
 /// A release must only rest on released parts, in the very versions that were released.

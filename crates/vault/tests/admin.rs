@@ -316,3 +316,123 @@ fn folders_exist_also_when_empty() {
     assert_eq!(v.file("P.txt").unwrap().folder, "PARTS/Brackets");
     assert_eq!(v.folders().unwrap(), ["PARTS", "PARTS/Brackets"]);
 }
+
+fn variable(name: &str) -> vault::VariableInput {
+    serde_json::from_value(serde_json::json!({"name": name, "type": "text"})).unwrap()
+}
+
+fn card(fields: &[(&str, &str)]) -> vault::CheckIn {
+    vault::CheckIn {
+        card: fields
+            .iter()
+            .map(|&(field, value)| (field.to_owned(), value.to_owned()))
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn input_of(v: &vault::Variable) -> vault::VariableInput {
+    serde_json::from_value(serde_json::to_value(v).unwrap()).unwrap()
+}
+
+#[test]
+fn variables_keep_their_values_through_renaming_and_retiring() {
+    let (_dir, v, _) = vault();
+    let built_in = v.variables().unwrap();
+    let names: Vec<&str> = built_in.iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(names, vault::CARD_FIELDS);
+    assert!(
+        built_in
+            .iter()
+            .all(|v| v.built_in && !v.required_for_release)
+    );
+
+    let weight = v.add_variable(&admin(), &variable("Weight")).unwrap();
+    v.add(
+        &admin(),
+        "P.SLDPRT",
+        &b"one"[..],
+        &card(&[("weight", "2"), ("Material", "S355")]),
+    )
+    .unwrap();
+    let change = vault::VariableInput {
+        name: "Mass".into(),
+        property: Some(weight.property.clone()),
+        ..input_of(&weight)
+    };
+    let mass = v.change_variable(&admin(), weight.id, &change).unwrap();
+    assert_eq!(mass.property, "Weight");
+    // The old name still means it, and no other variable can take it.
+    assert!(conflict(v.add_variable(&admin(), &variable("WEIGHT"))).contains("was"));
+    assert_eq!(v.card("P.SLDPRT", None).unwrap().fields["Mass"], "2");
+    v.check_out(&admin(), "P.SLDPRT").unwrap();
+    v.check_in(&admin(), "P.SLDPRT", &b"two"[..], &card(&[("Weight", "3")]))
+        .unwrap();
+    assert_eq!(v.card("P.SLDPRT", Some(1)).unwrap().fields["Mass"], "2");
+    assert_eq!(v.card("P.SLDPRT", Some(2)).unwrap().fields["Mass"], "3");
+
+    // Retired, it is still shown and still accepted.
+    let change = vault::VariableInput {
+        retired: true,
+        ..input_of(&mass)
+    };
+    v.change_variable(&admin(), mass.id, &change).unwrap();
+    assert_eq!(v.card("P.SLDPRT", Some(1)).unwrap().fields["Mass"], "2");
+    v.check_out(&admin(), "P.SLDPRT").unwrap();
+    v.check_in(&admin(), "P.SLDPRT", &b"three"[..], &card(&[("Mass", "4")]))
+        .unwrap();
+
+    let refused = v.add(&admin(), "Q.txt", &b"q"[..], &card(&[("Nothing", "x")]));
+    assert!(matches!(refused, Err(Error::NoSuchField(_))));
+    let material = built_in.iter().find(|v| v.name == "Material").unwrap();
+    let change = vault::VariableInput {
+        kind: vault::VariableType::Number,
+        ..input_of(material)
+    };
+    assert!(conflict(v.change_variable(&admin(), material.id, &change)).contains("built in"));
+    assert!(v.add_variable(&admin(), &variable("State")).is_err());
+
+    let ordered = v
+        .order_variables(&admin(), &[mass.id, material.id])
+        .unwrap();
+    assert_eq!(ordered[0].name, "Mass");
+    assert_eq!(ordered[1].name, "Material");
+    assert_eq!(ordered.len(), 11);
+}
+
+#[test]
+fn a_required_variable_holds_back_a_release() {
+    let (_dir, v, _) = vault();
+    let material = v
+        .variables()
+        .unwrap()
+        .into_iter()
+        .find(|v| v.name == "Material")
+        .unwrap();
+    let change = vault::VariableInput {
+        required_for_release: true,
+        applies_to: Some(vec![vault::FileKind::Part]),
+        ..input_of(&material)
+    };
+    v.change_variable(&admin(), material.id, &change).unwrap();
+    v.add(&admin(), "P.SLDPRT", &b"p"[..], &Default::default())
+        .unwrap();
+    v.add(&admin(), "N.txt", &b"n"[..], &Default::default())
+        .unwrap();
+    let refused = v.change_state(&admin(), "P.SLDPRT", vault::Action::Release);
+    let message = refused.unwrap_err().to_string();
+    assert!(message.contains("Material is empty"), "{message}");
+    // It doesn't apply to other files.
+    v.change_state(&admin(), "N.txt", vault::Action::Release)
+        .unwrap();
+    v.check_out(&admin(), "P.SLDPRT").unwrap();
+    v.check_in(
+        &admin(),
+        "P.SLDPRT",
+        &b"p2"[..],
+        &card(&[("Material", "S355")]),
+    )
+    .unwrap();
+    v.change_state(&admin(), "P.SLDPRT", vault::Action::Release)
+        .unwrap();
+}
