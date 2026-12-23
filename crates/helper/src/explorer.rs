@@ -271,6 +271,65 @@ struct Known {
     versions: Vec<Version>,
 }
 
+/// Left in a folder that was the vault folder and no longer is, so that nothing is put there in
+/// the belief that it reaches the vault.
+pub const FORMER_NOTICE: &str = "This folder is not the vault any more.txt";
+
+/// Whether two paths are the same folder to Windows: neither capitals nor a slash more or less
+/// make another one.
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    let tidy = |path: &Path| {
+        let parts: PathBuf = path.components().collect();
+        parts.to_string_lossy().to_lowercase()
+    };
+    tidy(a) == tidy(b)
+}
+
+/// Lets go of a vault folder that another one has taken the place of. What the program made there
+/// goes, if it is empty. Everything of the user's stays where it is, with a note saying so.
+pub fn retire(old: &Path, new: &Path) -> Result<()> {
+    // Windows files the folder under its path, so a slash more would be another folder.
+    let old: &Path = &old.components().collect::<PathBuf>();
+    // The same folder written another way is still the vault folder, and is not to be touched.
+    if same_folder(old, new) {
+        return Ok(());
+    }
+    let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    // Nothing is touched where the two overlap, and a folder that is gone needs nothing.
+    let apart = !lower(old).starts_with(lower(new)) && !lower(new).starts_with(lower(old));
+    let mut files = HashMap::new();
+    let mut folders = Vec::new();
+    let made: Vec<PathBuf> = if apart && old.is_dir() {
+        walk(old, &mut files, &mut folders)?;
+        // Asked before disconnecting, which takes the marks away.
+        folders.iter().filter(|f| is_ours(f)).cloned().collect()
+    } else {
+        Vec::new()
+    };
+    // It may never have been connected, or be gone already.
+    let _ = disconnect(old);
+    if !apart || !old.is_dir() {
+        return Ok(());
+    }
+    // Deepest first. Windows refuses to remove a folder that still has something in it.
+    for folder in made.iter().rev() {
+        let _ = fs::remove_dir(folder);
+    }
+    let note = format!(
+        "PDMLite's vault folder is now {}.\r\n\r\nWhat is in this folder is NOT in the vault, and nothing put here gets there. Move anything you want to keep into the vault folder, and then delete this one.\r\n",
+        new.display()
+    );
+    // At the top, and in what the program made and couldn't remove because something of the user's
+    // is in it. The user's own folders are left exactly as they are.
+    for folder in std::iter::once(old).chain(made.iter().map(PathBuf::as_path)) {
+        if folder.is_dir() {
+            // In a folder that takes no new files there is nothing to warn about.
+            let _ = fs::write(folder.join(FORMER_NOTICE), &note);
+        }
+    }
+    Ok(())
+}
+
 pub struct Folder {
     settings: Settings,
     client: Client,
@@ -354,6 +413,7 @@ impl Folder {
     pub fn open(settings: Settings) -> Result<Self> {
         let root = &settings.folder;
         fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
+        remove_notices(root)?;
         // Registering again only refreshes the details.
         let info = SyncRootInfo::default()
             .with_display_name("PDMLite")
@@ -607,6 +667,21 @@ impl Folder {
         self.shown.insert(path.to_owned(), status);
         Ok(())
     }
+}
+
+/// Takes away the notes of a time when the folder was not the vault folder.
+fn remove_notices(root: &Path) -> Result<()> {
+    let mut files = HashMap::new();
+    let mut folders = Vec::new();
+    walk(root, &mut files, &mut folders)?;
+    for note in files
+        .remove(&FORMER_NOTICE.to_lowercase())
+        .into_iter()
+        .flatten()
+    {
+        let _ = fs::remove_file(note);
+    }
+    Ok(())
 }
 
 fn is_ours(folder: &Path) -> bool {

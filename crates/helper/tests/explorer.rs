@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 
 use cloud_filter::placeholder::{OpenOptions, UpdateOptions};
 use cloud_filter::root::{SecurityId, SyncRootIdBuilder, SyncRootInfo};
-use pdm_helper::explorer::{registered_name, tracked_version};
+use pdm_helper::explorer::{FORMER_NOTICE, registered_name, retire, tracked_version};
+use pdm_helper::shell::Entries;
 use serde_json::{Value, json};
 use vault::{Action, Actor, CheckIn, Vault};
-use windows_registry::LOCAL_MACHINE;
+use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
 
 /// Windows gives files this mark while their content is not on the computer.
 const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
@@ -628,6 +629,42 @@ fn work_in_the_folder_is_never_lost() {
     kept(r"Mine\New.SLDPRT", b"new");
 }
 
+/// New > Folder, as the shell does it. The folder is k's, so it stays, also while it is empty.
+#[test]
+fn a_folder_made_in_explorer_stays_also_when_empty() {
+    let mut s = Setup::new("folders");
+    s.add("P.SLDPRT", "Parts", b"one");
+    let inside = s.path("Parts");
+    s.wait("the listing", || s.path(r"Parts\P.SLDPRT").exists());
+    let script = r#"
+        $shell = New-Object -ComObject Shell.Application
+        foreach ($at in $env:TOP, $env:INSIDE) {
+            $shell.Namespace($at).NewFolder('New folder')
+            for ($i = 0; $i -lt 100 -and !(Test-Path "$at\New folder"); $i++) { Start-Sleep -m 50 }
+        }
+        # The name is typed after the folder is made.
+        $shell.Namespace($env:TOP).ParseName('New folder').Name = 'Jigs'"#;
+    let done = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("TOP", s.path(""))
+        .env("INSIDE", &inside)
+        .status()
+        .unwrap();
+    assert!(done.success());
+    let made = [s.path("Jigs"), inside.join("New folder")];
+    s.wait("the folders", || made.iter().all(|f| f.is_dir()));
+    s.a_while();
+    s.stop();
+    s.start();
+    // Once the vault file has moved, the program has looked at every folder again.
+    s.vault()
+        .move_to(&s.actor("PC"), "P.SLDPRT", "Done")
+        .unwrap();
+    s.wait("the move", || s.path(r"Done\P.SLDPRT").exists());
+    s.a_while();
+    assert!(made.iter().all(|f| f.is_dir()));
+}
+
 #[test]
 fn checking_in_a_new_file_puts_it_in_the_same_folder() {
     let mut s = Setup::new("new");
@@ -681,4 +718,115 @@ fn a_bad_name_from_the_server_is_left_out_and_the_rest_is_listed() {
     assert!(!s.dir.join("outside").exists());
     let log = fs::read_to_string(s.dir.join("helper.log")).unwrap();
     assert!(log.contains("can't be kept"), "{log}");
+}
+
+/// The same folder written with a doubled slash and in other capitals.
+fn respelled(folder: &Path) -> String {
+    let parent = folder.parent().unwrap().to_str().unwrap().to_uppercase();
+    let name = folder.file_name().unwrap().to_str().unwrap().to_uppercase();
+    let slash = std::path::MAIN_SEPARATOR_STR;
+    format!("{parent}{slash}{slash}{name}")
+}
+
+#[test]
+fn a_vault_folder_spelled_differently_is_left_connected() {
+    let s = Setup::new("spelled");
+    s.add("P.SLDPRT", "", b"one");
+    let p = s.path("P.SLDPRT");
+    s.wait("the listing", || p.exists());
+    let folder = s.dir.join("folder");
+    retire(Path::new(&respelled(&folder)), &folder).unwrap();
+    assert!(registered_test_folders().iter().any(|(_, f)| *f == folder));
+    assert!(!s.path(FORMER_NOTICE).exists());
+    // Still served: it is downloaded when opened.
+    assert!(online_only(&p));
+    assert_eq!(fs::read(&p).unwrap(), b"one");
+}
+
+/// File Explorer remembers where an entry under This PC led, so another folder must get another one.
+#[test]
+fn another_vault_folder_gets_another_entry_under_this_pc() {
+    // Of its own kind, so that the real entry is never touched.
+    let entries = Entries {
+        prefix: "{7E57C0DE-5C4A-4B1D-9C0E-",
+        mark: "test",
+        earlier: None,
+    };
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("entry-{}", std::process::id()));
+    let (a, b) = (dir.join("a"), dir.join("b"));
+    let classes = |id: &str| {
+        CURRENT_USER.open(format!(
+            r"Software\Classes\CLSID\{id}\Instance\InitPropertyBag"
+        ))
+    };
+    let target = |id: &str| {
+        classes(id)
+            .and_then(|k| k.get_string("TargetFolderPath"))
+            .ok()
+    };
+    let (first, second) = (entries.id(&a).unwrap(), entries.id(&b).unwrap());
+    assert_ne!(first, second);
+    assert_eq!(first, entries.id(&dir.join("A")).unwrap());
+
+    assert!(entries.show(&a).unwrap().is_empty());
+    assert_eq!(target(&first).as_deref(), a.to_str());
+    // The folder it led to is reported, and its entry is gone.
+    assert_eq!(entries.show(&b).unwrap(), std::slice::from_ref(&a));
+    assert_eq!(target(&first), None);
+    assert_eq!(target(&second).as_deref(), b.to_str());
+    assert!(entries.show(&b).unwrap().is_empty());
+    // A target saved with a doubled slash and other capitals, as an earlier version could, is the
+    // same folder, and not a former one.
+    CURRENT_USER
+        .create(format!(
+            r"Software\Classes\CLSID\{second}\Instance\InitPropertyBag"
+        ))
+        .unwrap()
+        .set_string("TargetFolderPath", respelled(&b))
+        .unwrap();
+    assert!(entries.show(&b).unwrap().is_empty());
+    assert_eq!(target(&second).as_deref(), b.to_str());
+    entries.remove();
+    assert_eq!(target(&second), None);
+}
+
+/// What was the vault folder keeps the user's things, and says that it isn't the vault.
+#[test]
+fn a_former_vault_folder_says_so_and_keeps_what_is_the_users() {
+    let mut s = Setup::new("former");
+    s.add("P.SLDPRT", "Parts", b"one");
+    s.wait("the listing", || s.path(r"Parts\P.SLDPRT").exists());
+    fs::create_dir(s.path("Mine")).unwrap();
+    fs::write(s.path(r"Mine\notes.txt"), b"mine").unwrap();
+    fs::create_dir(s.path("Empty of mine")).unwrap();
+    // Made by the program, and holding something of the user's.
+    fs::write(s.path(r"Parts\drawing notes.txt"), b"also mine").unwrap();
+    s.stop();
+    let new = s.dir.join("other");
+    retire(&s.path(""), &new).unwrap();
+
+    // What was only listed is gone. The user's things stay where they were.
+    assert!(!s.path(r"Parts\P.SLDPRT").exists());
+    assert_eq!(
+        fs::read(s.path(r"Parts\drawing notes.txt")).unwrap(),
+        b"also mine"
+    );
+    assert_eq!(fs::read(s.path(r"Mine\notes.txt")).unwrap(), b"mine");
+    assert!(s.path("Empty of mine").is_dir());
+    for folder in ["", "Parts"] {
+        let note = s.path(folder).join(FORMER_NOTICE);
+        assert!(
+            fs::read_to_string(&note)
+                .unwrap()
+                .contains(new.to_str().unwrap())
+        );
+    }
+    // Nothing is added to the user's own folders.
+    for folder in ["Mine", "Empty of mine"] {
+        assert!(!s.path(folder).join(FORMER_NOTICE).exists());
+    }
+    // Taken into use again, the notes go.
+    s.start();
+    s.wait("the listing", || s.path(r"Parts\P.SLDPRT").exists());
+    assert!(!s.path(FORMER_NOTICE).exists() && !s.path("Parts").join(FORMER_NOTICE).exists());
 }
