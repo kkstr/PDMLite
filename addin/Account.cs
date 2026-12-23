@@ -43,6 +43,33 @@ namespace PdmLite
         }
     }
 
+    /// <summary>The menu of the icon by the clock, for how things stand.</summary>
+    public static class TrayMenu
+    {
+        /// <param name="chosen">Told which was chosen.</param>
+        public static void Fill(ContextMenuStrip menu, Theme theme, Session session, Action<string> chosen)
+        {
+            theme.Apply(menu);
+            menu.Items.Clear();
+            Action<string, string, bool> add = delegate(string name, string text, bool usable)
+            {
+                ToolStripMenuItem item = new ToolStripMenuItem(text) { Name = name, Enabled = usable };
+                item.Click += delegate { Ui.Guard(delegate { chosen(name); }); };
+                menu.Items.Add(item);
+            };
+            add("said", session.Said, false);
+            menu.Items.Add(new ToolStripSeparator());
+            if (session.SignedIn) add("sign-out", "Sign out...", true);
+            else add("sign-in", "Sign in...", true);
+            add("open", "Open the vault", session.Folder != "");
+            if (session.SignedIn && session.Admin) add("admin", "Administration", true);
+            if (session.SignedIn) add("password", "Change password...", true);
+            add("settings", "Settings...", true);
+            menu.Items.Add(new ToolStripSeparator());
+            add("exit", "Exit", true);
+        }
+    }
+
     /// <summary>The windows for signing in, signing out and changing the password.</summary>
     public class AccountWindows
     {

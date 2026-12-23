@@ -208,6 +208,23 @@ namespace PdmLite.Test
 
             AccountWindows account = new AccountWindows(helper, delegate { return dark; }) { ShowForm = dialogs.ShowForm };
             Session session = new Session { User = "tester", Server = "http://vault.example:7300" };
+            foreach (bool signed in new[] { false, true })
+                using (ContextMenuStrip menu = new ContextMenuStrip())
+                {
+                    TrayMenu.Fill(menu, new Theme(dark), new Session { SignedIn = signed, Admin = true, Reachable = true, FullName = "A Tester",
+                        Server = session.Server, Folder = @"C:\PDMLite vault" }, delegate { });
+                    // The text size the menu has on a monitor at this scale.
+                    menu.Font = Ui.Font(scale, false);
+                    // Drawn without ever being opened.
+                    menu.CreateControl();
+                    menu.Size = menu.GetPreferredSize(Size.Empty);
+                    menu.PerformLayout();
+                    using (Bitmap picture = new Bitmap(menu.Width, menu.Height))
+                    {
+                        menu.DrawToBitmap(picture, new Rectangle(Point.Empty, menu.Size));
+                        picture.Save(Path.Combine(_out, "tray-menu-signed-" + (signed ? "in" : "out") + tail + ".png"), ImageFormat.Png);
+                    }
+                }
             next = "sign-in";
             account.SignIn(session);
             next = "change-password";

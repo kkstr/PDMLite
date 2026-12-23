@@ -150,27 +150,19 @@ namespace PdmLite
 
         void Fill()
         {
-            Theme theme = new Theme(Ui.WindowsIsDark);
-            theme.Apply(_menu);
-            _menu.Items.Clear();
-            _menu.Items.Add(new ToolStripMenuItem(_session.Said) { Enabled = false });
-            _menu.Items.Add(new ToolStripSeparator());
-            if (_session.SignedIn) Item("Sign out...", SignOut);
-            else Item("Sign in...", SignIn);
-            Item("Open the vault", OpenVault).Enabled = _session.Folder != "";
-            if (_session.SignedIn && _session.Admin) Item("Administration", Administer);
-            if (_session.SignedIn) Item("Change password...", delegate { Ask(delegate { _account.ChangePassword(); }); });
-            Item("Settings...", delegate { Ask(delegate { new Dialogs().EditSettings(_helper); }); });
-            _menu.Items.Add(new ToolStripSeparator());
-            Item("Exit", Leave);
-        }
-
-        ToolStripMenuItem Item(string text, Action action)
-        {
-            ToolStripMenuItem item = new ToolStripMenuItem(text);
-            item.Click += delegate { Ui.Guard(action); };
-            _menu.Items.Add(item);
-            return item;
+            TrayMenu.Fill(_menu, new Theme(Ui.WindowsIsDark), _session, delegate(string chosen)
+            {
+                switch (chosen)
+                {
+                    case "sign-out": SignOut(); break;
+                    case "sign-in": SignIn(); break;
+                    case "open": OpenVault(); break;
+                    case "admin": Administer(); break;
+                    case "password": Ask(delegate { _account.ChangePassword(); }); break;
+                    case "settings": Ask(delegate { new Dialogs().EditSettings(_helper); }); break;
+                    case "exit": Leave(); break;
+                }
+            });
         }
 
         /// <summary>One window of this kind at a time, however often it is asked for.</summary>
