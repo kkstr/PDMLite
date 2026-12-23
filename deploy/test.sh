@@ -13,6 +13,9 @@ finish() {
     exit "$code"
 }
 trap finish EXIT
+# "set -e" alone says nothing about which check it stopped at.
+set -E
+trap 'echo "failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 # "! command" doesn't stop the script when the command succeeds, so say it this way.
 fails() { if "$@"; then echo "should have failed: $*" >&2; return 1; fi; }
 step() { echo; echo "== $*"; }
