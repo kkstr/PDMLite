@@ -111,8 +111,8 @@ mod background {
         {
             let old = old.folder.clone();
             *current = None;
-            if old != settings.folder {
-                explorer::disconnect(&old)?;
+            if !explorer::same_folder(&old, &settings.folder) {
+                explorer::retire(&old, &settings.folder)?;
             }
         }
         if current.is_none() {
@@ -130,14 +130,10 @@ mod background {
     /// only.
     mod menu {
         use super::*;
+        use pdm_helper::shell;
 
         const MENU: &str = r"Software\Classes\*\shell\PDMLite";
         const START: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-        /// The vault under This PC. It leads to the real folder, so files keep a single path, which a
-        /// drive letter would not give them.
-        const PLACE: &str = r"Software\Classes\CLSID\{5B0C2F4E-7E0B-4C1C-9D55-2A6B7D3E9F01}";
-        const THIS_PC: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{5B0C2F4E-7E0B-4C1C-9D55-2A6B7D3E9F01}";
-        const ICON: &str = r"%SystemRoot%\system32\imageres.dll,187";
         const ITEMS: [(&str, &str); 12] = [
             ("get-latest", "Get latest version"),
             ("check-out", "Check out"),
@@ -162,7 +158,7 @@ mod background {
             let _ = CURRENT_USER.remove_tree(MENU);
             let menu = CURRENT_USER.create(MENU)?;
             menu.set_string("MUIVerb", "PDMLite")?;
-            menu.set_string("Icon", ICON)?;
+            menu.set_string("Icon", shell::ICON)?;
             // An empty value says that the items follow below.
             menu.set_string("SubCommands", "")?;
             let inside = format!("System.ParsingPath:~<\"{}\\\"", folder.display());
@@ -176,25 +172,9 @@ mod background {
             place(folder)
         }
 
-        /// Shows the folder under This PC, in the way that Microsoft describes for cloud storage.
+        /// Shows the folder under This PC, and takes what was shown for another folder away.
         fn place(folder: &Path) -> Result<()> {
-            let place = CURRENT_USER.create(PLACE)?;
-            place.set_string("", "PDMLite")?;
-            place.set_u32("System.IsPinnedToNameSpaceTree", 1)?;
-            place.set_u32("SortOrderIndex", 0x42)?;
-            place.create("DefaultIcon")?.set_expand_string("", ICON)?;
-            place
-                .create("InProcServer32")?
-                .set_expand_string("", r"%SystemRoot%\system32\shell32.dll")?;
-            let instance = place.create("Instance")?;
-            instance.set_string("CLSID", "{0E5AAE11-A475-4c5b-AB00-C66DE400274E}")?;
-            let target = instance.create("InitPropertyBag")?;
-            target.set_u32("Attributes", 0x11)?;
-            target.set_string("TargetFolderPath", folder.to_string_lossy())?;
-            let shell = place.create("ShellFolder")?;
-            shell.set_u32("FolderValueFlags", 0x28)?;
-            shell.set_u32("Attributes", 0xF080_004D)?;
-            CURRENT_USER.create(THIS_PC)?;
+            let former = shell::VAULT.show(folder)?;
 
             // Windows also gives the folder an entry of its own beside This PC. One is enough.
             let name = explorer::registered_name(folder)?;
@@ -208,14 +188,20 @@ mod background {
                     .create(format!(r"Software\Classes\CLSID\{own}"))?
                     .set_u32("System.IsPinnedToNameSpaceTree", 0)?;
             }
+            for old in &former {
+                // The folder itself is open already, so trouble with a former one is only logged.
+                if let Err(e) = explorer::retire(old, folder) {
+                    eprintln!("{}: {e:#}", old.display());
+                }
+            }
+            shell::tell(former.first().map(PathBuf::as_path), folder);
             Ok(())
         }
 
         pub fn remove() {
             // Missing already is just as good.
-            for key in [MENU, THIS_PC, PLACE] {
-                let _ = CURRENT_USER.remove_tree(key);
-            }
+            let _ = CURRENT_USER.remove_tree(MENU);
+            shell::VAULT.remove();
             if let Ok(start) = CURRENT_USER.create(START) {
                 let _ = start.remove_value("PDMLite");
             }

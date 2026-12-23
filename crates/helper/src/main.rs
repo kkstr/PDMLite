@@ -353,6 +353,8 @@ fn check_belongs(client: &Client, computer: &str, folder: &Path) -> Result<()> {
             // SOLIDWORKS and Windows leave these about.
             } else if !name.starts_with("~$")
                 && !["desktop.ini", "thumbs.db"].contains(&name.as_str())
+                // PDMLite's own, from when the folder was retired.
+                && name != "this folder is not the vault any more.txt"
                 && strangers.len() < 5
                 && !belongs(client, computer, &place, files.get(&name), &path)?
             {
