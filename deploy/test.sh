@@ -48,7 +48,12 @@ copies=/var/lib/pdmlite/before-upgrade
 newest() { sudo find "$copies" -mindepth 1 -maxdepth 1 -name 'upgrade-*' | sort | tail -n 1; }
 copy_count() { sudo find "$copies" -mindepth 1 -maxdepth 1 -name 'upgrade-*Z' -exec test -e '{}/made-by-install' ';' -print | wc -l; }
 # A byte on the end still runs, and stands in for an older build.
-older_program() { echo | sudo tee -a /usr/local/bin/pdm >/dev/null; cp /usr/local/bin/pdm "$work/old-pdm"; }
+older_program() {
+    echo | sudo tee -a /usr/local/bin/pdm >/dev/null
+    cp /usr/local/bin/pdm "$work/old-pdm"
+    # Installing this often within seconds trips systemd's limit on starts, which nobody does by hand.
+    sudo systemctl reset-failed pdmlite.service pdmlite-verify.{service,timer}
+}
 sudo "$here/install.sh"   # the same programs again, so there is nothing to copy
 sudo test ! -e "$copies"
 content 1 | cmp - "$work/one"
