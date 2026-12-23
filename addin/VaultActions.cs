@@ -149,7 +149,9 @@ namespace PdmLite
             catch (VaultException ex)
             {
                 if (done.Count == 0) throw;
-                throw new VaultException(ex.Message + "\n\nThese were done before that: " + string.Join(", ", done) + ".");
+                // What there was to say about the files done before must not get lost.
+                notes.Insert(0, ex.Message + "\n\nThese were done before that: " + string.Join(", ", done) + ".");
+                throw new VaultException(string.Join("\n\n", notes));
             }
             finally { Activate(before); }
             if (notes.Count > 0) _user.Tell(string.Join("\n\n", notes));
@@ -248,15 +250,16 @@ namespace PdmLite
                     // A new part or assembly is only given its number as it is added, so it isn't in the file yet.
                     string given = stored.Text("part_number");
                     if (!status.Is("in_vault") && given != "") AddPartNumber(file, path, given, keep, notes);
-                    else Hold(file, path, keep);
+                    else Hold(file, path, stored.Number("version"), keep, notes);
                     return stored;
                 });
             }
             else
             {
-                Note(notes, path, _helper.Send(new { file = path, comment = comment, card = new Dictionary<string, string>(),
-                    references = new object[0] }, "check-in"));
-                if (keep) _helper.Run("check-out", path);
+                Answer stored = _helper.Send(new { file = path, comment = comment, card = new Dictionary<string, string>(),
+                    references = new object[0] }, "check-in");
+                Note(notes, path, stored);
+                if (keep) KeepCheckedOut(path, stored.Number("version"), notes);
             }
             return notes.Count == 0 ? null : string.Join("\n\n", notes);
         }
@@ -278,11 +281,39 @@ namespace PdmLite
             if (stored.Has("warning")) notes.Add(Path.GetFileName(path) + " is stored, but: " + stored.Text("warning"));
         }
 
-        /// <summary>Checks the file out again if it is to be kept, and otherwise leaves it read-only.</summary>
-        void Hold(CadFile file, string path, bool keep)
+        /// <summary>
+        /// Checks the file out again if it is to be kept, and otherwise leaves it read-only. The version is stored by
+        /// now, so trouble here is only worth a note.
+        /// </summary>
+        void Hold(CadFile file, string path, int version, bool keep, List<string> notes)
         {
-            if (keep) _helper.Run("check-out", path);
-            file.SetReadOnly(!keep);
+            bool? held = keep ? KeepCheckedOut(path, version, notes) : false;
+            // Without knowing, it is left as it is.
+            if (held == null) return;
+            try { file.SetReadOnly(!held.Value); }
+            catch (VaultException ex) { notes.Add(Path.GetFileName(path) + " is stored as version " + version + ". " + ex.Message); }
+        }
+
+        /// <summary>Checks out a file that was just stored. Returns whether it is checked out here, or null if unknown.</summary>
+        bool? KeepCheckedOut(string path, int version, List<string> notes)
+        {
+            try
+            {
+                _helper.Run("check-out", path);
+                return true;
+            }
+            catch (VaultException ex)
+            {
+                string about = Path.GetFileName(path) + " is stored as version " + version +
+                    ", but keeping it checked out failed: " + ex.Message;
+                bool? held = null;
+                // Asked rather than assumed, because a reply can be lost after the vault has acted.
+                try { held = _helper.Run("status", path).Is("held_here"); }
+                catch (VaultException) { }
+                notes.Add(about + (held == null ? "\n\nLook whether it is checked out."
+                    : held.Value ? "\n\nIt is checked out to you." : "\n\nIt is not checked out."));
+                return held;
+            }
         }
 
         /// <summary>
@@ -297,9 +328,9 @@ namespace PdmLite
                 _helper.Run("check-out", path);
                 file.SetReadOnly(false);
                 file.WriteProperty("Part Number", number);
-                Store(file, path, "Part number added", notes);
+                Answer second = Store(file, path, "Part number added", notes);
                 stored = true;
-                Hold(file, path, keep);
+                Hold(file, path, second.Number("version"), keep, notes);
             }
             catch (Exception ex)
             {
