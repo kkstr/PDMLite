@@ -32,6 +32,11 @@ mod admin;
 
 type Root = Arc<FsPath>;
 
+tokio::task_local! {
+    /// The user whose key the request in hand came with.
+    static ACTING: Option<i64>;
+}
+
 /// What a request needs, besides a working key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Needs {
@@ -266,13 +271,19 @@ async fn with_vault<T: Send + 'static>(
     root: Root,
     work: impl FnOnce(&Vault) -> Result<T, Failure> + Send + 'static,
 ) -> Result<T, Failure> {
-    tokio::task::spawn_blocking(move || work(&Vault::open(&root)?))
-        .await
-        .unwrap_or_else(|e| {
-            eprintln!("error: {e}");
-            let message = "the server hit a bug; see its log".into();
-            Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, message))
-        })
+    // Set for every request that came with a key, by `require_key`.
+    let user = ACTING.try_with(|user| *user).unwrap_or_default();
+    tokio::task::spawn_blocking(move || {
+        let mut vault = Vault::open(&root)?;
+        vault.act_for(user);
+        work(&vault)
+    })
+    .await
+    .unwrap_or_else(|e| {
+        eprintln!("error: {e}");
+        let message = "the server hit a bug; see its log".into();
+        Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, message))
+    })
 }
 
 /// The key in a request's headers.
@@ -297,8 +308,9 @@ async fn require_key(
     let key = with_vault(root, move |vault| Ok(vault.authenticate(&key)?))
         .await?
         .ok_or_else(unknown_key)?;
+    let user = key.user_id;
     request.extensions_mut().insert(key);
-    Ok(next.run(request).await)
+    Ok(ACTING.scope(user, next.run(request)).await)
 }
 
 /// Refuses what the key may not do. Decided here, once, from the table of requests.
