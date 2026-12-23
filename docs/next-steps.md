@@ -41,12 +41,11 @@ This is the suggested order, not k's decision.
 
 1. k tries the add-in's menu and panel, the vault folder in File Explorer, and renaming and moving, on copies. Fix what
    turns up.
-2. Install on the Dell with a throwaway vault. The steps are in [VaultServer](https://github.com/kkstr/VaultServer), and
-   faults in the installer are fixed here.
-3. Install this version of the add-in and connect it to the Dell's vault, with a new, empty vault folder.
-4. Later, when k wants it: connect the nightly backup, and pick a provider for the encrypted cloud copy.
-5. Try the add-in on nested assemblies, several configurations, virtual components and Toolbox parts.
-6. Give AI agents a read-only way in, through the API. Start with what the API already offers.
+2. Keep the add-in and the server on the Dell at the same commit, with a vault folder of its own on the PC. The server
+   steps are in [VaultServer](https://github.com/kkstr/VaultServer), and faults in the installer are fixed here.
+3. Later, when k wants it: connect the nightly backup, and pick a provider for the encrypted cloud copy.
+4. Try the add-in on nested assemblies, several configurations, virtual components and Toolbox parts.
+5. Give AI agents a read-only way in, through the API. Start with what the API already offers.
 
 ## Known faults
 

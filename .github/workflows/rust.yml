@@ -68,6 +68,7 @@ jobs:
           restore-keys: windows-${{ runner.os }}-
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test -p pdm-helper --locked
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File addin/test/setup.ps1
 
   # Installs the server for real, loses the vault and restores it.
   deploy:

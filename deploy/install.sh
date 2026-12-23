@@ -9,6 +9,15 @@ usage() {
 }
 fail() { echo "error: $*" >&2; exit 1; }
 
+# Set while this script has the server stopped, so that a failure doesn't leave it that way. Starting
+# it is always safe: nothing opens the database with a new program until both are installed.
+stopped=''
+start_again() {
+    [ -z "$stopped" ] || systemctl start pdmlite.service ||
+        echo "warning: the server is stopped. See: journalctl -u pdmlite" >&2
+}
+trap start_again EXIT
+
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 built=$here/../target/release
 conf=/etc/pdmlite.conf
@@ -26,6 +35,7 @@ while [ $# -gt 0 ]; do
 done
 [ "$(id -u)" -eq 0 ] || fail "run this with sudo"
 [ -d /run/systemd/system ] || fail "this Linux isn't running systemd"
+command -v curl >/dev/null || fail "install curl first: sudo apt install curl"
 for program in pdm pdm-server; do
     [ -x "$built/$program" ] || fail "build first, without sudo: cargo build --release"
 done
@@ -107,6 +117,7 @@ if [ -d "$PDM_VAULT" ] && [ -x /usr/local/bin/pdm ]; then
         as_pdmlite /usr/local/bin/pdm backup-rotate "$PDM_BACKUPS" --keep "$PDM_KEEP" ||
             fail "the backup failed, so nothing was changed"
     fi
+    stopped=yes
     systemctl stop pdmlite.service
     # Nothing to copy when the programs are the ones already installed. Running this again after a bad
     # upgrade must not push the good copy out.
@@ -115,7 +126,6 @@ if [ -d "$PDM_VAULT" ] && [ -x /usr/local/bin/pdm ]; then
         echo "Copying the database and old programs to $copy"
         if ! save_old "$copy"; then
             remove_copy "$copy.partial" 2>/dev/null || true
-            systemctl start pdmlite.service
             fail "the copy before the upgrade failed, so nothing was changed"
         fi
         prune_copies "$copy"
@@ -140,6 +150,17 @@ mv "$conf.new" "$conf"
 systemctl daemon-reload
 systemctl enable --quiet pdmlite.service "${timers[@]}"
 systemctl restart pdmlite.service "${timers[@]}"
+stopped=''
+# Running is not the same as answering, for example when the address isn't there.
+answers() {
+    local try
+    for try in {1..30}; do
+        [ "$(curl -fsSg --max-time 5 "http://$PDM_LISTEN/health" 2>/dev/null)" != ok ] || return 0
+        sleep 1
+    done
+    return 1
+}
+answers || fail "the server is installed, but http://$PDM_LISTEN/health doesn't answer. See: journalctl -u pdmlite"
 # Proves right away that the jobs work, rather than at half past two at night.
 systemctl start "${jobs[@]}" ||
     fail "the server is installed, but a first job failed. See: journalctl -u pdmlite-backup -u pdmlite-verify"

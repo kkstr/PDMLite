@@ -1,4 +1,5 @@
-//! Command line for the vault. It works on the vault folder directly; there is no server yet.
+//! Command line for the vault. It works on the vault folder directly; `pdm-server` is what serves
+//! the vault to other computers.
 
 mod rotate;
 
