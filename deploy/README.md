@@ -30,7 +30,8 @@ Settings from last time are kept. Before an upgrade changes anything, the databa
 
 ## Sign in
 
-Set the first username and password on the server. That makes an administrator. It asks for the password twice and doesn't show it:
+Set the first username and password on the server. That makes an administrator. Later, a name that no user has is refused,
+so that a slip of the hand makes nobody: add `--new-administrator` to make another one. It asks for the password twice and doesn't show it:
 
 ```bash
 sudo pdmlite password-set NAME

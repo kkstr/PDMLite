@@ -475,3 +475,33 @@ fn the_admin_log_is_read_a_page_at_a_time() {
     assert_eq!(page.as_array().unwrap().len(), 1);
     assert_eq!(page[0]["id"], ids[1]);
 }
+
+#[test]
+fn a_request_keeps_the_users_id_in_the_history() {
+    let s = start();
+    let key = s.user("u", &[View, Edit], true);
+    let mut body = json!({"checksum": vault::Checksum::of(&b"p"[..]).unwrap().0.to_string()})
+        .to_string()
+        .into_bytes();
+    body.extend_from_slice(b"\np");
+    let (status, reply) = s.send(&key, "POST", "/files/P.txt/add", &body);
+    assert_eq!(status, 200, "{reply}");
+    let (status, _) = s.send(&key, "POST", "/files/P.txt/check-out", b"");
+    assert_eq!(status, 200);
+    let boss = s.user("boss", &[View, Admin], true);
+    let (_, users) = s.send(&boss, "GET", "/admin/users", b"");
+    let user = users
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["username"] == "u")
+        .unwrap();
+    let mut change = user.clone();
+    change["username"] = json!("Una");
+    let path = format!("/admin/users/{}", user["id"]);
+    let (status, reply) = s.send(&boss, "PUT", &path, change.to_string().as_bytes());
+    assert_eq!(status, 200, "{reply}");
+    // A check-out follows a new name, which it only can by the ID.
+    let (_, file) = s.send(&boss, "GET", "/files/P.txt", b"");
+    assert_eq!(file["checkout"]["user"], "Una");
+}

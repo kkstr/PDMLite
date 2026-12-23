@@ -42,15 +42,22 @@ const USERS: usize = 6;
 /// The migration after which the folders that files are in are recorded.
 const FOLDERS: usize = 7;
 
-pub(crate) struct Db(Connection);
+pub(crate) struct Db {
+    connection: Connection,
+    /// The user whose key is at work, to be kept with new rows of history.
+    acting: Option<i64>,
+}
 
 impl Db {
     pub fn create(path: &Path) -> Result<()> {
-        let db = Self(Connection::open(path)?);
+        let db = Self {
+            connection: Connection::open(path)?,
+            acting: None,
+        };
         db.set_up()?;
         db.write(|tx| Ok(tx.0.pragma_update(None, "application_id", APPLICATION_ID)?))?;
         db.migrate()?;
-        db.0.close().map_err(|(_, e)| e)?;
+        db.connection.close().map_err(|(_, e)| e)?;
         Ok(())
     }
 
@@ -68,12 +75,16 @@ impl Db {
     }
 
     fn connect(path: &Path, access: OpenFlags) -> Result<Self> {
-        let db = Self(Connection::open_with_flags(
-            path,
-            access | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?);
-        let id: i32 =
-            db.0.pragma_query_value(None, "application_id", |row| row.get(0))?;
+        let db = Self {
+            connection: Connection::open_with_flags(
+                path,
+                access | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?,
+            acting: None,
+        };
+        let id: i32 = db
+            .connection
+            .pragma_query_value(None, "application_id", |row| row.get(0))?;
         if id != APPLICATION_ID {
             return Err(Error::NotAVault(path.to_owned()));
         }
@@ -82,17 +93,17 @@ impl Db {
     }
 
     fn set_up(&self) -> Result<()> {
-        self.0.busy_timeout(Duration::from_secs(10))?;
-        self.0.pragma_update(None, "journal_mode", "WAL")?;
+        self.connection.busy_timeout(Duration::from_secs(10))?;
+        self.connection.pragma_update(None, "journal_mode", "WAL")?;
         // FULL makes each commit survive a power cut, not just a crash of the program.
-        self.0.pragma_update(None, "synchronous", "FULL")?;
-        self.0.pragma_update(None, "foreign_keys", true)?;
+        self.connection.pragma_update(None, "synchronous", "FULL")?;
+        self.connection.pragma_update(None, "foreign_keys", true)?;
         Ok(())
     }
 
     fn schema_version(&self) -> Result<u32> {
         let found = self
-            .0
+            .connection
             .pragma_query_value(None, "user_version", |row| row.get(0))?;
         let known = MIGRATIONS.len() as u32;
         if found > known {
@@ -131,13 +142,20 @@ impl Db {
         self.run(TransactionBehavior::Deferred, work)
     }
 
+    pub fn act_for(&mut self, user: Option<i64>) {
+        self.acting = user;
+    }
+
     fn run<T>(
         &self,
         behavior: TransactionBehavior,
         work: impl FnOnce(&Tx) -> Result<T>,
     ) -> Result<T> {
         // Dropping the transaction without committing, on any error, undoes it.
-        let tx = Tx(Transaction::new_unchecked(&self.0, behavior)?);
+        let tx = Tx(
+            Transaction::new_unchecked(&self.connection, behavior)?,
+            self.acting,
+        );
         let result = work(&tx)?;
         tx.0.commit()?;
         Ok(result)
@@ -149,19 +167,19 @@ impl Db {
             name: to.display().to_string(),
             reason: "it is not valid Unicode",
         })?;
-        self.0.execute("VACUUM INTO ?1", [to])?;
+        self.connection.execute("VACUUM INTO ?1", [to])?;
         Ok(())
     }
 
     /// The database's own consistency checks. Empty when all is well.
     pub fn problems(&self) -> Result<Vec<String>> {
-        let mut check = self.0.prepare("PRAGMA integrity_check")?;
+        let mut check = self.connection.prepare("PRAGMA integrity_check")?;
         let mut problems = check
             .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<String>>>()?;
         problems.retain(|line| line != "ok");
 
-        let mut check = self.0.prepare("PRAGMA foreign_key_check")?;
+        let mut check = self.connection.prepare("PRAGMA foreign_key_check")?;
         let mut rows = check.query([])?;
         while let Some(row) = rows.next()? {
             let table: String = row.get(0)?;
@@ -171,7 +189,7 @@ impl Db {
     }
 }
 
-pub(crate) struct Tx<'a>(Transaction<'a>);
+pub(crate) struct Tx<'a>(Transaction<'a>, Option<i64>);
 
 const VERSION: &str =
     "v.id, v.number, v.checksum, v.size, v.comment, v.created_at, v.user, v.computer";
@@ -195,6 +213,12 @@ const KEYS: &str = "
     FROM keys k LEFT JOIN users u ON u.id = k.user_id";
 
 impl Tx<'_> {
+    /// Whose key the work is for. `None` for a key made by hand and for the command line, whose
+    /// rows of history have only the name.
+    pub fn acting(&self) -> Option<i64> {
+        self.1
+    }
+
     /// Finds a file by its name key, deleted or not, returning its row ID.
     pub fn file(&self, key: &str) -> Result<Option<(i64, FileInfo)>> {
         let workflow = self.workflow()?;
@@ -356,7 +380,7 @@ impl Tx<'_> {
                 version,
                 actor.user,
                 actor.computer,
-                self.user_id(&actor.user)?
+                self.acting()
             ],
         )?;
         Ok(())
@@ -448,7 +472,7 @@ impl Tx<'_> {
                 comment,
                 actor.user,
                 actor.computer,
-                self.user_id(&actor.user)?
+                self.acting()
             ],
         )?;
         Ok(self.0.last_insert_rowid())
@@ -594,7 +618,7 @@ impl Tx<'_> {
     pub fn insert_checkout(&self, file: i64, actor: &Actor) -> Result<()> {
         self.0.execute(
             "INSERT INTO checkouts (file_id, user, computer, user_id) VALUES (?1, ?2, ?3, ?4)",
-            params![file, actor.user, actor.computer, self.user_id(&actor.user)?],
+            params![file, actor.user, actor.computer, self.acting()],
         )?;
         Ok(())
     }
@@ -621,7 +645,7 @@ impl Tx<'_> {
                 action,
                 file,
                 version,
-                self.user_id(&actor.user)?
+                self.acting()
             ],
         )?;
         Ok(())
@@ -648,7 +672,7 @@ impl Tx<'_> {
                 action,
                 file,
                 version,
-                self.user_id(&actor.user)?,
+                self.acting(),
                 transition,
                 from,
                 to,
@@ -663,14 +687,7 @@ impl Tx<'_> {
         self.0.execute(
             "INSERT INTO log (user, computer, action, file_id, was, user_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                actor.user,
-                actor.computer,
-                action,
-                file,
-                was,
-                self.user_id(&actor.user)?
-            ],
+            params![actor.user, actor.computer, action, file, was, self.acting()],
         )?;
         Ok(())
     }

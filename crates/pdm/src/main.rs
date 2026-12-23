@@ -135,7 +135,13 @@ enum Command {
     /// Set a user's password for signing in to pdm-server, adding an administrator of that name
     /// if there is no such user. Whoever signed in as them before has to do it again. Asks
     /// twice, or reads one line if the password is piped in
-    PasswordSet { username: String },
+    PasswordSet {
+        username: String,
+        /// Make the user, as an administrator. Without this an unknown name is refused, unless
+        /// there is no user yet
+        #[arg(long)]
+        new_administrator: bool,
+    },
     /// For when nobody can get in: enable a user and make them an administrator. Set a password
     /// with password-set if it is forgotten too
     AdminRestore { username: String },
@@ -440,7 +446,22 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 );
             }
         }
-        Command::PasswordSet { username } => {
+        Command::PasswordSet {
+            username,
+            new_administrator,
+        } => {
+            // Before asking for the password, so that a slip of the hand is told at once.
+            let users = vault.accounts()?;
+            let wanted = username.to_lowercase();
+            let known = users.iter().any(|u| u.username.to_lowercase() == wanted);
+            if !known && !users.is_empty() && !new_administrator {
+                let names: Vec<&str> = users.iter().map(|u| u.username.as_str()).collect();
+                bail!(
+                    "there is no user called {username}. There are: {}. To make a new \
+                     administrator, add --new-administrator",
+                    names.join(", ")
+                );
+            }
             vault.set_password(&username, &new_password()?)?;
             println!("{username} can now sign in with that password");
         }

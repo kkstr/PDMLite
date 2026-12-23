@@ -170,7 +170,7 @@ fn a_name_once_used_is_never_someone_elses() {
 
 #[test]
 fn a_check_out_is_the_users_and_follows_a_new_name() {
-    let (_dir, v, password) = vault();
+    let (_dir, mut v, password) = vault();
     add(&v, "other", &[2]).unwrap();
     let k = v
         .accounts()
@@ -184,7 +184,10 @@ fn a_check_out_is_the_users_and_follows_a_new_name() {
     };
     v.add(&admin(), "P.txt", &b"one"[..], &Default::default())
         .unwrap();
+    // As a request with their own key does.
+    v.act_for(Some(k.id));
     v.check_out(&admin(), "P.txt").unwrap();
+    v.act_for(None);
     // Another user on the same computer can neither check in nor undo.
     let refused = v.check_in(&theirs, "P.txt", &b"two"[..], &Default::default());
     assert!(matches!(refused, Err(Error::CheckedOut { .. })));
@@ -435,4 +438,32 @@ fn a_required_variable_holds_back_a_release() {
     .unwrap();
     v.change_state(&admin(), "P.SLDPRT", vault::Action::Release)
         .unwrap();
+}
+
+#[test]
+fn the_admin_log_names_who_joined_and_left_a_group() {
+    let (_dir, v, _) = vault();
+    add(&v, "anna", &[2]).unwrap();
+    let admins = || v.groups().unwrap().into_iter().find(|g| g.id == 1).unwrap();
+    let anna = v
+        .accounts()
+        .unwrap()
+        .into_iter()
+        .find(|u| u.username == "anna")
+        .unwrap();
+    let change = |members: Vec<i64>| {
+        let group = admins();
+        let input = serde_json::from_value(serde_json::json!({
+            "name": group.name, "rights": group.rights, "members": members,
+            "changed": group.changed,
+        }))
+        .unwrap();
+        v.change_group(&admin(), 1, &input).unwrap();
+        v.admin_log(None, 1).unwrap().remove(0).what
+    };
+    let before = admins().members;
+    let what = change([before.clone(), vec![anna.id]].concat());
+    assert!(what.ends_with(", added anna"), "{what}");
+    let what = change(before);
+    assert!(what.ends_with(", removed anna"), "{what}");
 }

@@ -86,7 +86,7 @@ the `objects` folder of an earlier backup. Backups stop with an error until that
 ## Server
 
 ```powershell
-pdm password-set NAME           # a user's password, asked twice; an unknown name becomes a new administrator
+pdm password-set NAME           # a user's password, asked twice; add --new-administrator to make one
 pdm admin-restore NAME          # enable a user and make them an administrator, if nobody can get in
 pdm user-list                   # users and their groups; admin-log shows what administrators changed
 pdm key-add LAPTOP              # or a key by hand, printed once; add --read-only for one that can't change anything

@@ -304,7 +304,8 @@ impl Vault {
             tx.set_group_rights(id, &group.rights.iter().copied().collect())?;
             set_members(tx, id, &[], group.members.as_deref().unwrap_or_default())?;
             let made = require_group(tx, id)?;
-            let what = format!("added group {}{}", made.name, with_rights(&made));
+            let mut what = format!("added group {}{}", made.name, with_rights(&made));
+            what += &who(tx, ", with", &made.members)?;
             tx.insert_admin_log(actor, &what)?;
             Ok(made)
         })
@@ -336,13 +337,20 @@ impl Vault {
             tx.touch_group(id)?;
             require_administrator(tx)?;
             let new = require_group(tx, id)?;
-            let what = format!(
-                "changed group {}: now {}{}, {} members",
+            let mut what = format!(
+                "changed group {}: now {}{}",
                 old.name,
                 new.name,
-                with_rights(&new),
-                new.members.len()
+                with_rights(&new)
             );
+            let missing = |from: &[i64], in_: &[i64]| -> Vec<i64> {
+                from.iter()
+                    .filter(|id| !in_.contains(id))
+                    .copied()
+                    .collect()
+            };
+            what += &who(tx, ", added", &missing(&new.members, &old.members))?;
+            what += &who(tx, ", removed", &missing(&old.members, &new.members))?;
             tx.insert_admin_log(actor, &what)?;
             Ok(new)
         })
@@ -367,7 +375,6 @@ impl Vault {
         })
     }
 
-    /// The admin log after entry `after`, oldest first.
     /// The newest entries first: at most `limit`, all older than the entry `before`.
     pub fn admin_log(&self, before: Option<i64>, limit: u32) -> Result<Vec<AdminEntry>> {
         self.db.read(|tx| tx.admin_log(before, limit))
@@ -498,6 +505,19 @@ fn in_groups(tx: &Tx, user: &User) -> Result<String> {
         " in no groups".to_owned()
     } else {
         format!(" in {}", names.join(", "))
+    })
+}
+
+/// The names of these users after a word about them, or nothing if there are none.
+fn who(tx: &Tx, word: &str, users: &[i64]) -> Result<String> {
+    let mut names = Vec::new();
+    for &id in users {
+        names.push(require_user(tx, id)?.username);
+    }
+    Ok(if names.is_empty() {
+        String::new()
+    } else {
+        format!("{word} {}", names.join(", "))
     })
 }
 

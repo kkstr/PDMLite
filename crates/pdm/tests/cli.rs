@@ -365,3 +365,35 @@ fn an_administrator_can_be_got_back_on_the_server() {
     assert!(log.contains("enabled other as an administrator"), "{log}");
     assert!(!log.contains(&password));
 }
+
+#[test]
+fn a_mistyped_name_makes_no_administrator() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    ok(dir, &["init"]);
+    let password = format!("pw {:?}", Instant::now());
+    let set = |args: &[&str]| {
+        let mut child = command(dir, args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        // A refused command may have stopped reading already.
+        let _ = writeln!(input, "{password}");
+        drop(input);
+        child.wait_with_output().unwrap()
+    };
+    assert!(set(&["password-set", "owner"]).status.success());
+    let refused = set(&["password-set", "ownr"]);
+    assert!(!refused.status.success());
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("There are: owner"), "{said}");
+    assert!(!ok(dir, &["user-list"]).contains("ownr"));
+    // The same name in another case is the same user.
+    assert!(set(&["password-set", "OWNER"]).status.success());
+    let made = set(&["password-set", "second", "--new-administrator"]);
+    assert!(made.status.success(), "{made:?}");
+    assert!(ok(dir, &["user-list"]).contains("second  Administrators"));
+}
