@@ -167,6 +167,13 @@ namespace PdmLite.Test
                 Pump(1500);
                 Save(form, next + tail);
                 Room(form, next + tail);
+                // The settings are all in sight where the screen is high enough, so there is nothing to scroll.
+                foreach (Control c in form.Controls)
+                    if (next == "settings" && c is ScrollableControl && ((ScrollableControl)c).VerticalScroll.Visible)
+                    {
+                        _failures++;
+                        Console.WriteLine("FAIL {0}: has a scroll bar", next + tail);
+                    }
                 form.Hide();
                 return DialogResult.Cancel;
             };
@@ -197,7 +204,7 @@ namespace PdmLite.Test
             next = "message";
             dialogs.Tell("Bracket left.SLDPRT is checked out by second on LAPTOP, so nothing was done. Ask for it to be checked in first, and then try again.");
             next = "question";
-            dialogs.Confirm("SOLIDWORKS has changes that aren't saved in: Bracket left.SLDPRT.\n\nGetting the newer version from the vault throws them away. To keep them, cancel, and save each under another name first (File > Save As, saving a copy).\n\nContinue, and lose any changes?");
+            dialogs.Discard("SOLIDWORKS has changes that aren't saved in: Bracket left.SLDPRT.\n\nGetting the newer version from the vault throws them away. To keep them, cancel, and save each under another name first (File > Save As, saving a copy).\n\nContinue, and lose any changes?", "Discard changes");
 
             FileNode root = new FileNode(@"C:\PDMLite vault\Projects\Workbench frame.SLDASM");
             foreach (string name in names.Skip(1)) root.Children.Add(new FileNode(@"C:\PDMLite vault\Projects\" + name));
@@ -211,10 +218,38 @@ namespace PdmLite.Test
                     host.Show();
                     panel.ShowFiles(root, new HashSet<string>());
                     Pump(2500);
-                    Press(panel, page);
+                    // Each page in turn, ending on the one to be drawn, also after the panel has been at another scale.
+                    foreach (string tab in new[] { "Data card", "History", "Where used", page })
+                    {
+                        Press(panel, tab);
+                        Pump(100);
+                        Apart(panel, tab + tail);
+                        foreach (float other in new[] { scale * 1.25f, scale })
+                        {
+                            Ui.Forced = other;
+                            panel.Rescale(other);
+                            Pump(100);
+                            Apart(panel, tab + tail + " rescaled");
+                        }
+                    }
                     Pump(300);
                     Save(host, "panel-" + page.Replace(' ', '-').ToLowerInvariant() + tail);
                 }
+        }
+
+        /// <summary>Nothing docked in the panel may lie over something else, such as a page over the row of page names.</summary>
+        static void Apart(Control control, string where)
+        {
+            List<Control> shown = control.Controls.Cast<Control>().Where(c => c.Visible && c.Width > 0 && c.Height > 0).ToList();
+            for (int i = 0; i < shown.Count; i++)
+                for (int j = i + 1; j < shown.Count; j++)
+                    if (shown[i].Bounds.IntersectsWith(shown[j].Bounds))
+                    {
+                        _failures++;
+                        Console.WriteLine("FAIL {0}: {1} lies over {2}", where, shown[i].GetType().Name, shown[j].GetType().Name);
+                    }
+            foreach (Control child in shown)
+                if (!(child is ToolStrip || child is ListView)) Apart(child, where);
         }
 
         static void Press(Control control, string tab)

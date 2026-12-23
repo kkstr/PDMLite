@@ -21,6 +21,7 @@ namespace PdmLite.Test
         public bool Yes = true;
         public string Confirmed = "";
         public bool Confirm(string question) { Confirmed = question; return Yes; }
+        public bool Discard(string question, string action) { return Confirm(question); }
         /// <summary>What was asked last, before the answers.</summary>
         public string Offered = "";
         /// <summary>Names to leave out. The rest stays as it was proposed.</summary>
