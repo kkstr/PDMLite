@@ -826,6 +826,13 @@ fn a_job_is_taken_done_and_fetched_over_the_network() {
         (200, &json!("running")),
         "{taken}"
     );
+    let renew = format!("/jobs/{job}/renew");
+    let (status, renewed) = s.json("POST", &renew, b"");
+    assert_eq!(
+        (status, &renewed["attempts"]),
+        (200, &json!(1)),
+        "{renewed}"
+    );
     let header = json!({"name": "P_R0.step", "checksum": sum(b"solid")});
     let done = format!("/jobs/{job}/done");
     let (status, export) = s.json("POST", &done, &upload(header, b"solid"));

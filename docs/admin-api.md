@@ -339,3 +339,6 @@ T8. k's drawing templates KS-Drawing-A3/A2/A1 now show CheckedDate and ApprovedD
     {id, job, file, version, revision, action_id, action_name, kind, name, checksum, size, by, at}. One upload per job.
     POST /jobs/ID/skipped and /failed take {"message": "..."}; failed goes back to waiting until the third attempt. POST /jobs/ID/again (admin) answers the job.
 44. GET /files/NAME/exports lists exports, newest first; GET /exports/ID/content downloads one.
+45. Replaces the fixed 10 minutes of 42: POST /jobs/ID/renew (empty body, right as for take) gives the user and computer that hold a running job another
+    10 minutes from now, and answers the job. It isn't another attempt. 409 for anyone else and once the lease has ended. A program doing a long job
+    should renew about every 3 minutes.

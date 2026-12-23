@@ -90,6 +90,14 @@ impl Tx<'_> {
         Ok(())
     }
 
+    pub fn renew_job(&self, id: i64) -> Result<()> {
+        self.0.execute(
+            "UPDATE jobs SET lease_until = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?2) WHERE id = ?1",
+            params![id, format!("+{LEASE_MINUTES} minutes")],
+        )?;
+        Ok(())
+    }
+
     pub fn end_job(&self, id: i64, state: JobState, message: &str) -> Result<()> {
         self.0.execute(
             "UPDATE jobs SET state = ?2, message = ?3, taken_by = NULL, computer = NULL,

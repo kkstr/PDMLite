@@ -201,6 +201,35 @@ fn a_lease_that_runs_out_frees_the_job() {
 }
 
 #[test]
+fn whoever_holds_a_job_can_keep_it_longer() {
+    let (dir, v, id) = with_a_job();
+    let (anna, bo) = (signed_in(&v, "anna"), signed_in(&v, "bo"));
+    assert!(v.renew_job(&anna, id).is_err(), "nobody has it yet");
+    v.take_job(&anna, id).unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("vault/vault.db")).unwrap();
+    // Nearly run out, and then renewed for the full time again.
+    db.execute(
+        "UPDATE jobs SET lease_until = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+5 seconds')",
+        [],
+    )
+    .unwrap();
+    let before = one(&v).lease_until;
+    assert!(matches!(v.renew_job(&bo, id), Err(Error::Conflict(_))));
+    assert_eq!(one(&v).lease_until, before);
+    let renewed = v.renew_job(&anna, id).unwrap();
+    assert!(renewed.lease_until > before);
+    assert_eq!((renewed.state, renewed.attempts), (JobState::Running, 1));
+    // The same person on another computer isn't the holder.
+    let mut elsewhere = anna.clone();
+    elsewhere.actor.computer = "LAPTOP".into();
+    assert!(v.renew_job(&elsewhere, id).is_err());
+    // Once ended it stays ended.
+    run_out(&dir);
+    assert!(matches!(v.renew_job(&anna, id), Err(Error::Conflict(_))));
+    assert_eq!(one(&v).state, JobState::Waiting);
+}
+
+#[test]
 fn a_job_is_tried_three_times() {
     let (dir, v, id) = with_a_job();
     let anna = signed_in(&v, "anna");

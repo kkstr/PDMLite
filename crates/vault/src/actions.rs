@@ -327,6 +327,17 @@ impl Vault {
         })
     }
 
+    /// Gives the computer that has a job another lease from now, for work that takes long. It is
+    /// not another attempt, and a lease that has ended can't be brought back.
+    pub fn renew_job(&self, key: &KeyInfo, id: i64) -> Result<Job> {
+        self.db.write(|tx| {
+            tx.end_old_leases()?;
+            held(tx, key, id)?;
+            tx.renew_job(id)?;
+            tx.job(id)
+        })
+    }
+
     /// Keeps what a job made and marks it done.
     pub fn finish_job(
         &self,
