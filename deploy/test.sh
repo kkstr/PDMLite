@@ -57,7 +57,9 @@ sudo "$here/install.sh"
 [ "$(copy_count)" -eq 1 ]
 saved=$(newest)
 sudo cmp "$saved/pdm" "$work/old-pdm"
-sudo test -s "$saved/vault.db" -a -x "$saved/pdm-server"
+sudo ls -l "$saved"
+sudo test -s "$saved/vault.db"
+sudo test -x "$saved/pdm-server"
 [ "$(sudo stat -c %U "$saved/vault.db")" = pdmlite ]
 fails cmp -s /usr/local/bin/pdm "$work/old-pdm"
 
