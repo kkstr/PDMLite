@@ -502,15 +502,21 @@ impl Folder {
     /// that it turned out to have changes that aren't in the vault.
     fn adopt(&mut self, path: &Path, name: &str, version: &Version) -> Result<bool> {
         let blob = identity(name, version)?;
-        // One that is in use is tried again next time.
-        let Ok(file) = hold(path) else {
-            return Ok(true);
-        };
+        let seen = |about: fs::Metadata| Ok::<_, io::Error>((about.len(), about.modified()?));
+        let before = seen(fs::metadata(path)?)?;
         // Read again, because the remembered checksum goes by size and time, which copying keeps,
         // and the mark set here lets the content be thrown away.
         if working::checksum(path)? != version.checksum {
             self.sums.remove(path);
             return Ok(false);
+        }
+        // Held only now, and briefly, so that nothing else is kept from the file while it is read.
+        // One that is in use, or was just written, is tried again next time.
+        let Ok(file) = hold(path) else {
+            return Ok(true);
+        };
+        if seen(file.metadata()?)? != before {
+            return Ok(true);
         }
         let mut details = Placeholder::from(file);
         if details.state()?.is_none() {
