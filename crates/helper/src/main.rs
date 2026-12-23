@@ -43,6 +43,11 @@ enum Command {
     Settings,
     /// Say who is signed in on this computer, and with what rights
     Session,
+    /// Sign in to the vault that is set up: {username, password, keep} as JSON on standard input
+    SignIn,
+    /// Sign out. {confirmed} on standard input: without it, nothing happens while files are
+    /// checked out here, and they are listed instead
+    SignOut,
     /// Ask the server something for the administration window: {method, path, body} as JSON on
     /// standard input
     Api,
@@ -96,6 +101,24 @@ struct SetupRequest {
     /// server address then also leads to the same vault as before.
     #[serde(default)]
     same_vault: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignInRequest {
+    username: String,
+    password: String,
+    #[serde(default)]
+    keep: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignOutRequest {
+    #[serde(default)]
+    confirmed: bool,
+    /// Changes the setting of the same name before signing out.
+    clear_copies: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -170,14 +193,30 @@ fn run(cli: Cli) -> Result<Value> {
         return Ok(api::session(Settings::load(&path).ok().as_ref()));
     }
 
+    match cli.command {
+        Command::SignIn => return sign_in(&path),
+        Command::SignOut => return sign_out(&path),
+        _ => {}
+    }
+
     let settings = Settings::load(&path).map_err(|e| Refused {
         message: format!("{e:#}"),
         signed_out: true,
         ..Refused::default()
     })?;
+    if settings.key.is_empty() && !matches!(cli.command, Command::Settings) {
+        return Err(Refused {
+            message: "you are signed out of the vault".into(),
+            signed_out: true,
+            ..Refused::default()
+        }
+        .into());
+    }
     let client = Client::new(&settings.server, &settings.key);
     match cli.command {
-        Command::Setup | Command::Session => unreachable!("handled above"),
+        Command::Setup | Command::Session | Command::SignIn | Command::SignOut => {
+            unreachable!("handled above")
+        }
         Command::Api => {
             // In fixed words, because what the parser says can quote a password in the body.
             let request = serde_json::from_str(&input()?)
@@ -266,6 +305,7 @@ fn setup(path: &Path) -> Result<Value> {
         key,
         folder: request.folder.clone(),
         computer: Some(computer),
+        ..Settings::default()
     };
     let save = |new: &Settings| {
         fs::create_dir_all(&new.folder)
@@ -337,6 +377,123 @@ fn setup(path: &Path) -> Result<Value> {
     Ok(json!({ "user": signed.user, "computer": signed.computer }))
 }
 
+/// Signs in to the vault that the settings name. The folder and server stay as they are.
+fn sign_in(path: &Path) -> Result<Value> {
+    // In fixed words, because what the parser says can quote the password.
+    let request: SignInRequest = serde_json::from_str(&input()?)
+        .map_err(|_| anyhow::anyhow!("the request made no sense"))?;
+    let mut settings = Settings::load(path)?;
+    if request.username.is_empty() || request.password.is_empty() {
+        bail!("type both the username and the password");
+    }
+    let computer = settings
+        .computer
+        .clone()
+        .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
+    let signed = Client::new(&settings.server, "").sign_in(
+        &request.username,
+        &request.password,
+        &computer,
+    )?;
+    settings.key = signed.key;
+    settings.computer = Some(signed.computer);
+    settings.keep = request.keep;
+    // Anything not yet cleared away is wanted again.
+    let _ = fs::remove_file(clear_request(path));
+    settings.save(path)?;
+    // Using the new key ends the one it replaces.
+    let _ = Client::new(&settings.server, &settings.key).me();
+    Ok(api::session(Some(&settings)))
+}
+
+/// Forgets the key. What the password then keeps from others: nothing new is downloaded, and
+/// unchanged copies are taken off the disk again. Work in progress is never touched.
+fn sign_out(path: &Path) -> Result<Value> {
+    let request: SignOutRequest = from_input()?;
+    let mut settings = Settings::load(path)?;
+    if let Some(clear) = request.clear_copies {
+        settings.clear_copies = clear;
+        settings.save(path)?;
+    }
+    if settings.key.is_empty() {
+        return Ok(json!({ "signed_out": true, "held": [], "clearing": false }));
+    }
+    let client = Client::new(&settings.server, &settings.key);
+    // Which files are checked out here, and what they use: all of that stays on the computer.
+    let needed = client.me().and_then(|me| needed_here(&client, &me));
+    let (held, keep) = match needed {
+        Ok(found) => (found.0, Some(found.1)),
+        // Without the server there is no telling what may be cleared, so nothing is.
+        Err(_) => (Vec::new(), None),
+    };
+    if !held.is_empty() && !request.confirmed {
+        return Ok(json!({ "signed_out": false, "held": held }));
+    }
+    // Windows lets only the program that serves the folder empty its files, so it is told which
+    // ones to keep, and does the rest when it sees that nobody is signed in.
+    let clearing = keep.is_some() && settings.clear_copies;
+    if let Some(keep) = &keep
+        && clearing
+    {
+        let request = clear_request(path);
+        fs::write(&request, serde_json::to_vec(keep)?)
+            .with_context(|| format!("writing {}", request.display()))?;
+    }
+    // Signed out here also when the server can't be told.
+    let told = client.sign_out().is_ok();
+    settings.key = String::new();
+    settings.keep = true;
+    settings.save(path)?;
+    Ok(json!({
+        "signed_out": true,
+        "held": held,
+        "clearing": clearing,
+        "server_told": told,
+        "cleared_nothing_because_unreachable": keep.is_none() && settings.clear_copies,
+    }))
+}
+
+fn clear_request(settings: &Path) -> PathBuf {
+    settings.with_extension("clear")
+}
+
+/// The names of the files checked out to this user on this computer, and those together with all
+/// they use, at any depth, in lower case.
+fn needed_here(client: &Client, me: &vault::Actor) -> Result<(Vec<String>, HashSet<String>)> {
+    let mut waiting = VecDeque::new();
+    let mut held = Vec::new();
+    for file in client.files()? {
+        if file
+            .checkout
+            .as_ref()
+            .is_some_and(|c| c.computer == me.computer && c.user == me.user)
+        {
+            held.push(file.name.clone());
+            // Every version, because the local one need not be the latest.
+            for version in client.history(&file.name)? {
+                waiting.push_back((file.name.clone(), version.number));
+            }
+        }
+    }
+    let mut keep: HashSet<String> = held.iter().map(|name| name.to_lowercase()).collect();
+    let mut seen = HashSet::new();
+    while let Some((name, version)) = waiting.pop_front() {
+        if !seen.insert((name.to_lowercase(), version)) {
+            continue;
+        }
+        for used in client.references(&name, version)? {
+            // Under the name it has now, and the one it was referred to by.
+            keep.insert(used.name.to_lowercase());
+            if let Some(file) = client.file(&used.name)? {
+                keep.insert(file.name.to_lowercase());
+                keep.extend(file.former_names.iter().map(|name| name.to_lowercase()));
+            }
+            waiting.push_back((used.name, used.version));
+        }
+    }
+    Ok((held, keep))
+}
+
 /// The files of one vault must not be taken for another's. Listed files of the old vault would
 /// stay behind and never open, and downloaded ones would look like changes to the new one's.
 fn check_new_folder(old: Option<&Settings>, folder: &Path) -> Result<()> {
@@ -362,10 +519,8 @@ fn check_belongs(client: &Client, computer: &str, folder: &Path) -> Result<()> {
         return Ok(());
     }
     let place = Settings {
-        server: String::new(),
-        key: String::new(),
         folder: folder.to_owned(),
-        computer: None,
+        ..Settings::default()
     };
     let files: HashMap<String, FileInfo> = client
         .files()?
@@ -462,9 +617,16 @@ fn latest(client: &Client, name: &str) -> Result<Version> {
     newest.with_context(|| format!("{name} has no versions"))
 }
 
+/// A check-out belongs to the user and the computer: another user signed in here can't take over.
+fn mine(file: &FileInfo, me: &vault::Actor) -> bool {
+    file.checkout
+        .as_ref()
+        .is_some_and(|c| c.computer == me.computer && c.user == me.user)
+}
+
 fn held_here(client: &Client, file: &FileInfo) -> Result<bool> {
     Ok(match &file.checkout {
-        Some(checkout) => checkout.computer == client.me()?.computer,
+        Some(_) => mine(file, &client.me()?),
         None => false,
     })
 }
@@ -531,7 +693,7 @@ fn in_its_place(client: &Client, settings: &Settings, path: &Path) -> Result<()>
 
 /// One row for each path, in the same order.
 fn overview(client: &Client, settings: &Settings, paths: &[PathBuf]) -> Result<Value> {
-    let me = client.me()?.computer;
+    let me = client.me()?;
     // One request for all, because an assembly can use hundreds of files.
     let files: HashMap<String, FileInfo> = client
         .files()?
@@ -559,7 +721,7 @@ fn overview(client: &Client, settings: &Settings, paths: &[PathBuf]) -> Result<V
         rows.push(json!({
             "in_vault": true,
             "missing": missing,
-            "held_here": file.checkout.as_ref().is_some_and(|c| c.computer == me),
+            "held_here": mine(file, &me),
             "local_version": local,
             "expected": elsewhere(settings, file, path),
             "file": file,
@@ -708,7 +870,7 @@ fn check_in(client: &Client, settings: &Settings, request: &CheckInRequest) -> R
 /// Gets the latest version of everything, not the versions once recorded, because this is for
 /// carrying on with work. Local files that are checked out here are left alone.
 fn open(client: &Client, settings: &Settings, name: &str) -> Result<Value> {
-    let me = client.me()?.computer;
+    let me = client.me()?;
     let mut waiting = VecDeque::from([name.to_owned()]);
     let mut seen = HashSet::new();
     let mut wanted = Vec::new();
@@ -723,10 +885,14 @@ fn open(client: &Client, settings: &Settings, name: &str) -> Result<Value> {
         waiting.extend(used.into_iter().map(|used| used.name));
         let folder = settings.place_for(&file.folder);
         let path = folder.join(&file.name);
-        let held = file.checkout.as_ref().is_some_and(|c| c.computer == me);
+        // Whoever holds it on this computer, the copy with their work stays.
+        let held = file
+            .checkout
+            .as_ref()
+            .is_some_and(|c| c.computer == me.computer);
         if !(held && path.try_exists()?) {
             let version = latest(client, &file.name)?;
-            wanted.push((file.name.clone(), version, folder, held));
+            wanted.push((file.name.clone(), version, folder, mine(&file, &me)));
         }
     }
     // All checked before any is written, so a refusal doesn't leave a mixture of versions.

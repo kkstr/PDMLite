@@ -5,12 +5,14 @@
 //! moved or removed, and vault files can only be renamed or deleted while they are checked out,
 //! which SOLIDWORKS does each time it saves.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::process::Command;
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, ensure};
 use cloud_filter::error::{CResult, CloudErrorKind};
@@ -25,7 +27,7 @@ use cloud_filter::root::{
 };
 use cloud_filter::utility::WriteAt;
 use serde::{Deserialize, Serialize};
-use vault::{Checksum, FileInfo, State, Version};
+use vault::{Actor, Checksum, FileInfo, State, Version};
 use windows_registry::LOCAL_MACHINE;
 use working::Source;
 
@@ -57,6 +59,25 @@ struct Identity {
 /// Answers Windows when a file is opened, renamed or deleted, or its space is wanted back.
 struct Provider {
     client: Client,
+    signed_out: bool,
+}
+
+/// Opens the sign-in window, if it is installed. A program that opens many files must not bring
+/// up many windows, so it is asked at most every half minute; the window itself opens only once.
+fn ask_to_sign_in() {
+    static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
+    let Ok(mut asked) = ASKED.lock() else {
+        return;
+    };
+    if asked.is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
+        return;
+    }
+    if let Ok(me) = std::env::current_exe() {
+        let window = me.with_file_name("PdmLite.Admin.exe");
+        if window.is_file() && Command::new(window).arg("--sign-in").spawn().is_ok() {
+            *asked = Some(Instant::now());
+        }
+    }
 }
 
 impl Provider {
@@ -133,6 +154,10 @@ impl SyncFilter for Provider {
         ticket: ticket::FetchData,
         _: info::FetchData,
     ) -> CResult<()> {
+        if self.signed_out {
+            ask_to_sign_in();
+            return Err(CloudErrorKind::NetworkUnavailable);
+        }
         self.send(&request, &ticket).map_err(|e| {
             eprintln!("{}: {e:#}", request.path().display());
             CloudErrorKind::NetworkUnavailable
@@ -433,6 +458,7 @@ impl Folder {
             .with_context(|| format!("adding {} to File Explorer", root.display()))?;
         let provider = Provider {
             client: Client::new(&settings.server, &settings.key),
+            signed_out: settings.key.is_empty(),
         };
         let connection = Session::new()
             .connect(root, provider)
@@ -450,7 +476,11 @@ impl Folder {
     /// Brings the folder in line with the vault. Returns what didn't work, which is tried again
     /// next time: most often a file that is open in SOLIDWORKS.
     pub fn sync(&mut self) -> Result<Vec<String>> {
-        let me = self.client.me()?.computer;
+        // Signed out, the folder stays as it was left, and nothing is downloaded.
+        if self.settings.key.is_empty() {
+            return Ok(Vec::new());
+        }
+        let me = self.client.me()?;
         let (files, refused) = self.client.files_and_refused()?;
         let mut local_files = HashMap::<String, Vec<PathBuf>>::new();
         let mut folders = Vec::new();
@@ -488,7 +518,7 @@ impl Folder {
         Ok(problems)
     }
 
-    fn sync_file(&mut self, file: &FileInfo, here: Vec<PathBuf>, me: &str) -> Result<()> {
+    fn sync_file(&mut self, file: &FileInfo, here: Vec<PathBuf>, me: &Actor) -> Result<()> {
         if self.known.get(&file.uid).map(|known| known.latest) != Some(file.latest_version) {
             let versions = self.client.history(&file.name)?;
             let latest = file.latest_version;
@@ -497,7 +527,11 @@ impl Folder {
         }
         let versions = &self.known[&file.uid].versions;
         let latest = versions.first().context("it has no versions")?.clone();
-        let held = file.checkout.as_ref().is_some_and(|c| c.computer == me);
+        let here_checked_out = file
+            .checkout
+            .as_ref()
+            .is_some_and(|c| c.computer == me.computer);
+        let held = here_checked_out && file.checkout.as_ref().is_some_and(|c| c.user == me.user);
 
         let folder = self.settings.place_for(&file.folder);
         let wanted = folder.join(&file.name);
@@ -534,6 +568,12 @@ impl Folder {
             }
         };
 
+        // Another user's work in progress on this computer is read-only until they are back, and
+        // theirs again then. Only the attribute changes, never the content.
+        if here_checked_out && !is_online_only(&path) && protected(&path) == held {
+            working::set_writable(&path, held)?;
+        }
+
         // Again, in case it was renamed just now.
         mend(&path, &self.known[&file.uid].versions)?;
         let now = local(&path)?;
@@ -560,6 +600,7 @@ impl Folder {
         }
         let mut version = self.version_of(&path, file)?;
         if let Some(found) = &version
+            && !here_checked_out
             && now.identity.is_none()
             && !now.online_only
             && protected(&path)
@@ -572,7 +613,12 @@ impl Folder {
             PinState::Pinned if now.online_only => {
                 open_details(&path, WRITE_DAC)?.hydrate(..)?;
             }
-            PinState::Unpinned if !now.online_only && version.is_some() && protected(&path) => {
+            PinState::Unpinned
+                if !now.online_only
+                    && !here_checked_out
+                    && version.is_some()
+                    && protected(&path) =>
+            {
                 let options = UpdateOptions::default().update_if_in_sync().dehydrate();
                 open_details(&path, WRITE_DAC)?.update(options, None)?;
             }
@@ -687,6 +733,74 @@ fn remove_notices(root: &Path) -> Result<()> {
 fn is_ours(folder: &Path) -> bool {
     let info = open_details(folder, 0).map(|details| details.info());
     matches!(info, Ok(Ok(Some(info))) if info.blob() == FOLDER_MARK)
+}
+
+/// Takes unchanged copies off the disk, which leaves them listed. Says how many, and which could
+/// not be. Never touched: what is writable (checked out, or the user's own), what differs from the
+/// version it stands for, what a program has open, and the names in `keep` (lower case).
+///
+/// Each file is done on its own, held so that nothing can change it meanwhile, so that stopping
+/// halfway leaves every file either as it was or listed.
+pub fn clear_copies(root: &Path, keep: &HashSet<String>) -> Result<(usize, Vec<String>)> {
+    let mut files = HashMap::new();
+    let mut folders = Vec::new();
+    if root.is_dir() {
+        walk(root, &mut files, &mut folders)?;
+    }
+    let (mut cleared, mut left) = (0, Vec::new());
+    for (name, paths) in files {
+        if keep.contains(&name) {
+            continue;
+        }
+        for path in paths {
+            // SOLIDWORKS leaves this beside a file it has open.
+            let mut lock = std::ffi::OsString::from("~$");
+            lock.push(path.file_name().unwrap_or_default());
+            if path.with_file_name(lock).exists() {
+                continue;
+            }
+            match clear_one(&path) {
+                Ok(true) => cleared += 1,
+                Ok(false) => {}
+                Err(e) => left.push(format!("{}: {e:#}", path.display())),
+            }
+        }
+    }
+    left.sort();
+    Ok((cleared, left))
+}
+
+/// `false` means that it was to stay.
+fn clear_one(path: &Path) -> Result<bool> {
+    let now = local(path)?;
+    let Some(identity) = now.identity else {
+        return Ok(false);
+    };
+    if now.online_only || !protected(path) || now.pin == PinState::Pinned {
+        return Ok(false);
+    }
+    if working::checksum(path)? != identity.checksum {
+        return Ok(false);
+    }
+    let seen = |about: fs::Metadata| Ok::<_, io::Error>((about.len(), about.modified()?));
+    let before = seen(fs::metadata(path)?)?;
+    // Shared with nobody: this fails while any program has the file open. Let go at once, because
+    // the program that serves the folder reads the file before Windows empties it.
+    drop(
+        OpenOptions::new()
+            .access_mode(DELETE | WRITE_DAC)
+            .share_mode(0)
+            .custom_flags(OPEN_REPARSE_POINT)
+            .open(path)?,
+    );
+    // Held so that nobody can write, rename or remove it meanwhile.
+    let file = hold(path)?;
+    if seen(file.metadata()?)? != before {
+        return Ok(false);
+    }
+    let options = UpdateOptions::default().update_if_in_sync().dehydrate();
+    Placeholder::from(file).update(options, None)?;
+    Ok(true)
 }
 
 /// Collects files by lower-case name, and folders with the outer ones first.

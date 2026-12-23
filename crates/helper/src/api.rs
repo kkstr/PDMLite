@@ -106,7 +106,8 @@ pub fn api(client: &Client, request: &Request) -> Result<Value> {
 pub fn session(settings: Option<&Settings>) -> Value {
     let mut session = json!({
         "signed_in": false, "user": "", "full_name": "", "admin": false, "rights": [],
-        "server": "", "folder": "", "reachable": false, "api": 0,
+        "server": "", "folder": "", "reachable": false, "api": 0, "keep": false,
+        "clear_copies": true,
     });
     let Some(settings) = settings else {
         return session;
@@ -114,6 +115,11 @@ pub fn session(settings: Option<&Settings>) -> Value {
     session["server"] = json!(settings.server);
     session["folder"] = json!(settings.folder);
     session["signed_in"] = json!(!settings.key.is_empty());
+    session["keep"] = json!(settings.keep);
+    session["clear_copies"] = json!(settings.clear_copies);
+    if settings.key.is_empty() {
+        return session;
+    }
     match Client::new(&settings.server, &settings.key).request("GET", "/me", None) {
         Ok((200, me)) => {
             session["reachable"] = json!(true);

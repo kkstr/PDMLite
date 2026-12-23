@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Write;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,7 @@ use cloud_filter::root::{SecurityId, SyncRootIdBuilder, SyncRootInfo};
 use pdm_helper::explorer::{FORMER_NOTICE, registered_name, retire, tracked_version};
 use pdm_helper::shell::Entries;
 use serde_json::{Value, json};
-use vault::{Action, Actor, CheckIn, Vault};
+use vault::{Action, Actor, CheckIn, NewUser, Reference, Vault};
 use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
 
 /// Windows gives files this mark while their content is not on the computer.
@@ -829,4 +829,221 @@ fn a_former_vault_folder_says_so_and_keeps_what_is_the_users() {
     s.start();
     s.wait("the listing", || s.path(r"Parts\P.SLDPRT").exists());
     assert!(!s.path(FORMER_NOTICE).exists() && !s.path("Parts").join(FORMER_NOTICE).exists());
+}
+
+impl Setup {
+    /// Like `helper`, with something on its standard input.
+    fn tell(&self, args: &[&str], input: &str) -> Value {
+        let mut child = self.spawn_helper(args);
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn spawn_helper(&self, args: &[&str]) -> Child {
+        Command::new(env!("CARGO_BIN_EXE_pdm-helper"))
+            .env("PDM_HELPER_SETTINGS", self.dir.join("helper.json"))
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    fn add_using(&self, name: &str, content: &[u8], uses: &[&str]) {
+        let references = uses
+            .iter()
+            .map(|used| Reference {
+                name: (*used).into(),
+                version: None,
+                quantity: 1,
+                configuration: None,
+            })
+            .collect();
+        let with = CheckIn {
+            references: Some(references),
+            ..CheckIn::default()
+        };
+        self.vault()
+            .add(&self.actor("PC"), name, content, &with)
+            .unwrap();
+    }
+
+    fn settings(&self) -> Value {
+        let text = fs::read_to_string(self.dir.join("helper.json")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// Signs in as another, the way the file looks afterwards.
+    fn use_key(&self, key: &str) {
+        let old = self.settings();
+        let new = json!({"server": old["server"], "key": key, "folder": old["folder"]});
+        fs::write(self.dir.join("helper.json"), new.to_string()).unwrap();
+    }
+}
+
+#[test]
+fn signing_out_clears_only_unchanged_closed_copies() {
+    let s = Setup::new("signout");
+    s.add("P.SLDPRT", "", b"deep part");
+    s.add_using("Sub.SLDASM", b"sub", &["P.SLDPRT"]);
+    s.add_using("Top.SLDASM", b"top", &["Sub.SLDASM"]);
+    for name in [
+        "Loose.SLDPRT",
+        "Changed.SLDPRT",
+        "Open.SLDPRT",
+        "Locked.SLDPRT",
+    ] {
+        s.add(name, "", name.as_bytes());
+    }
+    let all = [
+        "P.SLDPRT",
+        "Sub.SLDASM",
+        "Top.SLDASM",
+        "Loose.SLDPRT",
+        "Changed.SLDPRT",
+        "Open.SLDPRT",
+        "Locked.SLDPRT",
+    ];
+    // Read, so that every copy is here and counted as the vault's.
+    for name in all {
+        let path = s.path(name);
+        s.wait("the listing", || path.exists());
+        fs::read(&path).unwrap();
+    }
+    s.a_while();
+    let top = s.path("Top.SLDASM");
+    let out = s.helper(&["check-out", top.to_str().unwrap()]);
+    assert!(out.contains("\"ok\""), "{out}");
+    let changed = s.path("Changed.SLDPRT");
+    working::set_writable(&changed, true).unwrap();
+    fs::write(&changed, b"work that is nowhere else").unwrap();
+    working::set_writable(&changed, false).unwrap();
+    fs::write(s.path("New.txt"), b"never added").unwrap();
+    fs::write(s.path("~$Locked.SLDPRT"), b"k").unwrap();
+    let open = fs::File::open(s.path("Open.SLDPRT")).unwrap();
+    s.a_while();
+
+    // With a file checked out, it says which first, and does nothing.
+    let asked = s.tell(&["sign-out"], "{}");
+    assert_eq!(asked["ok"]["held"], json!(["Top.SLDASM"]), "{asked}");
+    assert_eq!(asked["ok"]["signed_out"], false);
+    assert!(!online_only(&s.path("Loose.SLDPRT")));
+
+    let done = s.tell(&["sign-out"], r#"{"confirmed":true}"#);
+    assert_eq!(done["ok"]["signed_out"], true, "{done}");
+    s.wait("clearing", || online_only(&s.path("Loose.SLDPRT")));
+    s.a_while();
+    for name in [
+        "P.SLDPRT",
+        "Sub.SLDASM",
+        "Top.SLDASM",
+        "Changed.SLDPRT",
+        "Open.SLDPRT",
+        "Locked.SLDPRT",
+    ] {
+        assert!(!online_only(&s.path(name)), "{name} was cleared: {done}");
+    }
+    assert_eq!(fs::read(&changed).unwrap(), b"work that is nowhere else");
+    assert_eq!(fs::read(s.path("New.txt")).unwrap(), b"never added");
+    assert!(!read_only(&top));
+    // Once nothing has it open, it goes too.
+    drop(open);
+    s.wait("clearing the rest", || online_only(&s.path("Open.SLDPRT")));
+
+    // Signed out: nothing is downloaded, and nothing else can be done.
+    s.a_while();
+    assert!(fs::read(s.path("Loose.SLDPRT")).is_err());
+    assert!(online_only(&s.path("Loose.SLDPRT")));
+    let session = s.tell(&["session"], "");
+    assert_eq!(session["ok"]["signed_in"], false, "{session}");
+    let refused = s.tell(&["search"], "x");
+    assert_eq!(refused["signed_out"], true, "{refused}");
+    assert_eq!(s.settings().get("sealed"), None);
+}
+
+#[test]
+fn another_user_cannot_write_the_work_of_the_one_before() {
+    let s = Setup::new("twousers");
+    // Two users of the same computer, each with a password made here.
+    let password = format!("{}-{:?}", std::process::id(), Instant::now());
+    s.vault().revoke_key("PC").unwrap();
+    for username in ["first", "second"] {
+        let user = NewUser {
+            username: username.into(),
+            full_name: String::new(),
+            password: password.clone(),
+            groups: vec![2],
+        };
+        s.vault().add_user(&s.actor("PC"), &user).unwrap();
+    }
+    let sign_in = |username: &str| {
+        let signed = s.vault().sign_in(username, &password, "PC", true).unwrap();
+        s.use_key(&signed.key);
+    };
+    sign_in("first");
+    s.add("P.SLDPRT", "", b"one");
+    let p = s.path("P.SLDPRT");
+    s.wait("the listing", || p.exists());
+    let out = s.helper(&["check-out", p.to_str().unwrap()]);
+    assert!(out.contains("\"ok\""), "{out}");
+    fs::write(&p, b"half done").unwrap();
+    sign_in("second");
+    s.wait("protecting it", || read_only(&p));
+    assert_eq!(fs::read(&p).unwrap(), b"half done");
+    let refused = s.helper(&["undo-check-out", p.to_str().unwrap()]);
+    assert!(refused.contains("\"error\""), "{refused}");
+
+    sign_in("first");
+    s.wait("giving it back", || !read_only(&p));
+    assert_eq!(fs::read(&p).unwrap(), b"half done");
+}
+
+#[test]
+fn a_sign_out_that_is_cut_short_leaves_every_file_whole_or_listed() {
+    let mut s = Setup::new("cutshort");
+    let names: Vec<String> = (0..30).map(|n| format!("F{n:02}.SLDPRT")).collect();
+    for name in &names {
+        s.add(name, "", name.as_bytes());
+    }
+    for name in &names {
+        let path = s.path(name);
+        s.wait("the listing", || path.exists());
+        fs::read(&path).unwrap();
+    }
+    let held = s.path("F00.SLDPRT");
+    s.wait("the copy", || !online_only(&held));
+    let out = s.helper(&["check-out", held.to_str().unwrap()]);
+    assert!(out.contains("\"ok\""), "{out}");
+    fs::write(&held, b"half done").unwrap();
+    s.a_while();
+
+    let done = s.tell(&["sign-out"], r#"{"confirmed":true}"#);
+    assert_eq!(done["ok"]["signed_out"], true, "{done}");
+    // The program that clears is stopped as soon as it has begun.
+    let end = Instant::now() + Duration::from_secs(15);
+    while !names.iter().any(|name| online_only(&s.path(name))) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    s.stop();
+
+    assert_eq!(fs::read(&held).unwrap(), b"half done");
+    // Stopped anywhere: every file is what the vault has, or only listed.
+    for name in &names[1..] {
+        let path = s.path(name);
+        if !online_only(&path) {
+            assert_eq!(fs::read(&path).unwrap(), name.as_bytes(), "{name}");
+        }
+    }
+    // Started again, it finishes.
+    s.start();
+    s.wait("finishing", || {
+        names[1..].iter().all(|name| online_only(&s.path(name)))
+    });
+    assert_eq!(fs::read(&held).unwrap(), b"half done");
 }
