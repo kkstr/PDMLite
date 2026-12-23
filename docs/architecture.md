@@ -93,6 +93,7 @@ flowchart LR
     subgraph BRAIN["The Dell, always on"]
         AUTO["Automation: n8n, Claude Code, job queue"] --> MCP["MCP servers in Docker"]
         MCP -->|"read-only key"| VAULT["PDM vault API"]
+        PIHOLE["Pi-hole in Docker: at most 1 CPU and 512 MB"]
     end
     subgraph SHOP["Main Windows PC, asleep until needed"]
         WORK["CAD worker, SOLIDWORKS MCP, Ollama"]
@@ -107,6 +108,8 @@ flowchart LR
     KUMA -->|"email alerts"| K["k"]
 ```
 
+- **Pi-hole:** it runs on the Dell in Docker, beside the vault, and is limited to 1 CPU and 512 MB, so the rest stays free for the
+  other work. It doesn't use the vault. Its set-up belongs in VaultServer.
 - **Watching:** the Pi already checks from outside and emails k. It can watch the vault once PDMLite is on the Dell. Nothing depends
   on it.
 - **Memory:** 16 GB should be enough to start, though that is an estimate. Claude Code asks for

@@ -24,7 +24,7 @@ treated as agreed.
 | 2026-12-23 | The vault must be usable from Windows File Explorer, the way SOLIDWORKS PDM is. | The vault folder lists every file, downloads one when it is opened, and has the vault actions on the right-click menu. It sits under This PC, where a network drive would. |
 | 2026-12-23 | The add-in's interface should be like SOLIDWORKS PDM's. | A panel with the assembly's files, their versions and states, a toolbar tab, and dialogs that list every file they touch. |
 | 2026-12-23 | Renaming and moving update the assemblies that use the file, and keep references and history. | Done from SOLIDWORKS or File Explorer, because SOLIDWORKS has to change the paths inside the files. |
-| 2026-12-23 | The Dell OptiPlex 5000 SFF and the TP-Link 16-port switch are bought. | The 5000 SFF replaces the planned OptiPlex 3070 Micro. VaultServer records 16 GB of memory and one 256 GB drive; the processor isn't recorded. |
+| 2026-12-23 | The Dell OptiPlex 5000 SFF and the TP-Link 16-port switch are bought. | The 5000 SFF replaces the planned OptiPlex 3070 Micro. VaultServer records an i5-12500T processor, 16 GB of memory and one 256 GB drive. |
 
 ## Found out by testing
 
@@ -37,6 +37,7 @@ treated as agreed.
 | 2026-12-23 | The new add-in's actions passed in a hidden SOLIDWORKS: an assembly checked in and released with its parts, and an open file reloaded with a newer version. | Get latest can replace files that are open. The panel, tab and dialogs were only looked at with sample data, outside SOLIDWORKS. |
 | 2026-12-23 | SOLIDWORKS can change the path of a part inside a closed assembly, even before the part is at its new place. | A rename can be prepared in copies and stored all at once. Tried on two small assemblies only. |
 | 2026-12-23 | Renaming and moving passed in a hidden SOLIDWORKS: a part and its drawing, used twice and mated in a released assembly inside another one, with everything open. | Mates, quantities, the drawing view, the state and the revision survive. Several configurations, virtual components and Toolbox parts were not part of it. |
+| 2026-12-23 | Ubuntu Server 26.04.1 is installed on the Dell. | PDMLite isn't installed on it yet. |
 
 ## Open: waiting on k
 
@@ -53,7 +54,6 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   this is a working plan that is easy to change.
 - The rest of the server hardware, not called final by k: a second SSD mirrored inside the Dell, a deeper shelf for it and a
   12U open rack. No NAS for now. No rack UPS while testing.
-- Ubuntu Server 26.04 LTS on the Dell (Claude's suggestion, 2026-12-23), because the installer is already tested on Ubuntu.
 - From k's home setup notes: nightly USB backup plus an encrypted cloud copy, Tailscale for remote
   access with no open router ports, and CAD files worked on from the main PC's SSD.
 - AI agents later, through the API: read-only to start, released files always read-only, deletes need k's approval.
