@@ -34,6 +34,8 @@ namespace PdmLite
         {
             get { return InVault && !string.Equals(_file.Text("name"), Name, StringComparison.OrdinalIgnoreCase) ? _file.Text("name") : ""; }
         }
+        /// <summary>Where the vault's copy belongs, if this is another file with the same name.</summary>
+        public string Expected { get { return InVault ? _row.Text("expected") : ""; } }
         public string RawState { get { return _file.Text("state"); } }
         public string Revision { get { return _file.Text("revision"); } }
         public string PartNumber { get { return _file.Text("part_number"); } }
@@ -106,6 +108,7 @@ namespace PdmLite
                 if (Missing) return "The file is missing on this computer";
                 if (!InVault) return "Not in the vault yet";
                 if (NewName != "") return "Now called " + NewName + " in the vault";
+                if (Expected != "") return "Not the vault's copy, which is at " + Expected;
                 if (HeldElsewhere) return "Checked out by " + CheckedOutBy;
                 if (Changed && !HeldHere) return "Changed without being checked out";
                 if (Old) return "There is a newer version in the vault";
@@ -121,6 +124,9 @@ namespace PdmLite
                 return Name + " is missing on this computer.";
             if (NewName != "" && action != "get-latest")
                 return Name + " is now called " + NewName + " in the vault. Get the latest version, and use that.";
+            if (Expected != "" && action != "get-latest")
+                return Path + " is not the vault's copy of " + Name + ", which belongs at " + Expected +
+                    ". Nothing was done. If this one holds your work, move it there first.";
             if (action == "check-in")
                 return !InVault || HeldHere ? null : Name + " is not checked out on this computer.";
             if (!InVault) return Name + " is not in the vault yet. Check it in to add it.";

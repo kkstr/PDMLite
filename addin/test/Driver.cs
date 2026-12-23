@@ -17,7 +17,10 @@ namespace PdmLite.Test
         public string Pick;
         public readonly List<string> Told = new List<string>();
         public void Tell(string message) { Told.Add(message); }
-        public bool Confirm(string question) { return true; }
+        /// <summary>The answer to yes-or-no questions, and the last of them.</summary>
+        public bool Yes = true;
+        public string Confirmed = "";
+        public bool Confirm(string question) { Confirmed = question; return Yes; }
         /// <summary>What was asked last, before the answers.</summary>
         public string Offered = "";
         /// <summary>Names to leave out. The rest stays as it was proposed.</summary>
@@ -113,6 +116,7 @@ namespace PdmLite.Test
                 Console.WriteLine("SOLIDWORKS " + _sw.RevisionNumber());
                 Test(new Helper(args[0]), args[1]);
                 NumberNotAdded(new Helper(args[0]), args[0], args[1]);
+                NothingIsLost(new Helper(args[0]), args[1]);
             }
             catch (Exception ex) { Check("Finished without an error", false, ex.ToString()); }
             finally { if (_sw != null) { _sw.CloseAllDocuments(true); _sw.ExitApp(); } }
@@ -266,6 +270,105 @@ namespace PdmLite.Test
             new VaultActions(_sw, helper, user).Do("check-in", null);
             status = helper.Overview(new[] { path })[0];
             Equal("No number: checking in again stores it", "2/2 " + status.PartNumber, status.Version + " " + Property(part, "Part Number"));
+        }
+
+        /// <summary>Unsaved changes in files that aren't checked out, and other files with the same name.</summary>
+        static void NothingIsLost(Helper helper, string folder)
+        {
+            _sw.CloseAllDocuments(true);
+            Robot user = new Robot();
+            VaultActions actions = new VaultActions(_sw, helper, user);
+            string part = Path.Combine(folder, "Kept.SLDPRT"), assembly = Path.Combine(folder, "Kept assembly.SLDASM");
+            string aside = Path.Combine(Path.GetTempPath(), "pdmlite-kept-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(aside);
+            IModelDoc2 doc = New(swUserPreferenceStringValue_e.swDefaultTemplatePart, 0);
+            Block(doc);
+            SaveAs(doc, part);
+            IModelDoc2 made = New(swUserPreferenceStringValue_e.swDefaultTemplateAssembly, 0);
+            ((IAssemblyDoc)made).AddComponent5(part, 0, "", false, "", 0, 0, 0);
+            SaveAs(made, assembly);
+            actions.Do("check-in", new[] { part });
+            actions.Do("check-in", new[] { assembly });
+
+            // An old copy of the part, and a newer version in the vault.
+            _sw.CloseAllDocuments(true);
+            string old = Path.Combine(aside, "old.SLDPRT");
+            File.Copy(part, old);
+            actions.Do("check-out", new[] { part });
+            actions.Open(part);
+            new CadFile(_sw, (IModelDoc2)_sw.ActiveDoc).WriteProperty("Description", "Newer");
+            actions.Do("check-in", new[] { part });
+            Action putOldBack = delegate
+            {
+                _sw.CloseAllDocuments(true);
+                File.SetAttributes(part, FileAttributes.Normal);
+                File.Copy(old, part, true);
+                File.SetAttributes(part, FileAttributes.ReadOnly);
+            };
+            Func<IModelDoc2> loaded = delegate { return (IModelDoc2)_sw.GetOpenDocumentByName(part); };
+            Action change = delegate
+            {
+                new CadFile(_sw, loaded()).WriteProperty("Description", "Only in memory");
+                loaded().SetSaveFlag();
+            };
+
+            putOldBack();
+            actions.Open(part);
+            change();
+            string before = helper.Overview(new[] { part })[0].Version;
+            user.Yes = false;
+            foreach (string action in new[] { "check-out", "get-latest" })
+            {
+                user.Confirmed = "";
+                actions.Do(action, new[] { part });
+                Check("Unsaved, " + action + ": asked first, by name", user.Confirmed.Contains("Kept.SLDPRT"), user.Confirmed);
+                Equal("Unsaved, " + action + ": no keeps the change", "Only in memory", Property(loaded(), "Description"));
+                FileStatus status = helper.Overview(new[] { part })[0];
+                Check("Unsaved, " + action + ": and nothing else happens", !status.HeldHere && status.Version == before, status.Version);
+            }
+
+            putOldBack();
+            actions.Open(assembly);
+            change();
+            user.Confirmed = "";
+            actions.Do("get-latest", new[] { assembly });
+            Check("Unsaved in a component: asked", user.Confirmed.Contains("Kept.SLDPRT"), user.Confirmed);
+            Equal("Unsaved in a component: kept", "Only in memory", Property(loaded(), "Description"));
+
+            user.Yes = true;
+            actions.Do("get-latest", new[] { assembly });
+            Equal("Unsaved: yes gets the vault's version", "Newer", Property(loaded(), "Description"));
+
+            // Nothing newer in the vault, so checking out has nothing to reload.
+            _sw.CloseAllDocuments(true);
+            actions.Open(part);
+            change();
+            user.Confirmed = "";
+            actions.Do("check-out", new[] { part });
+            Equal("Unsaved, current: check-out asks nothing", "", user.Confirmed);
+            Equal("Unsaved, current: and keeps the change", "Only in memory", Property(loaded(), "Description"));
+
+            // Another file with the same name, somewhere else.
+            string other = Path.Combine(aside, "Kept.SLDPRT");
+            File.Copy(old, other);
+            before = helper.Overview(new[] { part })[0].Version;
+            foreach (string action in new[] { "check-in", "undo-check-out" })
+                Refused("Another copy: " + action + " is refused", "not the vault's copy", delegate { actions.Do(action, new[] { other }); });
+            FileStatus kept = helper.Overview(new[] { part })[0];
+            Check("Another copy: the check-out stays", kept.HeldHere && kept.Version == before, kept.Version);
+            actions.Do("undo-check-out", new[] { part });
+
+            // A new file from outside the vault folder is still stored twice, with its number.
+            _sw.CloseAllDocuments(true);
+            string outside = Path.Combine(aside, "From outside.SLDPRT");
+            IModelDoc2 fresh = New(swUserPreferenceStringValue_e.swDefaultTemplatePart, 0);
+            Block(fresh);
+            SaveAs(fresh, outside);
+            user.Told.Clear();
+            actions.Do("check-in", new[] { outside });
+            Equal("Added from outside: stored with its number", 2, helper.Run("status", outside).Part("file").Number("latest_version"));
+            Check("Added from outside: nothing to complain about", user.Told.Count == 0, string.Join("; ", user.Told));
+            _sw.CloseAllDocuments(true);
         }
 
         /// <summary>A part with a drawing, in an assembly inside another assembly, gets a new name and folder.</summary>

@@ -60,7 +60,9 @@ assembly, its new and changed parts are ticked too, and a release includes the p
 | Release, New revision, Minor edit, Finish minor edit, Retire, Reinstate | The [workflow](../docs/spec.md#workflow-and-revisions) |
 
 - **Keep checked out** in the check-in window stores a version and lets you carry on.
-- **Get latest version** also works on files that are open. SOLIDWORKS reloads them.
+- **Get latest version** also works on files that are open. SOLIDWORKS reloads them. If it has changes in them that aren't
+  saved, such as edits to a file you never checked out, you are asked first, because reloading throws them away. **Check out**
+  does the same when there is a newer version. To keep the edits, cancel and save a copy under another name.
 - The data card is filled from the file's properties with the same names, such as `Description` and `Material`. A
   configuration's own value wins, and Material falls back to the material applied to the part.
 - At check-in the add-in writes `Revision` and `Part Number` into the file, for use in title blocks. A new part or
@@ -71,6 +73,9 @@ assembly, its new and changed parts are ticked too, and a release includes the p
   another change it then says that it may have been stored: refresh and look before trying again.
 - Toolbox parts count as parts the assembly uses, so they have to be in the vault too.
 - New files get the same folder in the vault as they have in the vault folder on this computer.
+- A file that is in the vault can only be checked in, checked out or changed from its own place in the vault folder. Another
+  file with the same name, in Downloads for instance, is refused, and the message says where the vault's copy belongs. That
+  also goes for a new file you added from outside the vault folder: work on the vault folder's copy from then on.
 
 ### Rename or move
 

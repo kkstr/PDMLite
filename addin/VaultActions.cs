@@ -132,6 +132,9 @@ namespace PdmLite
             if ((action != "check-out" || question.Files.Count > 1) && !_user.Ask(question)) return;
             List<string> ticked = question.Files.Where(f => f.Ticked).Select(f => f.Path).ToList();
             if (ticked.Count == 0) return;
+            // Asked before the first check-out, so that "no" leaves everything as it was.
+            if (action == "check-out" && !MayReload(ticked.Where(path => Loaded(path) != null &&
+                _helper.Overview(new[] { path })[0].Old).ToList())) return;
             HashSet<string> wanted = new HashSet<string>(ticked, StringComparer.OrdinalIgnoreCase);
             List<string> ordered = PartsFirst(chosen).Where(wanted.Contains).ToList();
 
@@ -229,7 +232,7 @@ namespace PdmLite
             IModelDoc2 doc = Loaded(path);
             FileStatus status = _helper.Overview(new[] { path })[0];
             // SOLIDWORKS keeps the file open, so it can't simply be replaced underneath it.
-            if (doc != null && status.Old) GetLatest(new[] { path });
+            if (doc != null && status.Old) Reload(new[] { path });
             _helper.Run("check-out", path);
             if (doc != null) new CadFile(_sw, Loaded(path)).SetReadOnly(false);
         }
@@ -237,20 +240,22 @@ namespace PdmLite
         string CheckIn(string path, string comment, bool keep)
         {
             List<string> notes = new List<string>();
+            Answer status = _helper.Run("status", path);
+            // A new file may be added from outside the vault folder, and what follows at once uses the same path.
+            bool added = !status.Is("in_vault");
             if (IsCadFile(path))
             {
-                Answer status = _helper.Run("status", path);
                 WithDocument(path, delegate(CadFile file)
                 {
                     // Written before saving, so that a title block shows what the release will make true.
                     file.WriteProperty("Revision", status.Text("working_revision"));
                     string number = status.Part("card").Text("part_number");
                     if (number != "") file.WriteProperty("Part Number", number);
-                    Answer stored = Store(file, path, comment, notes);
+                    Answer stored = Store(file, path, comment, false, notes);
                     // A new part or assembly is only given its number as it is added, so it isn't in the file yet.
                     string given = stored.Text("part_number");
-                    if (!status.Is("in_vault") && given != "") AddPartNumber(file, path, given, keep, notes);
-                    else Hold(file, path, stored.Number("version"), keep, notes);
+                    if (added && given != "") AddPartNumber(file, path, given, keep, notes);
+                    else Hold(file, path, stored.Number("version"), keep, added, notes);
                     return stored;
                 });
             }
@@ -259,19 +264,20 @@ namespace PdmLite
                 Answer stored = _helper.Send(new { file = path, comment = comment, card = new Dictionary<string, string>(),
                     references = new object[0] }, "check-in");
                 Note(notes, path, stored);
-                if (keep) KeepCheckedOut(path, stored.Number("version"), notes);
+                if (keep) KeepCheckedOut(path, stored.Number("version"), added, notes);
             }
             return notes.Count == 0 ? null : string.Join("\n\n", notes);
         }
 
         /// <summary>Saves an open file and stores it as a new version.</summary>
-        Answer Store(CadFile file, string path, string comment, List<string> notes)
+        Answer Store(CadFile file, string path, string comment, bool justAdded, List<string> notes)
         {
             file.Save();
             List<object> references = new List<object>();
             foreach (KeyValuePair<string, int> used in file.ReadReferences())
                 references.Add(new { file = used.Key, quantity = used.Value });
-            Answer stored = _helper.Send(new { file = path, comment = comment, card = file.ReadCard(), references = references }, "check-in");
+            Answer stored = _helper.Send(new { file = path, comment = comment, card = file.ReadCard(), references = references,
+                just_added = justAdded }, "check-in");
             Note(notes, path, stored);
             return stored;
         }
@@ -285,9 +291,9 @@ namespace PdmLite
         /// Checks the file out again if it is to be kept, and otherwise leaves it read-only. The version is stored by
         /// now, so trouble here is only worth a note.
         /// </summary>
-        void Hold(CadFile file, string path, int version, bool keep, List<string> notes)
+        void Hold(CadFile file, string path, int version, bool keep, bool added, List<string> notes)
         {
-            bool? held = keep ? KeepCheckedOut(path, version, notes) : false;
+            bool? held = keep ? KeepCheckedOut(path, version, added, notes) : false;
             // Without knowing, it is left as it is.
             if (held == null) return;
             try { file.SetReadOnly(!held.Value); }
@@ -295,11 +301,11 @@ namespace PdmLite
         }
 
         /// <summary>Checks out a file that was just stored. Returns whether it is checked out here, or null if unknown.</summary>
-        bool? KeepCheckedOut(string path, int version, List<string> notes)
+        bool? KeepCheckedOut(string path, int version, bool added, List<string> notes)
         {
             try
             {
-                _helper.Run("check-out", path);
+                HoldInVault(path, added);
                 return true;
             }
             catch (VaultException ex)
@@ -316,6 +322,12 @@ namespace PdmLite
             }
         }
 
+        void HoldInVault(string path, bool added)
+        {
+            if (added) _helper.Run("check-out", path, "--just-added");
+            else _helper.Run("check-out", path);
+        }
+
         /// <summary>
         /// Stores a second version with the part number in the file, so that no version that can be released has a
         /// blank title block. The first version is safe by now, so a failure here is only worth a note.
@@ -325,12 +337,12 @@ namespace PdmLite
             bool stored = false;
             try
             {
-                _helper.Run("check-out", path);
+                HoldInVault(path, true);
                 file.SetReadOnly(false);
                 file.WriteProperty("Part Number", number);
-                Answer second = Store(file, path, "Part number added", notes);
+                Answer second = Store(file, path, "Part number added", true, notes);
                 stored = true;
-                Hold(file, path, second.Number("version"), keep, notes);
+                Hold(file, path, second.Number("version"), keep, true, notes);
             }
             catch (Exception ex)
             {
@@ -361,15 +373,45 @@ namespace PdmLite
             return null;
         }
 
+        /// <summary>The open files that getting the latest version would reload: older than the vault's, and not held here.</summary>
+        List<FileStatus> Reloads(IList<string> chosen)
+        {
+            return Statuses(PartsFirst(chosen)).Where(s => s.Old && !s.HeldHere && Loaded(s.Path) != null).ToList();
+        }
+
+        /// <summary>
+        /// Reloading throws away whatever SOLIDWORKS has changed and not saved, and it gives no warning. A file that was
+        /// never checked out can hold such changes. So can the files used by one that is reloaded.
+        /// </summary>
+        bool MayReload(IList<string> chosen)
+        {
+            if (chosen.Count == 0) return true;
+            List<string> reloaded = Reloads(chosen).ConvertAll(s => s.Path);
+            List<string> lost = PartsFirst(reloaded).Where(delegate(string path)
+            {
+                IModelDoc2 doc = Loaded(path);
+                return doc != null && doc.GetSaveFlag();
+            }).Select(path => Path.GetFileName(path)).ToList();
+            return lost.Count == 0 || _user.Confirm("SOLIDWORKS has changes that aren't saved in: " + string.Join(", ", lost) +
+                ".\n\nGetting the newer version from the vault throws them away. To keep them, cancel, and save each under another " +
+                "name first (File > Save As, saving a copy).\n\nSOLIDWORKS also says this of files it only rebuilt. " +
+                "Continue, and lose any changes?");
+        }
+
         /// <summary>Gets the latest version of files and all they use, and reloads those that are open.</summary>
         void GetLatest(IList<string> chosen)
         {
+            if (MayReload(chosen)) Reload(chosen);
+        }
+
+        /// <summary>The same, once the user has had the chance to say no.</summary>
+        void Reload(IList<string> chosen)
+        {
             List<IModelDoc2> open = new List<IModelDoc2>();
             List<string> paths = new List<string>();
-            foreach (FileStatus status in Statuses(PartsFirst(chosen)))
+            foreach (FileStatus status in Reloads(chosen))
             {
                 IModelDoc2 doc = Loaded(status.Path);
-                if (doc == null || !status.Old || status.HeldHere) continue;
                 doc.ForceReleaseLocks();
                 open.Add(doc);
                 paths.Add(status.Path);
