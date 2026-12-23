@@ -10,7 +10,7 @@ use axum::response::IntoResponse;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use vault::{Actor, Vault};
+use vault::{Actor, FileInfo, Vault};
 
 /// A connection that fails once the server has done what one request asked.
 #[derive(Default)]
@@ -253,6 +253,34 @@ fn two_computers_share_a_part_and_an_assembly() {
     assert_eq!(s.vault().history("A.SLDASM").unwrap()[0].comment, "æ");
 }
 
+fn pc() -> Actor {
+    Actor {
+        user: "k".into(),
+        computer: "PC".into(),
+    }
+}
+
+/// Checks or finishes a file, giving what that asks for.
+fn sign(vault: &Vault, actor: &Actor, name: &str, step: &str, key: &'static str) -> FileInfo {
+    let values = [
+        (format!("{step} By"), "ab".to_owned()),
+        (format!("{step} Date"), "2026-01-02".to_owned()),
+    ];
+    let said = vault::Said {
+        comment: None,
+        values: values.into(),
+    };
+    vault
+        .transition(actor, name, vault::Which::Key(key), &said)
+        .unwrap()
+}
+
+/// What has to come before a file in work can be released.
+fn check_and_approve(vault: &Vault, actor: &Actor, name: &str) {
+    sign(vault, actor, name, "Checked", "check");
+    sign(vault, actor, name, "Approved", "approve");
+}
+
 #[test]
 fn the_working_revision_is_the_one_a_release_will_give() {
     let s = start();
@@ -267,7 +295,21 @@ fn the_working_revision_is_the_one_a_release_will_give() {
         "release",
     ] {
         let before = s.on("PC", &["status"], "P.SLDPRT")["ok"]["working_revision"].clone();
-        let after = s.on("PC", &["change-state", action], "P.SLDPRT")["ok"]["revision"].clone();
+        let after = if action == "finish-minor-edit" {
+            // It asks who checked and when, which this command has no way to give.
+            refused(
+                &s.on("PC", &["change-state", action], "P.SLDPRT"),
+                "Checked by is missing",
+            );
+            let actor = pc();
+            let done = sign(&s.vault(), &actor, "P.SLDPRT", "Checked", action);
+            json!(done.revision)
+        } else {
+            if action == "release" {
+                check_and_approve(&s.vault(), &pc(), "P.SLDPRT");
+            }
+            s.on("PC", &["change-state", action], "P.SLDPRT")["ok"]["revision"].clone()
+        };
         if action == "release" {
             assert_eq!(before, after);
         }
