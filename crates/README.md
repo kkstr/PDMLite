@@ -46,9 +46,11 @@ pdm backup D:\backups\2026-12-22
 ```powershell
 pdm checkin Bracket.SLDPRT --set "Material=S355" --set "Description=Mounting bracket"
 pdm card Bracket.SLDPRT
+pdm check Bracket.SLDPRT --initials ab
+pdm approve Bracket.SLDPRT --initials cd
 pdm release Bracket.SLDPRT            # revision 0
 pdm minor-edit Bracket.SLDPRT         # check out, fix, check in, then:
-pdm finish-minor-edit Bracket.SLDPRT  # still revision 0
+pdm finish-minor-edit Bracket.SLDPRT --initials ab   # still revision 0
 pdm new-revision Bracket.SLDPRT       # back to In Work; the next release is revision 1
 pdm move Bracket.SLDPRT Projects/Bracket     # only files that nothing uses
 pdm rename Bracket.SLDPRT "Bracket left.SLDPRT"
@@ -58,7 +60,8 @@ pdm rename Bracket.SLDPRT "Bracket left.SLDPRT"
 - A released, locked or obsolete file can't be checked out, and a checked-out file can't change state.
 - An assembly or drawing is only released if everything it uses is Released, in versions that were released.
 - Card values belong to a version. Fields that a check-in doesn't mention keep their value.
-- The vault sets the part number, revision, state, Checked By and release date.
+- The vault sets the part number, revision, state and release date. Checked By, Checked Date, Approved By and Approved Date
+  are set only by `check`, `approve` and `finish-minor-edit`. `pdm send-back NAME -m "why"` returns a file to In Work.
 
 ## Vault folder
 
@@ -113,10 +116,11 @@ no more than once a minute.
 | --- | --- |
 | `POST /sign-in` with `{"username": "...", "password": "...", "computer": "NAME", "read_only": false}` | Answers with `key`, `user` and `computer`. Refused for a while after wrong attempts |
 | `POST /sign-out` | Revokes the request's own key, if signing in made it |
-| `GET /me`, `POST /me/password` | Who the key belongs to and what it may do; change your own password |
+| `GET /me`, `POST /me/password`, `POST /me/initials` | Who the key belongs to and what it may do; change your own password and initials |
 | `GET /folders`, `POST /folders`, `POST /folders/delete` | Folders, also empty ones |
 | `GET /variables`, `GET /workflow` | The card's variables, and the states and transitions |
-| `GET /files/NAME/transitions`, `POST /files/NAME/transition` | What can be done with a file now, and doing it |
+| `GET /files/NAME/transitions`, `POST /files/NAME/transition` | What can be done with a file now, and doing it, with the values it asks for |
+| `POST /transition` | The same for several files in one step, all or none |
 | `/admin/users`, `/admin/groups`, `/admin/variables`, `/admin/workflow`, `/admin/log` | Administration. The [shared contract](../docs/admin-api.md) has the requests |
 | `GET /files`, `GET /files?deleted=true`, `GET /files?search=TEXT` | Lists files. A search needs every word to appear in the name, folder, part number or latest card |
 | `GET /files/NAME` | Latest version number and who has it checked out |

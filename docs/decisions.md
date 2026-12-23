@@ -14,7 +14,7 @@ treated as agreed.
 | 2026-12-22 | No ERP connection for now, but make provisions for one. | Write no ERP code. Keep the four provisions under "Room for an ERP later" in the [spec](spec.md). |
 | 2026-12-22 | The planned Dell runs the vault, k's automation and the AI agents together. | The vault must share memory and disk with them. Agents still reach it only through its API. |
 | 2026-12-22 | Start the Rust code now. | The vault core (build step 2) goes ahead without waiting for the SOLIDWORKS trial result. The trial was run later the same day and passed. |
-| 2026-12-22 | Four states, with no review step: In Work, Released, Minor Edit and Obsolete. | Built as charted in the [spec](spec.md#workflow-and-revisions). |
+| 2026-12-24 | A file is checked and approved before it is released, in states of their own, with the initials and date of whoever does it. This replaces the decision of 2026-12-22 for four states and no review step. | Charted in the [spec](spec.md#workflow-and-revisions). Proposed by Claude: releasing is a step of its own after approval; finishing a minor edit goes straight back to Released with the checker's initials; sending back needs a comment; one user may do both steps. |
 | 2026-12-22 | Part numbers are generated as a plain running number, such as `P-00001`. | The number carries no meaning and is never used twice. |
 | 2026-12-22 | An assembly can't be released while a part it uses is still In Work. | The release is refused and lists the parts to sort out first. |
 | 2026-12-22 | The vault has folders, for browsing only. | File names stay unique across the whole vault. |
@@ -29,6 +29,7 @@ treated as agreed.
 | 2026-12-24 | There is an administration application, like SOLIDWORKS PDM's, for the workflow, custom variables, users and user groups. It minimises to the system tray. | The server holds users, groups, variables and the workflow, and checks every right. See the [shared contract](admin-api.md). |
 | 2026-12-24 | The vault is protected by a password outside SOLIDWORKS too, with one sign-in for everything, not one through SOLIDWORKS. | Signing in belongs to the Windows programs, and the add-in uses their sign-in. |
 | 2026-12-24 | Folders can be made in the vault folder in File Explorer. | The server keeps folders, also empty ones. |
+| 2026-12-24 | The data card's fields follow k's own property files, and weight is a variable of the part. | The first variables and the SOLIDWORKS properties they come from are in the [shared contract](admin-api.md). The lists in those files are imported into the vault and not kept in Git. |
 | 2026-12-24 | The vault in WSL held only test data, and k had it and its server deleted. | The Dell's vault is the only one. Nothing is moved from WSL, which stays for building and testing. |
 
 ## Found out by testing

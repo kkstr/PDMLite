@@ -170,3 +170,144 @@ R8. Windows, small: "Drawn By" is filled with the user's full name on a new file
     recorded. where-used and "what is needed to open this" count a repeated child once, with the quantities added up.
 18. GET /workflow also lists retired states and transitions (`retired: true`). GET /files/NAME/transitions lists only what the asker can use now.
 19. On the server itself: `pdm admin-restore NAME` (enables and makes administrator), `pdm password-set NAME`, `pdm user-list`, `pdm admin-log`.
+
+## k's fields (from k's cleaned property files, 2026-12-24)
+The originals are never opened, copied or quoted: use only k's own copies. Lists there are k's data: load them
+in PDM Admin, don't put them in Git; tests use made-up lists.
+F1. Label = SOLIDWORKS property: Part No = PartNo (the vault's number, written into the file; `Part Number` stays written too, for existing title blocks), CAD Number = CadNum,
+    Description = Description, R&D Number = Number, Part Name = PartName, Material = Material, Heat Treatment = HeatTreatment, Surface Treatment = SurfaceTreatment,
+    Drawn By = DrawnBy, Date Drawn = DateOfDrawing, Checked By = CheckedBy, Approved By = ApprovedBy, Watermark = Watermark, Project Path = ProjectPath, Weight = Weight.
+    The `property` of a variable maps them. PDMLite's own names of today must keep working, so a variable may name several properties, tried in order: k's first, then today's.
+    Drawings have no CAD Number, Material, Heat Treatment or Surface Treatment of their own.
+F2. PDM Admin gets "Import from property file" (.prtprp, .asmprp, .drwprp; XML): shows what would be made or changed (labels, properties, types, lists, which file types) and changes
+    nothing until confirmed. Server: only the variables API. Lists are suggestions, free text stays allowed.
+F3. Filled in: Drawn By and Date Drawn when a file is first added, if empty. Project Path (the vault folder) and Watermark (the state's name) are worked out by the vault and only
+    shown. Writing Checked By and Approved By into the file on release is NOT decided yet: keep them as variables, don't build that.
+F4. Weight, source "mass", kg with 3 decimals, applies to parts and assemblies, per configuration (R3). Never typed. An assembly's is SOLIDWORKS' own total, not a sum by the vault.
+    Drawings have no weight of their own: the title block and the panel show that of the model. At check-in the add-in writes it into the model as the property Weight, as it does Revision.
+    A part without a material has a density SOLIDWORKS made up, so its weight is wrong: leave it out, unless the mass is overridden, and say why. An assembly with such parts keeps its weight
+    but says that it may be wrong and which parts cause it.
+F5. Not decided: a Thickness field; which fields are required.
+
+## Changes (server side, k's fields)
+20. F1: GET /variables items have `properties` (all of them, tried in order) beside `property` (the first). POST/PUT take `properties`;
+    a PUT with only `property`, still the first one, keeps the others. A changed `property` sent with the old list means just the new one.
+21. F3: Watermark and Project Path have `worked_out`: "state" or "folder". The card gives their values in a separate object,
+    `worked_out: {name: value}`, not in `card`'s fields (an absent path is the top folder). Sent in a card they are ignored, and they can't be
+    required. SHOW THEM from there.
+22. F2: a "text" variable may have `values`, which are suggestions only. This is how the importer sets lists on built-in variables,
+    whose type can't change. "list" still needs at least one value.
+23. F1: built-in names stay today's ("Part Number" is the vault's own, so it is no variable; so is "Checked By", which therefore stays filled by
+    the vault on release and is not a variable as F3 words it). New built-ins: R&D Number, Date Drawn, Approved By, Weight, Watermark,
+    Project Path. Document Number, Project Name and Project Number stay. CAD Number, Material, Heat and Surface Treatment don't apply to
+    drawings. The server stores a weight as sent: the three decimals are the add-in's. Filling Drawn By and Date Drawn is the add-in's.
+
+## Checking and approving (k, 2026-12-24; wins over "add none by default" and the decision of 2026-12-22 for no review step)
+k: "add seperate workflow states for check by and approved to the pdm with field to enter the initials and date of the checker". The details below are the coordinating session's.
+W1. Default states: In Work (editable), Checked (locked, key checked), Approved (locked, key approved), Released, Minor Edit, Obsolete. Default transitions:
+    In Work -> Checked "Check" (key check); Checked -> Approved "Approve" (key approve); Approved -> Released "Release" (key release, effect release);
+    Checked -> In Work and Approved -> In Work "Send back" (keys check-back, approve-back; need a comment); the other five as today, so Minor Edit -> Released stays direct.
+    The old In Work -> Released is retired. The old path /release works from Approved, and from In Work answers 409 saying that the file must be checked and approved first.
+    Existing vaults get this in the migration if their workflow is still the default one. Files keep their state; none is moved.
+W2. A transition may have "asks": [{variable, label, required, prefill: "initials"|"today"|"none"}] and "comment_required". POST .../transition takes "values": {variable: value};
+    a missing required one is 400 with its label. By default: Check asks Checked By and Checked Date; Approve asks Approved By and Approved Date; Finish minor edit asks Checked By and
+    Checked Date; all required. Editable in PDM Admin.
+W3. New variables: Checked Date = CheckedDate, Approved Date = ApprovedDate (type date). These four can only be set by a transition, never by a card at check-in. Initials: 1 to 5 letters, kept in
+    capitals. Dates are calendar days (YYYY-MM-DD), not in the future; shown in the user's own format.
+W4. Users get "initials", editable by an administrator and by the user, used to fill the box in advance; both fields can be changed before confirming. The signed-in user and time are always
+    logged beside them, so typed initials never replace who really did it. One person may check and approve their own work by default; an option on the transition, "not by the same person
+    who checked it", is off.
+W5. Values belong to the round: sending back or New revision clears all four on the card; Minor edit clears only Checked By and Checked Date, set again by Finish minor edit. The history keeps
+    every earlier value. The release no longer fills in Checked By itself.
+W6. Several files at once (an assembly with its parts): one dialog, one set of initials and date for all ticked files, all or nothing as with release today.
+W7. Windows: the dialog shows the files, the asked fields and the comment. The panel and menus take the names from the workflow, not fixed ones. The locked states get an icon of their own.
+W8. Writing the four values into the SOLIDWORKS file for the title block is still not decided (F3).
+
+## Review of PR 31 (coordinating session)
+V1. A transition with effect "none" into a released state is refused unless the file's latest version is the one its latest revision names; the workflow check refuses "none" straight from
+    an editable or locked state to a released one. The workflow editor should not offer it.
+V2. Worked-out values (Watermark, Project Path) are in the card's `worked_out`; variables have `properties` (a list) beside `property`.
+
+## Who builds what on Windows (coordinating session, 2026-12-24)
+A = the Windows agent (folder scratchpad/admwin). B = the administration agent (folder scratchpad/admin-ui, branch admin-ui, on top of readable-windows and admin-server).
+S1. B owns the new folder `admin/`: the pages Users, Groups, Variables (with Import from property file), Workflow, History, a small Vault status page, and later Jobs. All else on Windows is A's:
+    crates/helper, crates/working, addin/, setup.ps1, the tray icon, signing in and out, the add-in, the right-click menu, Explorer.
+S2. One program, PdmLite.Admin.exe: A makes its start, tray icon, sign-in window and the hiding to the tray, in addin/Tray.cs. B makes the window it opens:
+    `public class AdminWindow : PdmForm` with the constructor `AdminWindow(Theme theme, IAdminClient client)` in admin/. Closing or minimising it hides it to the tray; Exit is in the tray menu.
+    Until A's part is there, B starts the window from a small test program of its own, and never makes a second tray icon or sign-in window.
+S3. Shared code (addin/Ui.cs, Theme.cs, Icons.cs, Helper.cs) is A's. B uses it and doesn't change it, but asks A for what is missing. A keeps its public names stable, or tells B.
+S4. All requests go through pdm-helper, which alone holds the key: `pdm-helper api` (see "Signing in on Windows"), one JSON object on standard input {method, path, body?}, answering {"ok": ...} or an error with its status.
+    It takes only paths of /admin/, /workflow, /variables, /folders and /me (not sign-in or passwords in arguments), and never prints the key. A makes it, early and in a small commit.
+    B's `IAdminClient` has `Task<object> Send(method, path, body)`; the real one runs pdm-helper, the test one answers from memory.
+S5. C# 5, built with Windows' csc, like the add-in. Never on k's screen: windows are drawn off screen as in addin/test/render.ps1.
+S6. The window is for administrators; for others it says so and shows nothing. The server refuses in any case.
+
+## Changes (server side, checking and approving: names settled, built in the second pull request)
+24. A transition (GET /workflow, GET /files/NAME/transitions, PUT /admin/workflow) has "asks": [{"variable": "Checked By", "label": "Checked by",
+    "required": true, "prefill": "initials"|"today"|"none"}], "comment_required": bool and "not_by_checker": bool. "variable" is the
+    variable's present name (a PUT may use any name it had). PUT may leave the three out: empty and false.
+25. "values" in a transition request are {variable name: text}. Only variables that the transition asks may be given (400 otherwise).
+26. Users have "initials" in GET/POST/PUT /admin/users (left out of a PUT, they stay) and in GET /me. A user sets their own with
+    POST /me/initials {"initials": "KB"}. Empty, or 1 to 5 letters, kept in capitals.
+27. Variables have "set_by_transition": true for Checked By, Checked Date, Approved By, Approved Date (left out when false). Never send
+    them in a card: 400, like any field the vault sets. Their values are in the card's "fields".
+28. W6: POST /transition {"transition": id, "files": ["NAME", ...], "values": {...}, "comment": "..."} moves several files in one step,
+    all or none, and answers the files in the order asked. The order given does not matter: what is used goes first. A refusal names
+    the file. POST /files/NAME/transition takes {"transition", "comment"?, "values"?}.
+
+## Writing the approval into the file (k said yes on 2026-12-24; replaces F3's and W8's "not decided")
+P1. On Release and Finish minor edit, the file gets CheckedBy, CheckedDate, ApprovedBy, ApprovedDate and the revision as custom properties, so that title blocks show them. Finish minor edit
+    writes the new Checked values and keeps the Approved ones that the released file had. Dates are written as text in the user's own Windows date format.
+P2. The content changes, so the released version is a new one, with the comment "Approval written into the file" and the version it was made from. New version, release and the references of
+    parents to it are ONE step on the server, all or nothing, for a file or a whole assembly with its parts and drawings; children first. Relocate already does something close.
+P3. The server can't look into the file, so it can't check that only properties changed. It accepts this only as part of such a release, from someone who may use the transition, with the
+    checksum of the version it was made from, and refuses it if a newer version exists. The history shows both versions.
+P4. Windows makes it from fresh copies of the approved versions in a temporary folder, never from the local file, which may differ. If anything fails, nothing is released or changed.
+    From the right-click menu SOLIDWORKS is used as for check-in today. Files that aren't SOLIDWORKS files, and releases with `pdm` on the server, are released without it, and say so.
+P5. If writing isn't possible (SOLIDWORKS missing, or the file saved by a newer version), offer: cancel, or release without. Never choose for the user.
+P6. Exports of a transition run on the new released version, so a PDF has the initials.
+P7. The property names in the title block come from k's drawing template, which is still to come. Keep the names in one place.
+
+## Changes (server side, writing the approval into the file: the request's exact form)
+29. P2/P3: POST /api/v1/transition-with-content, sent like /relocate: one line of JSON, a line break, then the new contents one after
+    another in the order of "updates". The line:
+    {"transition": id, "files": ["A.SLDASM", "P.SLDPRT"], "values": {...}, "comment": "...",
+     "updates": [{"name": "P.SLDPRT", "version": 3, "checksum": "...", "size": 1234,
+                  "written": {"Checked By": "KB", "Checked Date": "2026-12-24", "Approved By": "AB", "Approved Date": "2026-12-24", "Revision": "1"},
+                  "configurations": {...}, "active_configuration": "..."}]}
+    "files", "values", "comment" mean what they do in POST /transition (28); "files" lists every file moved, "updates" those of them that
+    get new content (at least one, each listed in "files"). "version" is the version the content was made from and must be the latest
+    (409 otherwise). "written" is optional but send it: what was put into the file, dates as YYYY-MM-DD. The server refuses (409) if it
+    differs from what the card will say after this step, so a send-back and new approval in between can't leave old initials in a file.
+    Only the names shown are allowed in it. "configurations" may be left out (kept).
+    Only transitions whose effect is release or keep_revision take content (400). Answer: as POST /transition, the files in the order asked.
+30. The server copies the card, configurations and references of the source version to the new one; a reference to a file that gets a new
+    version in the same request points to the new one. A file in "files" without an update that uses such a file also gets a new version,
+    with the same content, so that the released set fits together. The new version's comment is "Approval written into the file, from
+    version N" ("References updated, from version N" for one with the same content). All or nothing.
+31. For the values to write before sending: GET /files/NAME gives "next_revision", GET .../versions/N/card "fields" gives the four (for
+    Finish minor edit the Checked ones are those about to be sent in "values").
+
+## What k's title block reads (A3 sheet format, read 2026-12-24; settles P7, corrects F1 and F3)
+T1. From the DRAWING's own properties ($PRP): PartName (the title), PartNo (twice), Revision (twice), CadNum, DrawnBy with DateOfDrawing beside it, CheckedBy, ApprovedBy, Watermark (large, red),
+    ProjectPath (after "PDM Vault:"). From the MODEL ($PRPSHEET): Material, HeatTreatment, SurfaceTreatment, Weight (followed by "Kg" in the format, so write the number only).
+T2. So a drawing does need PartNo, PartName, CadNum and Number in its file. At check-in the add-in copies them from the one model the drawing shows, if the drawing's own is empty or was filled this way
+    before; one typed by k that differs is kept, and the check-in window says that it differs. CAD Number therefore applies to drawings too. With several models: only those that agree, else leave it.
+T3. Watermark and ProjectPath must be IN the drawing file, not only shown. At check-in: ProjectPath = the vault folder, Watermark = "NOT RELEASED". The step of P2 at release clears Watermark
+    and sets ProjectPath. The card keeps showing the state's name (F3). They change no file by themselves: a move or a retirement is seen in the file at its next version. Both are worked out,
+    so a difference in them alone never makes a file "changed". The words are PDMLite's proposal and a setting.
+T4. The model's Material property must be filled for the title block. If it is empty and a material is applied, the add-in writes the applied material's name into it at check-in; never over a value.
+T5. CheckedDate and ApprovedDate have no box in the format yet. Write them anyway (P1).
+
+### Server side of W and F, as built in `admin-fields` (changes 13, 23 and 30 are corrected here)
+32. Replaces 13: "state" is always one of the four old values (in_work, released, minor_edit, obsolete); "state_key" is sent beside it when the real
+    key differs (checked, approved, or a state added later), and `state_base` is gone. Read the key as `state_key`, or `state` if it is left out.
+33. Corrects 23: "Checked By" is now a variable, set only by a transition. CAD Number applies to drawings too (T2).
+34. In POST /transition-with-content, "written" may also have "Watermark" and "Project Path" (T3). They stay worked out on the card. (Built in the next PR.)
+35. Changes of state in /log and in GET /files/NAME/versions carry "values": {variable: value}, what that change set; an empty value was cleared.
+36. In "asks", "variable" may be given by any name the variable has or had; the answer also carries "variable_id", which PUT ignores. The old paths
+    POST /files/NAME/release, finish-minor-edit and so on take {"comment"?, "values"?}. finish-minor-edit is refused (400) without its values, so the
+    helper's `change-state finish-minor-edit` has to send them.
+37. Migration: only a workflow exactly as before gets Checked and Approved. Releases made before show whoever released as "Checked By", with that day.
+38. Initials (users and Checked By / Approved By) are 1 to 5 letters, stored in capitals. POST /me/initials {"initials": ""} clears a user's own.
+
