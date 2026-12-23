@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cloud_filter::placeholder::{OpenOptions, UpdateOptions};
-use cloud_filter::root::{SecurityId, SyncRootIdBuilder};
-use pdm_helper::explorer::tracked_version;
-use serde_json::json;
+use cloud_filter::root::{SecurityId, SyncRootIdBuilder, SyncRootInfo};
+use pdm_helper::explorer::{registered_name, tracked_version};
+use serde_json::{Value, json};
 use vault::{Action, Actor, CheckIn, Vault};
 use windows_registry::LOCAL_MACHINE;
 
@@ -117,8 +117,12 @@ impl Setup {
         static CLEARED: std::sync::Once = std::sync::Once::new();
         CLEARED.call_once(clear_earlier_runs);
         // Windows refuses vault folders inside the Temp folder.
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("explorer-{name}-{}", std::process::id()));
+        // With backslashes only, because Explorer can't open a path that has any other separator, and
+        // CARGO_TARGET_DIR may.
+        let dir: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("explorer-{name}-{}", std::process::id()))
+            .components()
+            .collect();
         fs::create_dir_all(&dir).unwrap();
         let root = dir.join("vault");
         Vault::create(&root).unwrap();
@@ -300,6 +304,49 @@ fn what_an_interrupted_run_left_registered_is_cleared() {
     clear_earlier_runs();
     assert!(!registered());
     assert!(!run.exists());
+}
+
+/// Earlier versions named the folder after the path as typed, and Windows takes one name a folder.
+#[test]
+fn a_folder_registered_under_an_earlier_name_is_taken_over() {
+    let mut s = Setup::new("earlier");
+    s.add("P.SLDPRT", "", b"one");
+    s.wait("the listing", || s.path("P.SLDPRT").exists());
+    s.stop();
+    assert!(s.command().arg("--remove").status().unwrap().success());
+    let folder = s.dir.join("folder");
+    let earlier = format!("earlier{}", std::process::id());
+    let info = SyncRootInfo::default()
+        .with_display_name("PDMLite")
+        .with_version("1")
+        .with_icon("%SystemRoot%\\system32\\imageres.dll,187")
+        .with_path(&folder)
+        .unwrap();
+    SyncRootIdBuilder::new("PDMLite")
+        .user_security_id(SecurityId::current_user().unwrap())
+        .account_name(&earlier)
+        .build()
+        .register(info)
+        .unwrap();
+    let names = || {
+        let mine = registered_test_folders().into_iter();
+        let here = mine.filter(|(_, f)| *f == folder).map(|(name, _)| name);
+        here.collect::<Vec<_>>()
+    };
+    assert_eq!(names(), std::slice::from_ref(&earlier));
+    // Saved with a doubled slash, as the earlier version did.
+    let file = s.dir.join("helper.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let slash = std::path::MAIN_SEPARATOR_STR;
+    saved["folder"] = json!(format!("{}{slash}{slash}folder", s.dir.display()));
+    fs::write(&file, saved.to_string()).unwrap();
+    s.add("Q.SLDPRT", "", b"two");
+    s.start();
+    s.wait("the listing", || s.path("Q.SLDPRT").exists());
+    // Under the name for the tidy path, which is the one everything else goes by.
+    let ours = registered_name(&folder).unwrap();
+    assert_eq!(names(), [ours.rsplit('!').next().unwrap()]);
+    assert_eq!(fs::read(s.path("P.SLDPRT")).unwrap(), b"one");
 }
 
 #[test]
@@ -615,4 +662,23 @@ fn checking_in_a_new_file_puts_it_in_the_same_folder() {
     s.wait("the download", || {
         fs::read(s.path("First.txt")).is_ok_and(|c| c == b"1")
     });
+}
+
+#[test]
+fn a_bad_name_from_the_server_is_left_out_and_the_rest_is_listed() {
+    let s = Setup::new("bad-name");
+    s.add("Bad.txt", "", b"bad");
+    let db = rusqlite::Connection::open(s.dir.join("vault").join("vault.db")).unwrap();
+    db.execute(
+        "UPDATE files SET folder = '../outside' WHERE name = 'Bad.txt'",
+        [],
+    )
+    .unwrap();
+    // Added after the bad one, and after it in the list.
+    s.add("Good.txt", "", b"good");
+    s.wait("the listing", || s.path("Good.txt").exists());
+    s.a_while();
+    assert!(!s.dir.join("outside").exists());
+    let log = fs::read_to_string(s.dir.join("helper.log")).unwrap();
+    assert!(log.contains("can't be kept"), "{log}");
 }

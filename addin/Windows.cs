@@ -214,8 +214,8 @@ namespace PdmLite
                 add(null, byKey);
                 add(null, key);
                 add("Vault folder on this computer, shown in File Explorer", place);
-                CheckBox sameVault = new CheckBox { Text = "A new server address leads to the same vault as before", AutoSize = true };
-                if (connected) add(null, sameVault);
+                CheckBox sameVault = new CheckBox { Text = "The folder already holds this vault's files, so use it as it is", AutoSize = true };
+                add(null, sameVault);
                 if (connected)
                     add(null, new Label { Text = "To change only the folder, leave the sign-in empty.", AutoSize = true });
                 byKey.CheckedChanged += delegate

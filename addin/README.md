@@ -28,10 +28,11 @@ If this PC already uses a key from `pdm key-add`, it keeps working, and signing 
 checked out stay checked out to this PC, and new versions are recorded under the new username. A server on another machine
 must be reached over Tailscale, because the password isn't encrypted on the way otherwise.
 
-**Another server needs a new, empty vault folder.** The files in the old one belong to the old vault, so settings refuse to
-use that folder for a new address. Copy out anything you want to keep, and pick a new folder. Close SOLIDWORKS first, so that
-nothing is open from the old one. The exception is the same vault at a new address, such as after moving it to another machine
-by restoring a backup: tick the box that says so, and keep the folder.
+**Pick an empty vault folder, or the one this PC already used with the same vault.** A folder is refused if it holds files
+that the vault doesn't have at those places with that content, unless they are checked out to this PC. The message names
+them: move them out. **Another server needs a new, empty folder**, because the files in the old one belong to the old vault.
+Close SOLIDWORKS first, so that nothing is open from it. If you know the folder does belong to this vault, for instance
+after moving the vault to another machine by restoring a backup, tick the box that says so.
 
 To remove it, close SOLIDWORKS and run `Uninstall.cmd` as administrator. Files that were downloaded stay in
 the vault folder; the ones that were only listed disappear from it, not from the vault.

@@ -1085,6 +1085,7 @@ dependencies = [
  "gethostname",
  "jiff 1.1.1",
  "pdm-server",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

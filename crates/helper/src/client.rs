@@ -137,7 +137,7 @@ impl Client {
         }
     }
 
-    fn get<T: DeserializeOwned>(&self, path: &str) -> Result<Option<T>> {
+    fn get<T: DeserializeOwned + Trusted>(&self, path: &str) -> Result<Option<T>> {
         let reply = self
             .agent
             .get(self.url(path))
@@ -146,13 +146,13 @@ impl Client {
         self.check(reply)?.map(parse).transpose()
     }
 
-    fn need<T: DeserializeOwned>(&self, name: &str, path: &str) -> Result<T> {
+    fn need<T: DeserializeOwned + Trusted>(&self, name: &str, path: &str) -> Result<T> {
         self.get(path)?
             .with_context(|| format!("{name} is not in the vault"))
     }
 
     /// `answer` is how long to wait for the server once everything is sent.
-    fn post<T: DeserializeOwned>(
+    fn post<T: DeserializeOwned + Trusted>(
         &self,
         name: &str,
         action: &str,
@@ -194,6 +194,17 @@ impl Client {
         parse(self.check(reply)?.context(TOO_OLD_TO_SIGN_IN)?)
     }
 
+    /// Revokes the key in use, if signing in made it.
+    pub fn sign_out(&self) -> Result<()> {
+        let reply = self
+            .agent
+            .post(self.url("/sign-out"))
+            .header("Authorization", self.auth())
+            .send(SendBody::none());
+        self.check(reply)?;
+        Ok(())
+    }
+
     pub fn me(&self) -> Result<Actor> {
         self.get("/me")?.context("this is not a PDMLite server")
     }
@@ -204,6 +215,12 @@ impl Client {
 
     pub fn files(&self) -> Result<Vec<FileInfo>> {
         self.need("the list of files", "/files")
+    }
+
+    /// Like `files`, and also says which entries were left out.
+    pub fn files_and_refused(&self) -> Result<(Vec<FileInfo>, Vec<String>)> {
+        let Listed(files, refused) = self.need("the list of files", "/files")?;
+        Ok((files, refused))
     }
 
     pub fn search(&self, text: &str) -> Result<Vec<FileInfo>> {
@@ -253,11 +270,17 @@ impl Client {
             .header("Authorization", self.auth())
             .header("Content-Type", "application/octet-stream")
             .send(SendBody::from_reader(&mut body));
-        parse(self.check_change(reply)?.context(TOO_OLD)?).context(UNSURE)
+        let Listed(files, refused) =
+            parse(self.check_change(reply)?.context(TOO_OLD)?).context(UNSURE)?;
+        // The files are told apart by their places in the list, so none may be missing.
+        if let Some(why) = refused.first() {
+            bail!("the vault has changed, but {why}");
+        }
+        Ok(files)
     }
 
     /// Runs an action that needs nothing but the file's name.
-    pub fn act<T: DeserializeOwned>(&self, name: &str, action: &str) -> Result<T> {
+    pub fn act<T: DeserializeOwned + Trusted>(&self, name: &str, action: &str) -> Result<T> {
         self.post(name, action, SendBody::none(), self.patience.silence)
     }
 
@@ -325,10 +348,93 @@ fn never_sent(error: &ureq::Error) -> bool {
     }
 }
 
-fn parse<T: DeserializeOwned>(body: Body) -> Result<T> {
-    serde_json::from_reader(io::BufReader::new(body.into_reader()))
-        .context("the server's answer made no sense; it may be a different version")
+/// Every answer goes through here, so that nothing the server says is turned into a path on this
+/// computer before it has been looked at.
+fn parse<T: DeserializeOwned + Trusted>(body: Body) -> Result<T> {
+    let answer: T = serde_json::from_reader(io::BufReader::new(body.into_reader()))
+        .context("the server's answer made no sense; it may be a different version")?;
+    answer.trusted()
 }
+
+/// What an answer must pass before it is used. A new kind of answer can't be read without saying
+/// what that is.
+pub trait Trusted: Sized {
+    fn trusted(self) -> Result<Self>;
+}
+
+/// The vault's own rules for names, which keep a path inside the folder it is joined to. The server
+/// applies them too, and is not taken at its word.
+fn safe(mut file: FileInfo) -> Result<FileInfo> {
+    // The top folder is an empty text. Otherwise no part is empty, so none starts with a slash.
+    let parts = (!file.folder.is_empty()).then(|| file.folder.split('/'));
+    let parts = parts.into_iter().flatten();
+    std::iter::once(file.name.as_str())
+        .chain(parts)
+        .try_for_each(vault::check_name)
+        .map_err(|e| {
+            anyhow!("the server sent a file that can't be kept on this computer, so it was left out: {e}")
+        })?;
+    file.former_names
+        .retain(|name| vault::check_name(name).is_ok());
+    Ok(file)
+}
+
+impl Trusted for FileInfo {
+    fn trusted(self) -> Result<Self> {
+        safe(self)
+    }
+}
+
+/// A list without the entries that aren't safe, and what was wrong with those.
+struct Listed(Vec<FileInfo>, Vec<String>);
+
+impl<'de> Deserialize<'de> for Listed {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        Ok(Self(Vec::deserialize(from)?, Vec::new()))
+    }
+}
+
+impl Trusted for Listed {
+    fn trusted(self) -> Result<Self> {
+        let (mut files, mut refused) = (Vec::new(), self.1);
+        for file in self.0 {
+            match safe(file) {
+                Ok(file) => files.push(file),
+                Err(e) => refused.push(format!("{e:#}")),
+            }
+        }
+        Ok(Self(files, refused))
+    }
+}
+
+/// One bad entry must not hide the others.
+impl Trusted for Vec<FileInfo> {
+    fn trusted(self) -> Result<Self> {
+        Ok(Listed(self, Vec::new()).trusted()?.0)
+    }
+}
+
+/// These hold no paths. Names among them are only ever used to ask the server about a file, and
+/// the answer to that is looked at.
+macro_rules! without_paths {
+    ($($kind:ty),*) => {$(
+        impl Trusted for $kind {
+            fn trusted(self) -> Result<Self> {
+                Ok(self)
+            }
+        }
+    )*};
+}
+// Thrown away unread.
+without_paths!(serde::de::IgnoredAny);
+without_paths!(
+    Actor,
+    Card,
+    SignedIn,
+    Version,
+    Vec<Version>,
+    Vec<UsedVersion>
+);
 
 /// Percent-encodes one part of a path.
 fn encode(text: &str) -> String {

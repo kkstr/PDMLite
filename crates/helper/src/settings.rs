@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -12,10 +12,17 @@ pub struct Settings {
     pub server: String,
     pub key: String,
     /// The vault folder on this computer. It has the same folders as the vault.
+    #[serde(deserialize_with = "tidy")]
     pub folder: PathBuf,
     /// The name that holds this computer's check-outs. Kept for when the key no longer works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer: Option<String>,
+}
+
+/// Reads a folder without doubled or trailing slashes. With those, File Explorer can't open the
+/// place under This PC and leaves out the right-click menu.
+pub fn tidy<'de, D: Deserializer<'de>>(from: D) -> Result<PathBuf, D::Error> {
+    PathBuf::deserialize(from).map(|folder| folder.components().collect())
 }
 
 impl Settings {
