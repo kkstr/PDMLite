@@ -999,6 +999,7 @@ fn another_user_cannot_write_the_work_of_the_one_before() {
             full_name: String::new(),
             password: password.clone(),
             groups: vec![2],
+            initials: String::new(),
         };
         s.vault().add_user(&s.actor("PC"), &user).unwrap();
     }
