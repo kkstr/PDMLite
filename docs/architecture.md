@@ -39,7 +39,7 @@ flowchart TB
         HELP -.-> DM["Later, if a key is available: Document Manager API"]
         WEB["Web browser"]
     end
-    subgraph SRV["Linux (WSL2 on the main PC first, then the planned Dell)"]
+    subgraph SRV["Linux (WSL2 on the main PC first, then the Dell)"]
         subgraph PROG["Vault server: one Rust program"]
             API["API: encrypted, one key per PC"] --> RULES["Vault rules: locks, versions, revisions, workflow, data cards, change log"]
             PAGE["Web page"] --> RULES
@@ -64,20 +64,20 @@ written through the add-in while SOLIDWORKS is open. The Document Manager API ne
 
 ## Planned server hardware
 
-**Planned, not bought.** k has been choosing these parts but hasn't called the list final. Until the Dell arrives, the
-server runs in WSL2 on the main PC.
+**The Dell and the switch are bought** (2026-12-23). The other parts are still planned, and k hasn't called the list final. Until
+the Dell is set up, the server runs in WSL2 on the main PC.
 
 ```mermaid
 flowchart LR
     MAIN["Main Windows PC: runs SOLIDWORKS"] <-->|network| SWITCH
-    subgraph RACK["6U open rack"]
-        SWITCH["4U: TP-Link 16-port switch"] <-->|network| DELL["3U: Dell OptiPlex 3070 Micro on a 1U shelf, two mirrored 512 GB SSDs"]
+    subgraph RACK["12U open rack, planned"]
+        SWITCH["1U high: TP-Link 16-port switch"] <-->|network| DELL["3U high: Dell OptiPlex 5000 SFF lying flat on a shelf, mirrored SSDs planned"]
     end
     DELL -->|nightly| USB[("2 TB USB drive")]
     DELL --> CLOUD[("Encrypted cloud copy")]
 ```
 
-The top two rack units are free. The bottom two are kept free for a rack UPS.
+The Dell lies flat and is about 93 mm high, so it takes 3U. Keep two rack units free for a rack UPS.
 
 - **Storage:** there is no NAS. The mirrored SSDs cover one failed drive, and the USB and cloud copies cover the rest.
 - **Power:** the rack UPS is left out while testing, because the house has its own UPS. Before the vault holds real work,
@@ -90,7 +90,7 @@ the two arrows into it. The read-only key is a proposal.
 
 ```mermaid
 flowchart LR
-    subgraph BRAIN["Planned Dell, always on"]
+    subgraph BRAIN["The Dell, always on"]
         AUTO["Automation: n8n, Claude Code, job queue"] --> MCP["MCP servers in Docker"]
         MCP -->|"read-only key"| VAULT["PDM vault API"]
     end
@@ -105,7 +105,7 @@ flowchart LR
 - **Memory:** 16 GB should be enough to start, though that is an estimate. Claude Code asks for
   [4 GB or more](https://code.claude.com/docs/en/setup) and n8n for
   [320 MB to 2 GB](https://docs.n8n.io/deploy/host-n8n/deploy-as-an-oem-integration/prerequisites). The Dell takes
-  [up to 32 GB](https://www.kingston.com/en/memory/search/model/100105/dell-alienware-optiplex-3070-micro).
+  [up to 128 GB](https://www.laphard.pl/userdata/public/assets/QuickSpec/optiplex-5000-sff-technical-guidebook.pdf).
 - **Waking:** the Windows PC should sleep or hibernate, because Microsoft
   [doesn't support network wake from a full shutdown](https://learn.microsoft.com/en-US/troubleshoot/windows-client/deployment/wake-on-lan-feature).
 

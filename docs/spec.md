@@ -104,13 +104,13 @@ SQLite suits one user. If the vault later serves a team, moving to PostgreSQL wo
 Taken from k's home setup notes as the working plan. It is easy to change.
 
 - **Start:** the server runs in WSL2, the Linux system inside Windows, on the main PC. SOLIDWORKS, the add-in and the desktop helper run on the same PC.
-- **Later:** the server moves to an always-on Linux mini PC when restarts, sleep or gaming get in the way. The planned machine is a Dell OptiPlex 3070 Micro in a 6U open rack, with two mirrored SSDs, a 16-port switch and no NAS. It hasn't been bought. The parts are in [the charts](architecture.md#planned-server-hardware). The move is a backup followed by a restore, so the restore test in build step 2 also proves the move.
+- **Later:** the server moves to an always-on Linux mini PC when restarts, sleep or gaming get in the way. The machine is a Dell OptiPlex 5000 SFF, bought along with a 16-port switch. A 12U open rack and mirrored SSDs are planned, with no NAS. The parts are in [the charts](architecture.md#planned-server-hardware). The move is a backup followed by a restore, so the restore test in build step 2 also proves the move.
 - **Working files:** CAD files are opened from the main PC's own SSD, never directly from the server. Check-in sends them to the vault.
 - **Power:** a rack UPS is left out while testing, because the house has its own UPS. Check that it covers the server, switches over fast enough and can signal a low battery before the vault holds real work.
 - **Setting it up:** the installer, damage check and timed backups are in [deploy](../deploy/README.md). k decided on 2026-12-23 that backups are connected later.
 - **Backups:** nightly to a 2 TB USB drive, plus an encrypted cloud copy. While the server shares the main PC, these are the only copies on other hardware.
 
-**Sharing the Dell:** k decided that the same machine also runs the automation and AI agents. Agents reach the vault only through its API, proposed with a read-only key to start. 16 GB of memory should be enough to start, and the Dell takes up to 32 GB.
+**Sharing the Dell:** k decided that the same machine also runs the automation and AI agents. Agents reach the vault only through its API, proposed with a read-only key to start. 16 GB of memory should be enough to start, and the Dell takes up to 128 GB.
 
 Two WSL2 limits shape the first stage. Background services [don't keep WSL running](https://learn.microsoft.com/en-us/windows/wsl/systemd), so Windows has to start the server and keep it alive. The vault's files should sit in [the Linux file system](https://learn.microsoft.com/en-us/windows/wsl/filesystems) for speed, not in a Windows folder.
 
