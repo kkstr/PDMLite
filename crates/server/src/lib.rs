@@ -25,7 +25,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::io::{StreamReader, SyncIoBridge};
 use vault::{
     Action, Actor, Card, CheckIn, Checksum, ConfigurationValues, Configurations, Error, FileInfo,
-    KeyInfo, Reference, Relocation, Right, Vault, Version, Which,
+    KeyInfo, Reference, Relocation, Right, Said, Vault, Version, Which,
 };
 
 mod admin;
@@ -133,6 +133,8 @@ fn table(guessing: Arc<Mutex<Guessing>>) -> Vec<Route> {
         state("/files/{name}/retire", Action::Retire),
         state("/files/{name}/reinstate", Action::Reinstate),
         post("/files/{name}/transition", view, transition),
+        post("/transition", view, transition_many),
+        post("/me/initials", Needs::Writer, own_initials),
         get("/files/{name}/transitions", view, admin::transitions),
         get("/workflow", view, admin::workflow),
         put("/admin/workflow", admin, admin::set_workflow),
@@ -585,6 +587,20 @@ async fn warnings(_: Caller, State(root): State<Root>) -> Reply<Vec<String>> {
 
 /// Who the key belongs to, so that a client can tell which check-outs are its own, and what it
 /// may do, so that a client can hide the rest.
+#[derive(Deserialize)]
+struct InitialsRequest {
+    initials: String,
+}
+
+async fn own_initials(Key(key): Key, State(root): State<Root>, body: Bytes) -> Reply<Done> {
+    let request: InitialsRequest = from_json(&body)?;
+    with_vault(root, move |vault| {
+        vault.set_own_initials(&key, &request.initials)?;
+        Ok(Json(Done {}))
+    })
+    .await
+}
+
 async fn me(Key(key): Key, State(root): State<Root>) -> Reply<vault::Me> {
     with_vault(root, move |vault| Ok(Json(vault.me(&key)?))).await
 }
@@ -964,23 +980,38 @@ async fn revisions(
 }
 
 #[derive(Default, Deserialize)]
-struct Said {
+struct SaidRequest {
     comment: Option<String>,
+    #[serde(default)]
+    values: BTreeMap<String, String>,
+}
+
+impl SaidRequest {
+    fn said(self) -> Said {
+        Said {
+            comment: self.comment,
+            values: self.values,
+        }
+    }
 }
 
 fn change_state(action: Action) -> MethodRouter<Root> {
     axum::routing::post(
         move |Key(key): Key, State(root): State<Root>, Path(name): Path<String>, body: Bytes| async move {
             // These took nothing before there were comments, so nothing is still fine.
-            let said: Said = if body.is_empty() {
-                Said::default()
+            let request: SaidRequest = if body.is_empty() {
+                SaidRequest::default()
             } else {
                 from_json(&body)?
             };
             with_vault(root, move |vault| {
                 let which = Which::Action(action);
-                let comment = said.comment.as_deref();
-                Ok(Json(vault.transition_for(&key, &name, which, comment)?))
+                Ok(Json(vault.transition_for(
+                    &key,
+                    &name,
+                    which,
+                    &request.said(),
+                )?))
             })
             .await
         },
@@ -990,7 +1021,31 @@ fn change_state(action: Action) -> MethodRouter<Root> {
 #[derive(Deserialize)]
 struct TransitionRequest {
     transition: i64,
-    comment: Option<String>,
+    #[serde(flatten)]
+    said: SaidRequest,
+}
+
+#[derive(Deserialize)]
+struct ManyRequest {
+    transition: i64,
+    files: Vec<String>,
+    #[serde(flatten)]
+    said: SaidRequest,
+}
+
+async fn transition_many(
+    Key(key): Key,
+    State(root): State<Root>,
+    body: Bytes,
+) -> Reply<Vec<FileInfo>> {
+    let request: ManyRequest = from_json(&body)?;
+    with_vault(root, move |vault| {
+        let which = Which::Id(request.transition);
+        let said = request.said.said();
+        let files = vault.transition_many_for(&key, &request.files, which, &said)?;
+        Ok(Json(files))
+    })
+    .await
 }
 
 async fn transition(
@@ -1002,8 +1057,8 @@ async fn transition(
     let request: TransitionRequest = from_json(&body)?;
     with_vault(root, move |vault| {
         let which = Which::Id(request.transition);
-        let comment = request.comment.as_deref();
-        Ok(Json(vault.transition_for(&key, &name, which, comment)?))
+        let said = request.said.said();
+        Ok(Json(vault.transition_for(&key, &name, which, &said)?))
     })
     .await
 }

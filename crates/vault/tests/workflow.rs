@@ -46,28 +46,58 @@ fn key(v: &Vault, name: &str, groups: &[i64]) -> KeyInfo {
         full_name: String::new(),
         password: password.clone(),
         groups: groups.to_vec(),
+        initials: String::new(),
     };
     v.add_user(&pc(), &user).unwrap();
     let key = v.sign_in(name, &password, name, true).unwrap().key;
     v.authenticate(&key).unwrap().unwrap()
 }
 
-/// Today's workflow with a locked approval step between In Work and Released.
+/// Changes the workflow to release straight from In Work, without checking and approving.
+fn simple(v: &Vault) {
+    let mut w = current(v);
+    w["states"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|s| s["key"] != "checked" && s["key"] != "approved");
+    let transitions = w["transitions"].as_array_mut().unwrap();
+    let steps = ["check", "approve", "check-back", "approve-back"];
+    transitions.retain(|t| !steps.iter().any(|key| t["key"] == *key));
+    for t in transitions {
+        if t["key"] == "release" {
+            t["from"] = json!("in_work");
+        }
+        t["asks"] = json!([]);
+    }
+    set(v, &w).unwrap();
+}
+
+/// The state or transition with this key.
+fn by_key<'a>(workflow: &'a mut Value, list: &str, key: &str) -> &'a mut Value {
+    let list = workflow[list].as_array_mut().unwrap();
+    list.iter_mut().find(|entry| entry["key"] == key).unwrap()
+}
+
+/// The workflow without checking and approving, with a locked approval step between In Work and Released.
 fn with_approval(v: &Vault, approvers: &[i64]) -> Value {
     let mut w = current(v);
     let states = w["states"].as_array_mut().unwrap();
     states.push(json!({"id": -1, "name": "For Approval", "kind": "locked"}));
     let transitions = w["transitions"].as_array_mut().unwrap();
     // The old release goes from the approval step now.
-    transitions[0]["from"] = json!(-1);
-    transitions[0]["groups"] = json!(approvers);
+    let release = transitions
+        .iter_mut()
+        .find(|t| t["key"] == "release")
+        .unwrap();
+    release["from"] = json!(-1);
+    release["groups"] = json!(approvers);
     transitions.push(json!({"name": "Submit", "from": "in_work", "to": -1, "effect": "none"}));
     transitions.push(json!({"name": "Send back", "from": -1, "to": "in_work", "effect": "none"}));
     w
 }
 
 #[test]
-fn it_starts_as_the_four_states_and_six_moves() {
+fn it_starts_with_checking_and_approving_before_release() {
     let (_dir, v) = vault();
     let w = v.workflow().unwrap();
     let states: Vec<_> = w.states.iter().map(|s| (s.key.as_str(), s.kind)).collect();
@@ -75,13 +105,45 @@ fn it_starts_as_the_four_states_and_six_moves() {
         states,
         [
             ("in_work", StateKind::Editable),
+            ("checked", StateKind::Locked),
+            ("approved", StateKind::Locked),
             ("released", StateKind::Released),
             ("minor_edit", StateKind::Editable),
             ("obsolete", StateKind::Obsolete),
         ]
     );
     let keys: Vec<_> = w.transitions.iter().map(|t| t.key.as_str()).collect();
-    assert_eq!(keys, Action::ALL.map(Action::key));
+    assert_eq!(
+        keys,
+        [
+            "check",
+            "approve",
+            "release",
+            "check-back",
+            "approve-back",
+            "new-revision",
+            "minor-edit",
+            "finish-minor-edit",
+            "retire",
+            "reinstate",
+        ]
+    );
+    let asked: Vec<_> = w
+        .transitions
+        .iter()
+        .flat_map(|t| t.asks.iter().map(|a| (t.key.as_str(), a.variable.as_str())))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            ("check", "Checked By"),
+            ("check", "Checked Date"),
+            ("approve", "Approved By"),
+            ("approve", "Approved Date"),
+            ("finish-minor-edit", "Checked By"),
+            ("finish-minor-edit", "Checked Date"),
+        ]
+    );
     assert!(w.transitions.iter().all(|t| t.groups.is_empty()));
     // Sent back as it was read, it is accepted and changes nothing but the number.
     let again = set(&v, &current(&v)).unwrap();
@@ -92,6 +154,7 @@ fn it_starts_as_the_four_states_and_six_moves() {
 #[test]
 fn the_next_revision_is_told() {
     let (_dir, v) = vault();
+    simple(&v);
     add(&v, "P.txt");
     let next = || v.file("P.txt").unwrap().next_revision.unwrap();
     let go = |action| {
@@ -115,6 +178,7 @@ fn a_locked_approval_step_can_be_added() {
     let approvers = v.add_group(&pc(), &group).unwrap().id;
     let author = key(&v, "author", &[2]);
     let approver = key(&v, "approver", &[approvers]);
+    simple(&v);
     let workflow = set(&v, &with_approval(&v, &[approvers])).unwrap();
     let transition = |name: &str| {
         workflow
@@ -134,14 +198,22 @@ fn a_locked_approval_step_can_be_added() {
     assert_eq!(usable(&author), ["Submit"]);
     // Membership is enough for a transition with groups, and not enough for one without.
     assert!(usable(&approver).is_empty());
-    let refused = v.transition_for(&approver, "P.txt", Which::Id(transition("Submit")), None);
+    let refused = v.transition_for(
+        &approver,
+        "P.txt",
+        Which::Id(transition("Submit")),
+        &Default::default(),
+    );
     assert!(matches!(refused, Err(Error::Forbidden(_))));
     let submitted = v
         .transition_for(
             &author,
             "P.txt",
             Which::Id(transition("Submit")),
-            Some(" please "),
+            &vault::Said {
+                comment: Some(" please ".into()),
+                ..Default::default()
+            },
         )
         .unwrap();
     assert_eq!(submitted.state_name, "For Approval");
@@ -165,23 +237,27 @@ fn a_locked_approval_step_can_be_added() {
     };
     v.add(&pc(), "A.txt", &b"a"[..], &uses).unwrap();
     let submit = Which::Id(transition("Submit"));
-    v.transition_for(&author, "A.txt", submit, None).unwrap();
+    v.transition_for(&author, "A.txt", submit, &Default::default())
+        .unwrap();
     let release = Which::Action(Action::Release);
-    let refused = v.transition_for(&approver, "A.txt", release, None);
+    let refused = v.transition_for(&approver, "A.txt", release, &Default::default());
     assert!(refused.unwrap_err().to_string().contains("For Approval"));
 
-    let refused = v.transition_for(&author, "P.txt", release, None);
+    let refused = v.transition_for(&author, "P.txt", release, &Default::default());
     assert!(matches!(refused, Err(Error::Forbidden(_))));
-    let released = v.transition_for(&approver, "P.txt", release, None).unwrap();
+    let released = v
+        .transition_for(&approver, "P.txt", release, &Default::default())
+        .unwrap();
     assert_eq!(
         (released.state, released.revision),
         (State::Released, Some(0))
     );
-    v.transition_for(&approver, "A.txt", release, None).unwrap();
+    v.transition_for(&approver, "A.txt", release, &Default::default())
+        .unwrap();
 
     // The log says what things were called then, also after they are renamed.
     let mut renamed = current(&v);
-    renamed["states"][4]["name"] = json!("Waiting");
+    by_key(&mut renamed, "states", "for_approval")["name"] = json!("Waiting");
     set(&v, &renamed).unwrap();
     let changes = v.state_changes("P.txt").unwrap();
     let first = &changes[0];
@@ -192,13 +268,22 @@ fn a_locked_approval_step_can_be_added() {
     assert_eq!(changes.len(), 2);
     let long = "x".repeat(1001);
     let new_revision = Which::Action(Action::NewRevision);
-    let refused = v.transition_for(&author, "P.txt", new_revision, Some(&long));
+    let refused = v.transition_for(
+        &author,
+        "P.txt",
+        new_revision,
+        &vault::Said {
+            comment: Some(long),
+            ..Default::default()
+        },
+    );
     assert!(matches!(refused, Err(Error::Invalid(_))));
 }
 
 #[test]
 fn a_workflow_is_checked_as_a_whole() {
     let (_dir, v) = vault();
+    simple(&v);
     let refused = |change: &dyn Fn(&mut Value), words: &str| {
         let mut w = current(&v);
         change(&mut w);
@@ -225,11 +310,11 @@ fn a_workflow_is_checked_as_a_whole() {
         "two states",
     );
     refused(
-        &|w| w["transitions"][1]["effect"] = json!("release"),
+        &|w| by_key(w, "transitions", "new-revision")["effect"] = json!("release"),
         "releases",
     );
     refused(
-        &|w| w["transitions"][0]["retired"] = json!(true),
+        &|w| by_key(w, "transitions", "release")["retired"] = json!(true),
         "that releases",
     );
     // In Work could then be released either way.
@@ -241,15 +326,18 @@ fn a_workflow_is_checked_as_a_whole() {
         },
         "both",
     );
-    refused(&|w| w["transitions"][0]["groups"] = json!([99]), "no group");
     refused(
-        &|w| w["transitions"][0]["from"] = json!("nowhere"),
+        &|w| by_key(w, "transitions", "release")["groups"] = json!([99]),
+        "no group",
+    );
+    refused(
+        &|w| by_key(w, "transitions", "release")["from"] = json!("nowhere"),
         "isn't there",
     );
     let mut stale = current(&v);
     stale["changed"] = json!(0);
     assert!(matches!(set(&v, &stale), Err(Error::Changed)));
-    assert_eq!(v.workflow().unwrap().changed, 1);
+    assert_eq!(v.workflow().unwrap().changed, 2);
 
     // What a newer program might add is never taken and ignored.
     let mut newer = current(&v);
@@ -260,17 +348,20 @@ fn a_workflow_is_checked_as_a_whole() {
 #[test]
 fn states_with_files_stay_and_ids_are_kept() {
     let (_dir, v) = vault();
+    simple(&v);
     add(&v, "P.txt");
     v.change_state(&pc(), "P.txt", Action::Release).unwrap();
     v.change_state(&pc(), "P.txt", Action::Retire).unwrap();
 
     let mut w = current(&v);
-    w["states"][3]["kind"] = json!("locked");
+    by_key(&mut w, "states", "obsolete")["kind"] = json!("locked");
     let message = set(&v, &w).unwrap_err().to_string();
     assert!(message.contains("1 file is in it"), "{message}");
     let mut w = current(&v);
-    w["states"].as_array_mut().unwrap().remove(3);
-    w["transitions"].as_array_mut().unwrap().truncate(4);
+    let states = w["states"].as_array_mut().unwrap();
+    states.retain(|s| s["key"] != "obsolete");
+    let transitions = w["transitions"].as_array_mut().unwrap();
+    transitions.retain(|t| t["key"] != "retire" && t["key"] != "reinstate");
     assert!(matches!(set(&v, &w), Err(Error::Conflict(_))));
 
     // Once it is empty, leaving it out retires it, with the moves to and from it.
@@ -306,7 +397,7 @@ fn states_with_files_stay_and_ids_are_kept() {
         .iter()
         .find(|t| t.key == "release-2")
         .unwrap();
-    assert_eq!(new.id, 7);
+    assert_eq!(new.id, 11);
 }
 
 #[test]
@@ -413,6 +504,7 @@ fn configurations_are_kept_with_their_version() {
 #[test]
 fn nothing_becomes_released_without_a_revision() {
     let (_dir, v) = vault();
+    simple(&v);
     let mut w = current(&v);
     let transitions = w["transitions"].as_array_mut().unwrap();
     transitions
@@ -428,7 +520,7 @@ fn nothing_becomes_released_without_a_revision() {
     set(&v, &w).unwrap();
     let drop = v.workflow().unwrap().transitions.last().unwrap().id;
     let boss = key(&v, "boss", &[1]);
-    let go = |name: &str, which| v.transition_for(&boss, name, which, None);
+    let go = |name: &str, which| v.transition_for(&boss, name, which, &Default::default());
     let reinstate = Which::Action(Action::Reinstate);
     let refused = |name: &str| {
         let message = go(name, reinstate).unwrap_err().to_string();

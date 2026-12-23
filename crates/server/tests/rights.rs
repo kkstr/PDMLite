@@ -41,6 +41,8 @@ const ROUTES: &[(&str, &str, Needs)] = &[
     ("POST", "/files/{name}/retire", R(View)),
     ("POST", "/files/{name}/reinstate", R(View)),
     ("POST", "/files/{name}/transition", R(View)),
+    ("POST", "/transition", R(View)),
+    ("POST", "/me/initials", Writer),
     ("GET", "/files/{name}/transitions", R(View)),
     ("GET", "/workflow", R(View)),
     ("PUT", "/admin/workflow", R(Admin)),
@@ -146,6 +148,7 @@ impl Server {
             full_name: String::new(),
             password: password.clone(),
             groups: vec![group.id],
+            initials: String::new(),
         };
         vault.add_user(&admin(), &user).unwrap();
         vault.sign_in(name, &password, name, can_write).unwrap().key
@@ -228,8 +231,15 @@ fn me_says_who_and_what() {
     let (status, me) = s.send(&key, "GET", "/me", b"");
     assert_eq!(status, 200);
     let expected = json!({"user": "u", "computer": "u", "admin": false, "full_name": "",
+        "initials": "",
         "rights": ["view", "edit"], "api": 2});
     assert_eq!(me, expected);
+    // A user sets their own initials.
+    let body = br#"{"initials":"kj"}"#;
+    assert_eq!(s.send(&key, "POST", "/me/initials", body).0, 200);
+    assert_eq!(s.send(&key, "GET", "/me", b"").1["initials"], "KJ");
+    let long = br#"{"initials":"abcdef"}"#;
+    assert_eq!(s.send(&key, "POST", "/me/initials", long).0, 400);
 }
 
 #[test]
@@ -349,6 +359,20 @@ fn a_change_of_state_can_carry_a_comment() {
     s.vault()
         .add(&admin(), "P.txt", &b"one"[..], &Default::default())
         .unwrap();
+    let vault = s.vault();
+    for (key, step) in [("check", "Checked"), ("approve", "Approved")] {
+        let values = [
+            (format!("{step} By"), "ab".to_owned()),
+            (format!("{step} Date"), "2026-01-02".to_owned()),
+        ];
+        let said = vault::Said {
+            comment: None,
+            values: values.into(),
+        };
+        vault
+            .transition(&admin(), "P.txt", vault::Which::Key(key), &said)
+            .unwrap();
+    }
     let (status, file) = s.send(
         &key,
         "POST",
@@ -386,13 +410,13 @@ fn a_change_of_state_can_carry_a_comment() {
         "{file}"
     );
     let (_, log) = s.send(&key, "GET", "/log", b"");
-    assert_eq!(log[1]["comment"], "first");
+    assert_eq!(log[3]["comment"], "first");
     assert_eq!(
-        (&log[2]["from"], &log[2]["to"]),
+        (&log[4]["from"], &log[4]["to"]),
         (&json!("Released"), &json!("Obsolete"))
     );
     let (_, versions) = s.send(&key, "GET", "/files/P.txt/versions", b"");
-    assert_eq!(versions[0]["state_changes"][1]["comment"], "old");
+    assert_eq!(versions[0]["state_changes"][3]["comment"], "old");
 
     // The workflow goes back as it was read, and nothing a newer program adds is swallowed.
     let boss = s.user("boss", &[View, Admin], true);

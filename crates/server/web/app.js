@@ -141,12 +141,14 @@ async function showFile(name, wanted) {
     load(filePath(name) + "/versions"), load(filePath(name) + "/revisions"), load(version + "/references"),
     load(version + "/where-used"), load("/variables")]);
   const released = card.released;
+  // Stored values, and those the vault works out.
+  const values = { ...card.fields, ...card.worked_out };
   const cardRows = [["Part Number", card.part_number], ["Revision", released?.revision],
-    ["Checked By", released?.user], ["Release Date", released && time(released.at)],
+ ["Release Date", released && time(released.at)],
     // A retired variable still shows where it has a value.
-    ...variables.filter((variable) => !variable.retired || card.fields[variable.name] !== undefined)
-      .map((variable) => [variable.name, card.fields[variable.name] === undefined || !variable.unit
-        ? card.fields[variable.name] : card.fields[variable.name] + " " + variable.unit])];
+    ...variables.filter((variable) => !variable.retired || values[variable.name] !== undefined)
+      .map((variable) => [variable.name, values[variable.name] === undefined || !variable.unit
+        ? values[variable.name] : values[variable.name] + " " + variable.unit])];
   const button = el("button", { type: "button" }, `Download v${number}`);
   button.onclick = () => download(file.name, number, button);
   const used = (list, empty) => table(["Name", "Version", "Quantity"],

@@ -1,21 +1,22 @@
 //! The rules: who may do what to a file, and in which order things reach the disk.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::account::new_key;
-use crate::admin::rights;
+use crate::admin::{initials, rights};
 use crate::configuration::{self, Recorded};
 use crate::db::{Db, Tx};
 use crate::error::{Error, IoContext, Result};
 use crate::store::{Store, sync_dir};
 use crate::{
     Action, Actor, Card, CheckIn, Checksum, Configurations, ConfiguredUse, Effect, FileInfo,
-    FileKind, KeyInfo, LogEntry, MAX_COMMENT, Reference, Relocation, Revision, Right, StateKind,
-    UsedVersion, Version, Which, card, name, workflow,
+    FileKind, KeyInfo, LogEntry, MAX_COMMENT, Reference, Relocation, Revision, Right, Said,
+    StateKind, Transition, UsedVersion, VariableType, Version, Which, WorkedOut, Workflow,
+    WorkflowState, card, name, workflow,
 };
 
 const DATABASE: &str = "vault.db";
@@ -193,8 +194,19 @@ impl Vault {
     /// Moves a file through one of the first six transitions, returning its new state and
     /// revision. This is for the server's own command line, which may use any of them.
     pub fn change_state(&self, actor: &Actor, name: &str, action: Action) -> Result<FileInfo> {
+        self.transition(actor, name, Which::Action(action), &Said::default())
+    }
+
+    /// The same for any transition, with what goes with it.
+    pub fn transition(
+        &self,
+        actor: &Actor,
+        name: &str,
+        which: Which,
+        said: &Said,
+    ) -> Result<FileInfo> {
         self.db
-            .write(|tx| transition(tx, actor, None, name, Which::Action(action), None))
+            .write(|tx| transition(tx, actor, None, name, which, said))
     }
 
     /// Moves a file through a transition for someone who came in with a key.
@@ -203,10 +215,57 @@ impl Vault {
         key: &KeyInfo,
         name: &str,
         which: Which,
-        comment: Option<&str>,
+        said: &Said,
     ) -> Result<FileInfo> {
         self.db
-            .write(|tx| transition(tx, &key.actor, Some(key), name, which, comment))
+            .write(|tx| transition(tx, &key.actor, Some(key), name, which, said))
+    }
+
+    /// Moves several files in one step, all or none. What a file uses goes before it.
+    pub fn transition_many_for(
+        &self,
+        key: &KeyInfo,
+        names: &[String],
+        which: Which,
+        said: &Said,
+    ) -> Result<Vec<FileInfo>> {
+        self.db.write(|tx| {
+            let mut waiting = Vec::new();
+            for name in names {
+                let (file, name) = find_live(tx, name)?;
+                let (version, _) = find_version(tx, file, &name, None)?;
+                let uses: Vec<String> = tx
+                    .references(version)?
+                    .into_iter()
+                    .map(|used| used.name.to_lowercase())
+                    .collect();
+                waiting.push((name, uses));
+            }
+            while !waiting.is_empty() {
+                let next = waiting
+                    .iter()
+                    .position(|(_, uses)| {
+                        waiting
+                            .iter()
+                            .all(|(other, _)| !uses.contains(&other.to_lowercase()))
+                    })
+                    // Files that use each other can only be taken in the order given.
+                    .unwrap_or(0);
+                let (name, _) = waiting.remove(next);
+                // A refusal says which file it is about.
+                transition(tx, &key.actor, Some(key), &name, which, said)
+                    .map_err(|e| e.about(&name))?;
+            }
+            names
+                .iter()
+                .map(|name| info(tx, &find(tx, name)?.1))
+                .collect()
+        })
+    }
+
+    /// The day it is on this machine, for what the command line fills in.
+    pub fn today(&self) -> Result<String> {
+        self.db.read(|tx| tx.today())
     }
 
     /// The changes of state of a file, each with the version it was made on, oldest first.
@@ -228,7 +287,25 @@ impl Vault {
             let (file, name) = find(tx, name)?;
             let (id, version) = find_version(tx, file, &name, number)?;
             let file_info = info(tx, &name)?;
-            let (fields, drawn) = full_card(tx, &name, id)?;
+            let (mut fields, drawn) = full_card(tx, &name, id)?;
+            // Who checked and approved: of the round the file is in for its latest version, and
+            // for an older one as it was when that was released.
+            if version.number == file_info.latest_version {
+                fields.extend(tx.file_values(file)?);
+            } else {
+                fields.extend(tx.released_values(file, id)?.unwrap_or_default());
+            }
+            let mut worked_out = BTreeMap::new();
+            for variable in tx.variables()?.into_iter().filter(|v| !v.retired) {
+                let value = match variable.worked_out {
+                    Some(WorkedOut::State) => file_info.state_name.clone(),
+                    Some(WorkedOut::Folder) => file_info.folder.clone(),
+                    None => continue,
+                };
+                if !value.is_empty() {
+                    worked_out.insert(variable.name, value);
+                }
+            }
             let part_number = match drawn {
                 Some(drawn) => info(tx, &drawn)?.part_number,
                 None => file_info.part_number,
@@ -246,6 +323,7 @@ impl Vault {
                 part_number,
                 released: released.into_iter().find(|r| r.version == version.number),
                 fields,
+                worked_out,
                 name,
             })
         })
@@ -398,7 +476,8 @@ impl Vault {
                 tx.insert_card(id, &tx.card(update.version)?)?;
                 let released = tx.revisions(update.file)?;
                 if let Some(released) = released.iter().find(|r| r.version == update.number) {
-                    tx.insert_revision(update.file, released.revision, id, actor)?;
+                    let revision = tx.insert_revision(update.file, released.revision, id, actor)?;
+                    tx.copy_values(update.version, revision)?;
                 }
                 tx.insert_log(actor, "update_references", update.file, Some(id))?;
             }
@@ -825,9 +904,10 @@ fn transition(
     key: Option<&KeyInfo>,
     name: &str,
     which: Which,
-    comment: Option<&str>,
+    said: &Said,
 ) -> Result<FileInfo> {
-    let comment = comment.map(str::trim).filter(|c| !c.is_empty());
+    let comment = said.comment.as_deref().map(str::trim);
+    let comment = comment.filter(|c| !c.is_empty());
     if comment.is_some_and(|c| c.chars().count() > MAX_COMMENT) {
         return Err(Error::Invalid(format!(
             "a comment can't be longer than {MAX_COMMENT} characters"
@@ -840,6 +920,7 @@ fn transition(
         .find(|t| match which {
             Which::Action(action) => t.key == action.key(),
             Which::Id(id) => t.id == id,
+            Which::Key(key) => t.key == key,
         })
         .ok_or_else(|| Error::NotFound("there is no such transition".into()))?;
     let (file, name) = find_live(tx, name)?;
@@ -871,6 +952,23 @@ fn transition(
     };
     let action = wanted.key.replace('-', "_");
     if from.key != state_key {
+        let now = workflow.states.iter().find(|s| s.key == state_key);
+        if wanted.effect != Effect::None
+            && from.kind == StateKind::Locked
+            && now.is_some_and(|now| {
+                now.kind == StateKind::Editable
+                    && !workflow
+                        .transitions
+                        .iter()
+                        .any(|t| !t.retired && t.effect != Effect::None && t.from == now.id)
+            })
+        {
+            return Err(Error::Conflict(format!(
+                "\"{name}\" is {state_name}. It has to be checked and approved first: release is \
+                 possible from {}",
+                from.name
+            )));
+        }
         return Err(Error::NotAllowed {
             name,
             state: state_name,
@@ -898,15 +996,126 @@ fn transition(
             ))
         })?),
     };
+    if wanted.comment_required && comment.is_none() {
+        return Err(Error::Invalid(format!(
+            "\"{}\" needs a comment",
+            wanted.name
+        )));
+    }
+    if wanted.not_by_checker {
+        require_another_than_checker(tx, actor, file)?;
+    }
+    let mut changes = cleared(tx, &workflow, file, from, to)?;
+    changes.extend(asked(tx, wanted, &said.values)?);
+    for (variable, value) in &changes {
+        tx.set_file_value(file, *variable, value)?;
+    }
     if let Some(revision) = revision {
         require_released_references(tx, &name, version)?;
-        require_values(tx, &name, version)?;
-        tx.insert_revision(file, revision, version, actor)?;
+        require_values(tx, file, &name, version)?;
+        let id = tx.insert_revision(file, revision, version, actor)?;
+        tx.keep_values(id, file)?;
     }
     tx.set_state(file, &to.key)?;
     let names = [wanted.name.as_str(), &from.name, &to.name];
-    tx.insert_log_state(actor, &action, file, version, names, comment)?;
+    let log = tx.insert_log_state(actor, &action, file, version, names, comment)?;
+    for (variable, value) in &changes {
+        tx.insert_log_value(log, *variable, value)?;
+    }
     info(tx, &name)
+}
+
+/// The values a move takes away, as empty ones. Going back to be changed ends the round: a small
+/// fix leaves the approval and has to be checked again, and anything else clears everything.
+fn cleared(
+    tx: &Tx,
+    workflow: &Workflow,
+    file: i64,
+    from: &WorkflowState,
+    to: &WorkflowState,
+) -> Result<BTreeMap<i64, String>> {
+    let mut cleared = BTreeMap::new();
+    if to.kind != StateKind::Editable || from.kind == StateKind::Editable {
+        return Ok(cleared);
+    }
+    let small_fix = matches!(from.kind, StateKind::Released | StateKind::Obsolete)
+        && workflow::releases_from(workflow, to.id) == HashSet::from([true]);
+    let set = tx.file_values(file)?;
+    for variable in tx.variables()? {
+        if set.contains_key(&variable.name) && (!small_fix || variable.round == "checked") {
+            cleared.insert(variable.id, String::new());
+        }
+    }
+    Ok(cleared)
+}
+
+/// Checks the values given with a transition against what it asks.
+fn asked(
+    tx: &Tx,
+    transition: &Transition,
+    values: &BTreeMap<String, String>,
+) -> Result<BTreeMap<i64, String>> {
+    let variables = tx.variables()?;
+    let mut given = BTreeMap::new();
+    for (name, value) in values {
+        let id = tx.variable_named(name)?;
+        let Some(ask) = transition.asks.iter().find(|a| Some(a.variable_id) == id) else {
+            return Err(Error::Invalid(format!(
+                "\"{}\" doesn't ask for {name}",
+                transition.name
+            )));
+        };
+        given.insert(ask.variable_id, value.trim().to_owned());
+    }
+    let mut changes = BTreeMap::new();
+    for ask in &transition.asks {
+        let value = given.remove(&ask.variable_id).unwrap_or_default();
+        if value.is_empty() {
+            if ask.required {
+                return Err(Error::Invalid(format!("{} is missing", ask.label)));
+            }
+            continue;
+        }
+        let variable = variables.iter().find(|v| v.id == ask.variable_id);
+        let value = match variable.map(|v| v.kind) {
+            Some(VariableType::Date) => {
+                if !tx.is_past_date(&value)? {
+                    return Err(Error::Invalid(format!(
+                        "{} needs a date as YYYY-MM-DD, not in the future",
+                        ask.label
+                    )));
+                }
+                value
+            }
+            Some(VariableType::Text) => initials(&ask.label, &value)?,
+            _ if value.chars().count() <= 200 && !value.chars().any(char::is_control) => value,
+            _ => return Err(Error::Invalid(format!("{} can't be used", ask.label))),
+        };
+        changes.insert(ask.variable_id, value);
+    }
+    Ok(changes)
+}
+
+fn require_another_than_checker(tx: &Tx, actor: &Actor, file: i64) -> Result<()> {
+    let values = tx.file_values(file)?;
+    for variable in tx.variables()? {
+        if variable.round != "checked" || !values.contains_key(&variable.name) {
+            continue;
+        }
+        let Some((id, name)) = tx.value_setter(file, variable.id)? else {
+            continue;
+        };
+        let same = match (id, tx.acting()) {
+            (Some(a), Some(b)) => a == b,
+            _ => name.to_lowercase() == actor.user.to_lowercase(),
+        };
+        if same {
+            return Err(Error::Forbidden(
+                "this has to be done by someone else than who checked the file".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The values of a version's card, and the file that a drawing takes its blanks from.
@@ -932,9 +1141,10 @@ fn full_card(
 }
 
 /// Refuses a release while a variable that must be filled in is empty.
-fn require_values(tx: &Tx, name: &str, version: i64) -> Result<()> {
+fn require_values(tx: &Tx, file: i64, name: &str, version: i64) -> Result<()> {
     let kind = FileKind::of(name);
-    let (fields, _) = full_card(tx, name, version)?;
+    let (mut fields, _) = full_card(tx, name, version)?;
+    fields.extend(tx.file_values(file)?);
     let problems: Vec<String> = tx
         .variables()?
         .into_iter()

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 mod accounts;
 mod configurations;
+mod fields;
 mod variables;
 mod workflow;
 
@@ -35,12 +36,15 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_9.sql"),
     include_str!("schema_10.sql"),
     include_str!("schema_11.sql"),
+    include_str!("schema_12.sql"),
 ];
 
 /// The migration after which the owner of older vaults becomes a user.
 const USERS: usize = 6;
 /// The migration after which the folders that files are in are recorded.
 const FOLDERS: usize = 7;
+/// The migration after which checking and approving, and k's fields, are there.
+const FIELDS: usize = 11;
 
 pub(crate) struct Db {
     connection: Connection,
@@ -124,6 +128,7 @@ impl Db {
                 match step {
                     USERS => tx.migrate_owner()?,
                     FOLDERS => tx.migrate_folders()?,
+                    FIELDS => tx.migrate_fields()?,
                     _ => {}
                 }
             }
@@ -370,7 +375,7 @@ impl Tx<'_> {
         revision: u32,
         version: i64,
         actor: &Actor,
-    ) -> Result<()> {
+    ) -> Result<i64> {
         self.0.execute(
             "INSERT INTO revisions (file_id, revision, version_id, user, computer, user_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -383,7 +388,7 @@ impl Tx<'_> {
                 self.acting()
             ],
         )?;
-        Ok(())
+        Ok(self.0.last_insert_rowid())
     }
 
     /// Every release of a file, newest first.
@@ -661,7 +666,7 @@ impl Tx<'_> {
         version: i64,
         [transition, from, to]: [&str; 3],
         comment: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<i64> {
         self.0.execute(
             "INSERT INTO log (user, computer, action, file_id, version_id, user_id, transition,
                  from_state, to_state, comment)
@@ -679,7 +684,7 @@ impl Tx<'_> {
                 comment
             ],
         )?;
-        Ok(())
+        Ok(self.0.last_insert_rowid())
     }
 
     /// Logs a rename or a move. `was` is the name or folder that the file had before.
@@ -715,9 +720,12 @@ impl Tx<'_> {
                 from: row.get(10)?,
                 to: row.get(11)?,
                 comment: row.get(12)?,
+                values: Default::default(),
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut entries = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        self.fill_log_values(after, &mut entries)?;
+        Ok(entries)
     }
 
     pub fn insert_key(&self, hash: &Checksum, actor: &Actor, can_write: bool) -> Result<()> {

@@ -1,7 +1,7 @@
 //! States and the transitions between them. They start as the four states and six moves that the
 //! spec charts, and an administrator can change them.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -79,6 +79,11 @@ pub struct Transition {
     pub effect: Effect,
     /// Who may use it. None means everyone who may edit.
     pub groups: Vec<i64>,
+    /// The values to give when using it.
+    pub asks: Vec<Ask>,
+    pub comment_required: bool,
+    /// Refused to whoever checked the file.
+    pub not_by_checker: bool,
     pub order: u32,
     pub retired: bool,
 }
@@ -116,6 +121,47 @@ pub struct StateInput {
     pub retired: bool,
 }
 
+/// A value that a transition asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ask {
+    /// The variable's name now.
+    #[serde(default)]
+    pub variable: String,
+    /// What is stored, so that a renamed variable is still meant.
+    #[serde(default)]
+    pub variable_id: i64,
+    pub label: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub prefill: Prefill,
+}
+
+/// What a program may put in the box in advance.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Prefill {
+    #[default]
+    None,
+    Initials,
+    Today,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskInput {
+    /// Any name the variable has or had.
+    pub variable: String,
+    /// Sent back with what was read, and not looked at.
+    #[serde(default)]
+    pub variable_id: Option<i64>,
+    pub label: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub prefill: Prefill,
+}
+
 /// A state, by ID or key.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
@@ -136,6 +182,12 @@ pub struct TransitionInput {
     #[serde(default)]
     pub groups: Vec<i64>,
     #[serde(default)]
+    pub asks: Vec<AskInput>,
+    #[serde(default)]
+    pub comment_required: bool,
+    #[serde(default)]
+    pub not_by_checker: bool,
+    #[serde(default)]
     pub order: u32,
     #[serde(default)]
     pub retired: bool,
@@ -147,9 +199,19 @@ pub enum Which {
     /// One of the six there were at the start.
     Action(Action),
     Id(i64),
+    /// The key of any transition.
+    Key(&'static str),
 }
 
 pub const MAX_COMMENT: usize = 1000;
+
+/// What goes with a use of a transition.
+#[derive(Debug, Clone, Default)]
+pub struct Said {
+    pub comment: Option<String>,
+    /// Variable names to values, for what the transition asks.
+    pub values: BTreeMap<String, String>,
+}
 
 impl State {
     pub const ALL: [Self; 4] = [
@@ -239,7 +301,7 @@ impl fmt::Display for Action {
 
 /// The states that can be reached from one by moves that release nothing, without passing
 /// through a released or obsolete state, and what the releases met on the way do.
-fn releases_from(workflow: &Workflow, state: i64) -> HashSet<bool> {
+pub(crate) fn releases_from(workflow: &Workflow, state: i64) -> HashSet<bool> {
     let mut seen = vec![state];
     // True for a release that keeps the revision.
     let mut found = HashSet::new();
@@ -509,6 +571,9 @@ fn resolve(tx: &Tx, old: &Workflow, input: &WorkflowInput) -> Result<Workflow> {
             to: state_of(&t.to)?,
             effect: t.effect,
             groups,
+            asks: asks(tx, &t.asks)?,
+            comment_required: t.comment_required,
+            not_by_checker: t.not_by_checker,
             order: 0,
             retired: t.retired,
         });
@@ -533,6 +598,34 @@ fn resolve(tx: &Tx, old: &Workflow, input: &WorkflowInput) -> Result<Workflow> {
         states,
         transitions,
     })
+}
+
+/// Only variables that nothing but a transition may set can be asked for.
+fn asks(tx: &Tx, asked: &[AskInput]) -> Result<Vec<Ask>> {
+    let variables = tx.variables()?;
+    let mut asks: Vec<Ask> = Vec::new();
+    for input in asked {
+        check_name_of("label", &input.label)?;
+        let id = tx.variable_named(&input.variable)?;
+        let variable = variables.iter().find(|v| Some(v.id) == id);
+        let Some(variable) = variable.filter(|v| v.set_by_transition) else {
+            return Err(Error::Invalid(format!(
+                "{} can't be asked for: it isn't a variable that only a transition sets",
+                input.variable
+            )));
+        };
+        if asks.iter().any(|ask| ask.variable_id == variable.id) {
+            return Err(Error::Invalid(format!("{} is asked twice", variable.name)));
+        }
+        asks.push(Ask {
+            variable: variable.name.clone(),
+            variable_id: variable.id,
+            label: input.label.clone(),
+            required: input.required,
+            prefill: input.prefill,
+        });
+    }
+    Ok(asks)
 }
 
 /// The rules every workflow keeps.

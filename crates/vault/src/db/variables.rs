@@ -12,10 +12,14 @@ impl Tx<'_> {
     pub fn variables(&self) -> Result<Vec<Variable>> {
         let mut query = self.0.prepare(
             "SELECT id, name, kind, unit, choices, applies_to, required, property, source,
-                 built_in, retired, changed
+                 built_in, retired, changed, worked_out, round
              FROM variables ORDER BY position, id",
         )?;
         let rows = query.query_map([], |row| {
+            let properties: Vec<String> =
+                serde_json::from_str(&row.get::<_, String>(7)?).unwrap_or_default();
+            let worked_out: String = row.get(12)?;
+            let round: String = row.get(13)?;
             Ok(Variable {
                 id: row.get(0)?,
                 name: row.get(1)?,
@@ -28,9 +32,13 @@ impl Tx<'_> {
                     .filter_map(super::from_name)
                     .collect(),
                 required_for_release: row.get(6)?,
-                property: row.get(7)?,
+                property: properties.first().cloned().unwrap_or_default(),
+                properties,
+                worked_out: super::from_name(&worked_out),
                 source: super::stored(row, 8)?,
                 built_in: row.get(9)?,
+                set_by_transition: !round.is_empty(),
+                round,
                 retired: row.get(10)?,
                 changed: row.get(11)?,
             })
@@ -38,10 +46,15 @@ impl Tx<'_> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The present name of the variable that each name, past or present, stands for.
+    /// The present name of the variable that each name, past or present, stands for. It is empty
+    /// for one that the vault works out, whose value is never taken from anyone, and marked for one
+    /// that only a change of state sets.
     pub fn variable_names(&self) -> Result<HashMap<String, String>> {
         let mut query = self.0.prepare(
-            "SELECT n.name_key, v.name FROM variable_names n JOIN variables v ON v.id = n.variable_id",
+            "SELECT n.name_key,
+                 CASE WHEN v.round <> '' THEN char(1) || v.name
+                      WHEN v.worked_out <> '' THEN '' ELSE v.name END
+             FROM variable_names n JOIN variables v ON v.id = n.variable_id",
         )?;
         let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -83,7 +96,7 @@ impl Tx<'_> {
                 serde_json::Value::from(variable.values.clone()).to_string(),
                 applies.join(","),
                 variable.required_for_release,
-                variable.property,
+                serde_json::Value::from(variable.properties.clone()).to_string(),
                 super::name_of(&variable.source),
                 variable.retired,
                 variable.changed,
