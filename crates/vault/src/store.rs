@@ -79,8 +79,6 @@ impl Store {
         Ok((checksum, length))
     }
 
-    /// Removes what uploads cut short by a power cut or a kill left behind. Only old files, because
-    /// a newer one may belong to a command that is still running. Returns how many were removed.
     /// Writes a megabyte where uploads arrive, makes sure it is on disk, and removes it. Fails on
     /// a full or read-only disk.
     pub fn probe(&self) -> Result<()> {
@@ -90,6 +88,8 @@ impl Store {
         temp.close().at(&self.incoming)
     }
 
+    /// Removes what uploads cut short by a power cut or a kill left behind. Only old files, because
+    /// a newer one may belong to a command that is still running. Returns how many were removed.
     pub fn clean_incoming(&self, older_than: Duration) -> Result<usize> {
         let (mut removed, mut failed) = (0, None);
         for entry in fs::read_dir(&self.incoming).at(&self.incoming)? {
