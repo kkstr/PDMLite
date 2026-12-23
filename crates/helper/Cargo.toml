@@ -36,6 +36,7 @@ windows-registry = "0.101"
 [dev-dependencies]
 axum = "0.8"
 pdm-server = { path = "../server" }
+rusqlite = "0.44.0"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "net"] }
 

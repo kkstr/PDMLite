@@ -2,7 +2,7 @@ use crate::{Error, Result};
 
 /// Checks that a name works on Windows, where the files are opened, even though the server is Linux.
 /// This also keeps path separators out, so a name can never point outside a working folder.
-pub(crate) fn check(name: &str) -> Result<()> {
+pub fn check(name: &str) -> Result<()> {
     let bad = |reason| {
         Err(Error::InvalidName {
             name: name.to_owned(),
@@ -31,7 +31,7 @@ pub(crate) fn check(name: &str) -> Result<()> {
 fn is_device(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name).trim_end();
     let stem = stem.to_uppercase();
-    if ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str()) {
+    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()) {
         return true;
     }
     let number = stem
@@ -39,7 +39,7 @@ fn is_device(name: &str) -> bool {
         .or_else(|| stem.strip_prefix("LPT"));
     matches!(
         number,
-        Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+        Some("0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
     )
 }
 
@@ -83,6 +83,8 @@ mod tests {
             "con",
             "NUL.SLDPRT",
             "com1.txt",
+            "LPT0",
+            "conout$.txt",
             &long,
         ] {
             assert!(check(name).is_err(), "{name:?}");

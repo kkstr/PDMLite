@@ -495,3 +495,22 @@ fn checking_in_a_new_file_puts_it_in_the_same_folder() {
         fs::read(s.path("First.txt")).is_ok_and(|c| c == b"1")
     });
 }
+
+#[test]
+fn a_bad_name_from_the_server_is_left_out_and_the_rest_is_listed() {
+    let s = Setup::new("bad-name");
+    s.add("Bad.txt", "", b"bad");
+    let db = rusqlite::Connection::open(s.dir.join("vault").join("vault.db")).unwrap();
+    db.execute(
+        "UPDATE files SET folder = '../outside' WHERE name = 'Bad.txt'",
+        [],
+    )
+    .unwrap();
+    // Added after the bad one, and after it in the list.
+    s.add("Good.txt", "", b"good");
+    s.wait("the listing", || s.path("Good.txt").exists());
+    s.a_while();
+    assert!(!s.dir.join("outside").exists());
+    let log = fs::read_to_string(s.dir.join("helper.log")).unwrap();
+    assert!(log.contains("can't be kept"), "{log}");
+}

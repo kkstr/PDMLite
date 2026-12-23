@@ -798,3 +798,97 @@ fn a_file_added_from_elsewhere_gets_its_second_version() {
     refused(&check_in(false), "not the vault's copy");
     assert_eq!(check_in(true)["ok"]["version"], 2);
 }
+
+impl Setup {
+    /// As a server that doesn't check its names could have it.
+    fn tamper(&self, name: &str, column: &str, value: &str) {
+        let db =
+            rusqlite::Connection::open(self.dir.path().join("vault").join("vault.db")).unwrap();
+        let sql = format!("UPDATE files SET {column} = ?1 WHERE name = ?2");
+        assert_eq!(db.execute(&sql, [value, name]).unwrap(), 1);
+    }
+}
+
+#[test]
+fn names_from_the_server_stay_inside_the_vault_folder() {
+    let s = start();
+    for name in [
+        "good.txt",
+        "up.txt",
+        "rooted.txt",
+        "stream.txt",
+        "device.txt",
+    ] {
+        s.write("PC", name, name);
+        let reply = s.check_in("PC", name, &[], json!({}));
+        assert_eq!(reply["ok"]["version"], 1, "{reply}");
+    }
+    let outside = s.dir.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    s.tamper("up.txt", "folder", "../outside");
+    // Backslashes are not split on, so this whole path would replace the vault folder.
+    s.tamper("rooted.txt", "folder", outside.to_str().unwrap());
+    s.tamper("stream.txt", "folder", "good.txt:hidden");
+    s.tamper("device.txt", "folder", "a/NUL");
+
+    let listed = s.ask("LAPTOP", &["search"], "txt");
+    assert_eq!(listed["ok"].as_array().unwrap().len(), 1, "{listed}");
+    for name in ["up.txt", "rooted.txt", "stream.txt", "device.txt"] {
+        refused(&s.ask("LAPTOP", &["open", name], ""), "can't be kept");
+    }
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    assert_eq!(
+        s.ask("LAPTOP", &["open", "good.txt"], "")["ok"]["fetched"],
+        1
+    );
+}
+
+#[test]
+fn a_folder_with_files_is_only_taken_if_they_are_the_vaults() {
+    let s = with_a_part();
+    let password = s.account();
+    let folder = s.dir.path().join("used");
+    fs::create_dir_all(folder.join("Mine")).unwrap();
+    let connect = |same_vault: bool| {
+        let request = json!({"server": s.server, "folder": folder, "username": "owner",
+            "password": password, "computer": "NEW", "same_vault": same_vault});
+        s.ask("NEW", &["setup"], &request.to_string())
+    };
+    // The vault's file at its place, with its content, and what SOLIDWORKS leaves about.
+    fs::write(folder.join("P.SLDPRT"), "one").unwrap();
+    fs::write(folder.join("~$P.SLDPRT"), "lock").unwrap();
+    for (file, content) in [
+        ("notes.docx", "my own"),
+        ("Mine/P.SLDPRT", "one"),
+        ("P.SLDPRT", "another part"),
+    ] {
+        fs::write(folder.join(file), content).unwrap();
+        let reply = connect(false);
+        refused(&reply, "Pick an empty folder");
+        refused(
+            &reply,
+            Path::new(file).file_name().unwrap().to_str().unwrap(),
+        );
+        assert!(!s.dir.path().join("NEW.json").exists());
+        if file == "P.SLDPRT" {
+            fs::write(folder.join(file), "one").unwrap();
+        } else {
+            fs::remove_file(folder.join(file)).unwrap();
+        }
+    }
+    // No key is left behind by the refusals.
+    assert!(
+        s.vault()
+            .keys()
+            .unwrap()
+            .iter()
+            .all(|k| k.actor.computer != "NEW")
+    );
+    assert!(connect(false)["ok"].is_object());
+
+    // Connecting again with a key goes by the same rule, and can be told otherwise.
+    fs::remove_file(s.dir.path().join("NEW.json")).unwrap();
+    fs::write(folder.join("notes.docx"), "my own").unwrap();
+    refused(&connect(false), "notes.docx");
+    assert!(connect(true)["ok"].is_object());
+}

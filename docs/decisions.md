@@ -100,3 +100,6 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
 - Only the copy in the vault folder counts for a file that is in the vault; another file with the same name is refused. New
   files can still be added from anywhere, so that library parts outside the folder don't stop an assembly's check-in
   (Claude's choice, 2026-12-24).
+- A folder is taken into use as the vault folder only if it is empty or every file in it matches the vault, or the user
+  says it holds the vault's files. Names sent by the server are checked again on the PC before they become paths
+  (Claude's choice, 2026-12-24).

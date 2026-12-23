@@ -346,12 +346,12 @@ impl Folder {
     /// next time: most often a file that is open in SOLIDWORKS.
     pub fn sync(&mut self) -> Result<Vec<String>> {
         let me = self.client.me()?.computer;
-        let files = self.client.files()?;
+        let (files, refused) = self.client.files_and_refused()?;
         let mut local_files = HashMap::<String, Vec<PathBuf>>::new();
         let mut folders = Vec::new();
         walk(&self.settings.folder, &mut local_files, &mut folders)?;
 
-        let mut problems = Vec::new();
+        let mut problems = refused;
         for file in &files {
             // Under a name it had before, it still has to be renamed here.
             let here = std::iter::once(&file.name)

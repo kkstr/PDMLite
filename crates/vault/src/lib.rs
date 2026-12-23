@@ -22,6 +22,8 @@ pub use account::{MIN_PASSWORD, SignedIn};
 pub use card::CARD_FIELDS;
 pub use checksum::{Checksum, ParseChecksumError};
 pub use error::{Error, Result};
+/// Whether a file or folder name can be used. Programs that get names from a server check them again.
+pub use name::check as check_name;
 pub use vault::{Health, Vault};
 pub use workflow::{Action, State};
 

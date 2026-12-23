@@ -85,7 +85,8 @@ struct SetupRequest {
     password: String,
     /// Which computer to sign in as. Only needed to override the usual choice.
     computer: Option<String>,
-    /// Says that a new server address leads to the vault that the folder already belongs to.
+    /// Says that the files in the folder belong to this vault, so that it is used as it is. A new
+    /// server address then also leads to the same vault as before.
     #[serde(default)]
     same_vault: bool,
 }
@@ -212,6 +213,12 @@ fn setup(path: &Path) -> Result<Value> {
     if moved && !request.same_vault {
         check_new_folder(current.as_ref(), &request.folder)?;
     }
+    // A folder taken into use must not hold files that would be mistaken for the vault's.
+    let look = !moved
+        && !request.same_vault
+        && current
+            .as_ref()
+            .is_none_or(|old| old.folder != request.folder);
     // The name stays with the computer. It only means anything to the same vault.
     let known_computer = current
         .as_ref()
@@ -238,7 +245,11 @@ fn setup(path: &Path) -> Result<Value> {
         } else {
             request.key.clone()
         };
-        let me = Client::new(&request.server, &key).me()?;
+        let client = Client::new(&request.server, &key);
+        let me = client.me()?;
+        if look {
+            check_belongs(&client, &me.computer, &request.folder)?;
+        }
         save(&settings(key, me.computer.clone()))?;
         return Ok(json!(me));
     }
@@ -255,6 +266,15 @@ fn setup(path: &Path) -> Result<Value> {
         old.computer = Some(me.computer);
         old.save(path)?;
     }
+    // With the key in use if it still works, so that nothing is made before a refusal.
+    let mut look = look;
+    if look && let Some(old) = &old {
+        let client = Client::new(&old.server, &old.key);
+        if let Ok(me) = client.me() {
+            check_belongs(&client, &me.computer, &request.folder)?;
+            look = false;
+        }
+    }
     let computer = request
         .computer
         .clone()
@@ -266,6 +286,14 @@ fn setup(path: &Path) -> Result<Value> {
         &request.password,
         &computer,
     )?;
+    if look {
+        let client = Client::new(&request.server, &signed.key);
+        if let Err(e) = check_belongs(&client, &signed.computer, &request.folder) {
+            // The key is not going to be kept.
+            let _ = client.sign_out();
+            return Err(e);
+        }
+    }
     let new = settings(signed.key, signed.computer.clone());
     save(&new)?;
     // Using the new key ends the one it replaces. If that doesn't get through now, the first
@@ -284,11 +312,91 @@ fn check_new_folder(old: Option<&Settings>, folder: &Path) -> Result<()> {
     });
     if holds_something(folder) || inside_old {
         bail!(
-            "that is a new server address, and {} holds files that may belong to another vault. Pick a new, empty folder. If the address leads to the same vault as before, say so instead",
+            "that is a new server address, and {} holds files that may belong to another vault. Pick a new, empty folder. If the address leads to the same vault as before, say that the folder holds its files",
             folder.display()
         );
     }
     Ok(())
+}
+
+/// Refuses a folder with files that the vault doesn't have at those places, or not with that
+/// content, unless they are checked out to this computer. That lets a computer be connected again
+/// to the folder it used, and nothing else by accident.
+fn check_belongs(client: &Client, computer: &str, folder: &Path) -> Result<()> {
+    if !folder.is_dir() {
+        return Ok(());
+    }
+    let place = Settings {
+        server: String::new(),
+        key: String::new(),
+        folder: folder.to_owned(),
+        computer: None,
+    };
+    let files: HashMap<String, FileInfo> = client
+        .files()?
+        .into_iter()
+        .map(|file| (file.name.to_lowercase(), file))
+        .collect();
+    let mut strangers = Vec::new();
+    let mut folders = vec![folder.to_owned()];
+    // A few are enough to say no, and this may be all of someone's documents.
+    while let Some(next) = folders.pop()
+        && strangers.len() < 5
+    {
+        for entry in fs::read_dir(&next).with_context(|| format!("reading {}", next.display()))? {
+            let entry = entry?;
+            let (path, kind) = (entry.path(), entry.file_type()?);
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if kind.is_dir() {
+                folders.push(path);
+            // SOLIDWORKS and Windows leave these about.
+            } else if !name.starts_with("~$")
+                && !["desktop.ini", "thumbs.db"].contains(&name.as_str())
+                && strangers.len() < 5
+                && !belongs(client, computer, &place, files.get(&name), &path)?
+            {
+                strangers.push(path.strip_prefix(folder)?.display().to_string());
+            }
+        }
+    }
+    if !strangers.is_empty() {
+        bail!(
+            "{} holds files that the vault doesn't have like that: {}. Pick an empty folder, or move those out first. If the folder does belong to this vault, say so to use it as it is",
+            folder.display(),
+            strangers.join(", ")
+        );
+    }
+    Ok(())
+}
+
+fn belongs(
+    client: &Client,
+    computer: &str,
+    place: &Settings,
+    file: Option<&FileInfo>,
+    path: &Path,
+) -> Result<bool> {
+    let Some(file) = file else {
+        return Ok(false);
+    };
+    let folder = place.vault_folder(path).unwrap_or_default();
+    if folder.to_lowercase() != file.folder.to_lowercase() {
+        return Ok(false);
+    }
+    if file
+        .checkout
+        .as_ref()
+        .is_some_and(|c| c.computer == computer)
+    {
+        return Ok(true);
+    }
+    // Reading a file that is only listed would try to download it, so its size has to do.
+    #[cfg(windows)]
+    if pdm_helper::explorer::is_online_only(path) {
+        let size = fs::metadata(path)?.len();
+        return Ok(client.history(&file.name)?.iter().any(|v| v.size == size));
+    }
+    Ok(working::matching_version(client, &file.name, path)?.is_some())
 }
 
 fn input() -> Result<String> {
@@ -479,7 +587,7 @@ fn undo_check_out(client: &Client, path: &Path) -> Result<Value> {
 /// Checks a file out, or lets go of it. If the server's answer is lost, asks how the file stands,
 /// so that the user isn't left guessing.
 fn change_check_out(client: &Client, name: &str, action: &str) -> Result<()> {
-    let Err(e) = client.act::<Value>(name, action) else {
+    let Err(e) = client.act::<serde::de::IgnoredAny>(name, action) else {
         return Ok(());
     };
     if !unsure(&e) {
