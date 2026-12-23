@@ -1,0 +1,264 @@
+// Draws every window and the side panel to pictures, in both themes and at several scales, without showing
+// anything: the windows are off the screen and are never allowed to take the focus. Run render.ps1.
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace PdmLite.Test
+{
+    static class Render
+    {
+        [DllImport("kernel32.dll")] static extern uint SetErrorMode(uint mode);
+        delegate IntPtr Hook(int code, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int kind, Hook hook, IntPtr module, int thread);
+        [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr w, IntPtr l);
+        [DllImport("kernel32.dll")] static extern int GetCurrentThreadId();
+        [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+
+        static string _out;
+        static readonly Rectangle Away = new Rectangle(-30000, -30000, 4000, 3000);
+        static int _failures;
+
+        [STAThread]
+        static int Main(string[] args)
+        {
+            // Nothing may ever appear on the screen: no crash box from Windows and none from Windows Forms.
+            // This comes before the first window.
+            SetErrorMode(0x0001 | 0x0002);
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+            AppDomain.CurrentDomain.UnhandledException += delegate(object sender, UnhandledExceptionEventArgs e)
+            {
+                Console.WriteLine("FAIL: " + e.ExceptionObject);
+                Environment.Exit(100);
+            };
+            try { return Run(args); }
+            catch (Exception e)
+            {
+                Console.WriteLine("FAIL: " + e);
+                return 100;
+            }
+        }
+
+        static int Run(string[] args)
+        {
+            Ui.PerMonitorProgram();
+            Application.EnableVisualStyles();
+            Ui.Store = null;
+            Ui.Failed = delegate(Exception e)
+            {
+                _failures++;
+                Console.WriteLine("FAIL " + e);
+            };
+            // Windows of this thread can't be activated, so none can take the focus from what is being done.
+            Hook never = delegate(int code, IntPtr w, IntPtr l) { return code == 5 ? (IntPtr)1 : CallNextHookEx(IntPtr.Zero, code, w, l); };
+            SetWindowsHookEx(5, never, IntPtr.Zero, GetCurrentThreadId());
+            Helper helper = new Helper(args[0]);
+            _out = args[1];
+            Directory.CreateDirectory(_out);
+            foreach (bool dark in new[] { true, false })
+            {
+                Contrast(new Theme(dark));
+                foreach (float scale in args.Skip(2).Select(a => int.Parse(a) / 100f))
+                    Draw(helper, dark, scale);
+            }
+            GC.KeepAlive(never);
+            Console.WriteLine(_failures == 0 ? "PASS" : "FAIL: " + _failures);
+            return _failures;
+        }
+
+        static double Light(Color c)
+        {
+            Func<int, double> part = delegate(int v) { double x = v / 255.0; return x <= 0.04045 ? x / 12.92 : Math.Pow((x + 0.055) / 1.055, 2.4); };
+            return 0.2126 * part(c.R) + 0.7152 * part(c.G) + 0.0722 * part(c.B);
+        }
+
+        static void Contrast(Theme theme)
+        {
+            Action<string, Color, Color, double> need = delegate(string what, Color fore, Color back, double least)
+            {
+                double a = Light(fore), b = Light(back), ratio = (Math.Max(a, b) + 0.05) / (Math.Min(a, b) + 0.05);
+                bool good = ratio >= least;
+                if (!good) _failures++;
+                Console.WriteLine("{0} {1} {2}: {3:0.0}:1 (at least {4})", good ? "ok  " : "FAIL", theme.Dark ? "dark" : "light", what, ratio, least);
+            };
+            need("text", theme.Text, theme.Back, 7);
+            need("side notes", theme.Faint, theme.Back, 7);
+            need("warnings", theme.Warning, theme.Back, 7);
+            need("disabled", theme.Disabled, theme.Back, 4.5);
+            need("selected row", theme.SelectedText, theme.Selected, 7);
+            need("typed text", theme.Text, theme.Field, 7);
+        }
+
+        static void Pump(int milliseconds)
+        {
+            DateTime end = DateTime.UtcNow.AddMilliseconds(milliseconds);
+            do { Application.DoEvents(); Thread.Sleep(20); } while (DateTime.UtcNow < end);
+        }
+
+        static void Save(Form form, string name)
+        {
+            using (Bitmap picture = new Bitmap(form.Width, form.Height, PixelFormat.Format32bppArgb))
+            {
+                using (Graphics g = Graphics.FromImage(picture))
+                {
+                    IntPtr dc = g.GetHdc();
+                    PrintWindow(form.Handle, dc, 2);
+                    g.ReleaseHdc(dc);
+                    // Parts that are off every screen are never painted, so what is inside is asked for separately.
+                    using (Bitmap inside = new Bitmap(form.Width, form.Height, PixelFormat.Format32bppArgb))
+                    {
+                        form.DrawToBitmap(inside, new Rectangle(0, 0, form.Width, form.Height));
+                        Point corner = form.PointToScreen(Point.Empty);
+                        Rectangle client = new Rectangle(corner.X - form.Left, corner.Y - form.Top, form.ClientSize.Width, form.ClientSize.Height);
+                        g.DrawImage(inside, client, client, GraphicsUnit.Pixel);
+                    }
+                }
+                int edge = Math.Max(0, (form.Width - form.ClientSize.Width) / 2 - 1);
+                Rectangle seen = new Rectangle(edge, 0, form.Width - 2 * edge, form.Height - edge);
+                using (Bitmap window = picture.Clone(seen, picture.PixelFormat))
+                    window.Save(Path.Combine(_out, name + ".png"), ImageFormat.Png);
+            }
+        }
+
+        /// <summary>Nothing may be cut off: every control with words on it has room for them.</summary>
+        static void Room(Control control, string window)
+        {
+            foreach (Control child in control.Controls)
+            {
+                if (!child.Visible) continue;
+                if ((child is Label && ((Label)child).AutoSize) || child is ThemedButton || child is CheckBox)
+                {
+                    Rectangle at = control.RectangleToClient(child.RectangleToScreen(child.ClientRectangle));
+                    Size wants = child.GetPreferredSize(child.MaximumSize);
+                    bool scrolls = control is ScrollableControl && ((ScrollableControl)control).AutoScroll;
+                    if (child.Width < wants.Width - 1 || child.Height < wants.Height - 1 || (!scrolls && (at.Right > control.ClientSize.Width + 1 || at.Bottom > control.ClientSize.Height + 1)))
+                    {
+                        _failures++;
+                        Console.WriteLine("FAIL {0}: cut off: {1}", window, child.Text);
+                    }
+                }
+                Room(child, window);
+            }
+        }
+
+        static Answer Object(object value)
+        {
+            var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+            return new Answer(json.DeserializeObject(json.Serialize(value)));
+        }
+
+        static void Draw(Helper helper, bool dark, float scale)
+        {
+            string tail = "-" + (dark ? "dark" : "light") + "-" + (int)(scale * 100);
+            Ui.Forced = scale;
+            Dialogs dialogs = new Dialogs(delegate { return dark; }, delegate { return IntPtr.Zero; });
+            string next = "";
+            dialogs.ShowForm = delegate(PdmForm form)
+            {
+                form.Prepare(scale, Away);
+                form.Show();
+                Pump(1500);
+                Save(form, next + tail);
+                Room(form, next + tail);
+                // The settings are all in sight where the screen is high enough, so there is nothing to scroll.
+                foreach (Control c in form.Controls)
+                    if (next == "settings" && c is ScrollableControl && ((ScrollableControl)c).VerticalScroll.Visible)
+                    {
+                        _failures++;
+                        Console.WriteLine("FAIL {0}: has a scroll bar", next + tail);
+                    }
+                form.Hide();
+                return DialogResult.Cancel;
+            };
+
+            next = "check-in";
+            FileQuestion question = new FileQuestion { Title = "Check in", Button = "Check in", AsksComment = true, AsksKeep = true,
+                Hint = "Parts that are new or changed are ticked, because the files that use them need them in the vault." };
+            question.Files = new List<FileChoice>();
+            string[] names = { "Workbench frame.SLDASM", "Bracket left.SLDPRT", "Bracket right.SLDPRT", "Leg with a long descriptive name, welded.SLDPRT", "New gusset.SLDPRT" };
+            List<FileStatus> statuses = helper.Overview(names.Select(n => @"C:\PDMLite vault\Projects\" + n));
+            for (int i = 0; i < names.Length; i++)
+                question.Files.Add(new FileChoice { Status = statuses[i], Depth = i == 0 ? 0 : 1, Ticked = i != 2 });
+            dialogs.Ask(question);
+
+            next = "rename";
+            dialogs.AskName(new RelocationQuestion(Object(new
+            {
+                file = new { name = "Bracket left.SLDPRT", folder = "Projects/Bracket" },
+                drawing = new { name = "Bracket left.SLDDRW" },
+                folders = new[] { "Projects/Bracket", "Projects/Workbench" },
+                users = new object[] { new { name = "Workbench frame.SLDASM", state = "released" }, new { name = "Bracket left.SLDDRW", state = "in_work", checkout = new { user = "second" } } },
+                drawing_users = new object[0],
+            })));
+            next = "open-from-vault";
+            dialogs.PickFile(helper);
+            next = "settings";
+            dialogs.EditSettings(helper);
+            next = "message";
+            dialogs.Tell("Bracket left.SLDPRT is checked out by second on LAPTOP, so nothing was done. Ask for it to be checked in first, and then try again.");
+            next = "question";
+            dialogs.Discard("SOLIDWORKS has changes that aren't saved in: Bracket left.SLDPRT.\n\nGetting the newer version from the vault throws them away. To keep them, cancel, and save each under another name first (File > Save As, saving a copy).\n\nContinue, and lose any changes?", "Discard changes");
+
+            FileNode root = new FileNode(@"C:\PDMLite vault\Projects\Workbench frame.SLDASM");
+            foreach (string name in names.Skip(1)) root.Children.Add(new FileNode(@"C:\PDMLite vault\Projects\" + name));
+            foreach (string page in new[] { "Data card", "History" })
+                using (Form host = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, ShowInTaskbar = false, AutoScaleMode = AutoScaleMode.None })
+                {
+                    host.Location = Away.Location;
+                    host.ClientSize = new Size((int)(380 * scale), (int)(680 * scale));
+                    SidePanel panel = new SidePanel(helper, dark, delegate { }) { Dock = DockStyle.Fill };
+                    host.Controls.Add(panel);
+                    host.Show();
+                    panel.ShowFiles(root, new HashSet<string>());
+                    Pump(2500);
+                    // Each page in turn, ending on the one to be drawn, also after the panel has been at another scale.
+                    foreach (string tab in new[] { "Data card", "History", "Where used", page })
+                    {
+                        Press(panel, tab);
+                        Pump(100);
+                        Apart(panel, tab + tail);
+                        foreach (float other in new[] { scale * 1.25f, scale })
+                        {
+                            Ui.Forced = other;
+                            panel.Rescale(other);
+                            Pump(100);
+                            Apart(panel, tab + tail + " rescaled");
+                        }
+                    }
+                    Pump(300);
+                    Save(host, "panel-" + page.Replace(' ', '-').ToLowerInvariant() + tail);
+                }
+        }
+
+        /// <summary>Nothing docked in the panel may lie over something else, such as a page over the row of page names.</summary>
+        static void Apart(Control control, string where)
+        {
+            List<Control> shown = control.Controls.Cast<Control>().Where(c => c.Visible && c.Width > 0 && c.Height > 0).ToList();
+            for (int i = 0; i < shown.Count; i++)
+                for (int j = i + 1; j < shown.Count; j++)
+                    if (shown[i].Bounds.IntersectsWith(shown[j].Bounds))
+                    {
+                        _failures++;
+                        Console.WriteLine("FAIL {0}: {1} lies over {2}", where, shown[i].GetType().Name, shown[j].GetType().Name);
+                    }
+            foreach (Control child in shown)
+                if (!(child is ToolStrip || child is ListView)) Apart(child, where);
+        }
+
+        static void Press(Control control, string tab)
+        {
+            ToolStrip strip = control as ToolStrip;
+            if (strip != null)
+                foreach (ToolStripItem item in strip.Items)
+                    if (item.Text == tab && item.DisplayStyle == ToolStripItemDisplayStyle.Text) item.PerformClick();
+            foreach (Control child in control.Controls) Press(child, tab);
+        }
+    }
+}

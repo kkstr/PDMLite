@@ -48,7 +48,10 @@ namespace PdmLite
         [STAThread]
         static int Main(string[] args)
         {
+            Ui.PerMonitorProgram();
             Application.EnableVisualStyles();
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += delegate(object sender, System.Threading.ThreadExceptionEventArgs e) { Ui.Report(e.Exception); };
             Dialogs dialogs = new Dialogs();
             if (args.Length != 2) { dialogs.Tell("Right-click a file in the vault folder and choose PDMLite."); return 2; }
             string folder = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);

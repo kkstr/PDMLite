@@ -88,7 +88,7 @@ try {
         '/reference:' + (Join-Path $staging "SolidWorks.Interop.$_.dll")
     }
     $sources = Get-ChildItem (Join-Path $PSScriptRoot '*.cs') | ForEach-Object { $_.FullName }
-    $menuSources = 'Helper.cs', 'CadFile.cs', 'VaultActions.cs', 'Relocator.cs', 'FileTree.cs', 'FileStatus.cs', 'Icons.cs', 'Theme.cs', 'Windows.cs', 'Menu.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+    $menuSources = 'Helper.cs', 'CadFile.cs', 'VaultActions.cs', 'Relocator.cs', 'FileTree.cs', 'FileStatus.cs', 'Icons.cs', 'Theme.cs', 'Ui.cs', 'Windows.cs', 'Menu.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
 
     $references += 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Web.Extensions.dll' | ForEach-Object { "/reference:$_" }
     & (Join-Path $net 'csc.exe') /nologo /target:library /platform:x64 "/out:$(Join-Path $staging 'PdmLite.dll')" $references $sources

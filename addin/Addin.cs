@@ -38,7 +38,7 @@ namespace PdmLite
                 _sw.SetAddinCallbackInfo2(0, this, Cookie);
                 string folder = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
                 _helper = new Helper(Path.Combine(folder, "pdm-helper.exe"));
-                _dialogs = new Dialogs();
+                _dialogs = new Dialogs(IsDark, MainWindow);
                 _actions = new VaultActions(_sw, _helper, _dialogs);
                 _commands = _sw.GetCommandManager(Cookie);
                 AddMenu();
@@ -135,15 +135,27 @@ namespace PdmLite
             tab.AddCommandTabBox().AddCommands(ids, styles);
         }
 
+        bool IsDark()
+        {
+            object colours;
+            return _sw != null &&
+                _sw.GetInterfaceBrightnessThemeColors(out colours) == (int)swInterfaceBrightnessTheme_e.swInterfaceBrightnessTheme_Dark;
+        }
+
+        /// <summary>SOLIDWORKS' own window, so that dialogs open over it.</summary>
+        IntPtr MainWindow()
+        {
+            IFrame frame = _sw == null ? null : _sw.Frame() as IFrame;
+            return frame == null ? IntPtr.Zero : new IntPtr(frame.GetHWndx64());
+        }
+
         void AddPanel()
         {
             try
             {
                 int[] sizes = { 20, 32, 40, 64, 96, 128 };
                 _pane = _sw.CreateTaskpaneView3(Icons.Save(Path.Combine(Path.GetTempPath(), "PDMLite icons"), "panel", new[] { "vault" }, sizes), "PDMLite");
-                object colours;
-                bool dark = _sw.GetInterfaceBrightnessThemeColors(out colours) == (int)swInterfaceBrightnessTheme_e.swInterfaceBrightnessTheme_Dark;
-                _panel = new SidePanel(_helper, dark, Command);
+                _panel = new SidePanel(_helper, IsDark(), Command);
                 _pane.DisplayWindowFromHandlex64(_panel.Handle.ToInt64());
             }
             catch (Exception ex)
@@ -174,7 +186,7 @@ namespace PdmLite
         }
 
         /// <summary>Waits until SOLIDWORKS is done with what it is telling us about.</summary>
-        void Later() { if (_panel != null) _panel.BeginInvoke((Action)delegate { Refresh(); }); }
+        void Later() { if (_panel != null) _panel.BeginInvoke((Action)delegate { Ui.Guard(delegate { Refresh(); }); }); }
 
         int FileClosed(string name, int reason) { Later(); return 0; } // The last file closing isn't a change of active file.
 

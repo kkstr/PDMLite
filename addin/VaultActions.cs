@@ -32,6 +32,8 @@ namespace PdmLite
     {
         void Tell(string message);
         bool Confirm(string question);
+        /// <summary>Like Confirm, but going on throws work away: the button says so, and Enter cancels.</summary>
+        bool Discard(string question, string action);
         /// <summary>Lets the user tick files. Returns false if the user cancels.</summary>
         bool Ask(FileQuestion question);
         /// <summary>Asks for a new name and folder. Returns false if the user cancels.</summary>
@@ -392,10 +394,10 @@ namespace PdmLite
                 IModelDoc2 doc = Loaded(path);
                 return doc != null && doc.GetSaveFlag();
             }).Select(path => Path.GetFileName(path)).ToList();
-            return lost.Count == 0 || _user.Confirm("SOLIDWORKS has changes that aren't saved in: " + string.Join(", ", lost) +
+            return lost.Count == 0 || _user.Discard("SOLIDWORKS has changes that aren't saved in: " + string.Join(", ", lost) +
                 ".\n\nGetting the newer version from the vault throws them away. To keep them, cancel, and save each under another " +
                 "name first (File > Save As, saving a copy).\n\nSOLIDWORKS also says this of files it only rebuilt. " +
-                "Continue, and lose any changes?");
+                "Continue, and lose any changes?", "Discard changes");
         }
 
         /// <summary>Gets the latest version of files and all they use, and reloads those that are open.</summary>
