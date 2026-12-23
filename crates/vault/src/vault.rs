@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::db::{Db, Tx};
 use crate::error::{Error, IoContext, Result};
@@ -52,6 +53,11 @@ impl Vault {
             db: Db::open(&database)?,
             store: Store::at(root),
         })
+    }
+
+    /// Removes temporary files older than this that interrupted uploads left in the vault.
+    pub fn clean_incoming(&self, older_than: Duration) -> Result<usize> {
+        self.store.clean_incoming(older_than)
     }
 
     /// Adds a new file as version 1, checked in.

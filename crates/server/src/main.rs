@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -22,7 +23,12 @@ struct Cli {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     // Also brings an older vault up to date before the first request.
-    vault::Vault::open(&cli.vault)?;
+    let vault = vault::Vault::open(&cli.vault)?;
+    // Housekeeping only, so a failure is no reason to stay down.
+    if let Err(e) = vault.clean_incoming(Duration::from_secs(24 * 60 * 60)) {
+        eprintln!("could not remove old temporary files: {e}");
+    }
+    drop(vault);
     let listener = TcpListener::bind(cli.listen)
         .await
         .with_context(|| format!("listening on {}", cli.listen))?;

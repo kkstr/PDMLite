@@ -79,5 +79,7 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   file. The drawing with the same name comes along unless unticked.
 - Details Claude chose for the server (2026-12-23): backups at 02:30 keeping the newest 14, a damage check every Sunday, a
   backup before each upgrade, and warnings on the web page when one fails or is overdue. The encrypted cloud copy uses
-  restic and is off until k picks a provider. Nothing about backups runs or warns until k connects them.
+  restic and is off until k picks a provider. Nothing about backups runs or warns until k connects them. Until then, an
+  upgrade first copies the database and the old programs aside and keeps the newest 3, and the server removes temporary files
+  left by cut-off uploads once they are a day old.
 - One owner login, optional check-in comments, and revisions 0, 1, 2 set by the system.
