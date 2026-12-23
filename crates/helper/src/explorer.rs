@@ -210,6 +210,17 @@ fn local(path: &Path) -> Result<Local> {
     })
 }
 
+/// Opens a file so that nothing else can change it until the handle is closed, so that what is
+/// looked at still holds when the in-sync mark is set. It doesn't ask to read, because Windows
+/// downloads a listed file as soon as it is opened for that.
+fn hold(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .access_mode(DELETE | WRITE_DAC)
+        .share_mode(SHARE_ONLY_READING)
+        .custom_flags(OPEN_REPARSE_POINT)
+        .open(path)
+}
+
 /// Windows takes the in-sync mark from a file that is renamed or moved, also from one that is only
 /// listed, and from then on refuses to update it. Gives the mark back, but only to a listed file that
 /// holds nothing of its own. An error means that it was left as it is.
@@ -219,13 +230,7 @@ fn mend(path: &Path, versions: &[Version]) -> Result<()> {
     if !state.is_some_and(|s| s.partial_on_disk() && !s.in_sync()) {
         return Ok(());
     }
-    // Held until the mark is set, so that what is looked at can't change in between. It must not
-    // ask to read, because Windows downloads a listed file as soon as it is opened for that.
-    let file = OpenOptions::new()
-        .access_mode(DELETE | WRITE_DAC)
-        .share_mode(SHARE_ONLY_READING)
-        .custom_flags(OPEN_REPARSE_POINT)
-        .open(path)?;
+    let file = hold(path)?;
     let size = file.metadata()?.len();
     let mut details = Placeholder::from(file);
     let (state, info) = (details.state()?, details.info()?);
@@ -411,6 +416,13 @@ impl Folder {
                     old
                 } else {
                     self.make_folders(&folder)?;
+                    // Looked at now, because one may have appeared since the folder was read, and
+                    // renaming would replace it.
+                    ensure!(
+                        !wanted.try_exists()?,
+                        "there is another file at {}",
+                        wanted.display()
+                    );
                     working::rename(&old, &wanted)?;
                     wanted
                 }
@@ -441,14 +453,15 @@ impl Folder {
                 working::set_writable(&path, held)?;
             }
         }
-        let version = self.version_of(&path, file)?;
-        if let Some(version) = &version
+        let mut version = self.version_of(&path, file)?;
+        if let Some(found) = &version
             && now.identity.is_none()
             && !now.online_only
             && protected(&path)
-        {
             // Shows it as up to date in Explorer, and lets its space be freed later.
-            self.adopt(&path, &file.name, version)?;
+            && !self.adopt(&path, &file.name, found)?
+        {
+            version = None;
         }
         match now.pin {
             PinState::Pinned if now.online_only => {
@@ -485,17 +498,34 @@ impl Folder {
         Ok(versions.iter().find(|v| v.checksum == checksum).cloned())
     }
 
-    /// Lets Windows keep track of a file that was put here by the helper or by hand.
-    fn adopt(&self, path: &Path, name: &str, version: &Version) -> Result<()> {
+    /// Lets Windows keep track of a file that was put here by the helper or by hand. `false` means
+    /// that it turned out to have changes that aren't in the vault.
+    fn adopt(&mut self, path: &Path, name: &str, version: &Version) -> Result<bool> {
         let blob = identity(name, version)?;
-        let mut details = open_details(path, WRITE_DAC)?;
+        let seen = |about: fs::Metadata| Ok::<_, io::Error>((about.len(), about.modified()?));
+        let before = seen(fs::metadata(path)?)?;
+        // Read again, because the remembered checksum goes by size and time, which copying keeps,
+        // and the mark set here lets the content be thrown away.
+        if working::checksum(path)? != version.checksum {
+            self.sums.remove(path);
+            return Ok(false);
+        }
+        // Held only now, and briefly, so that nothing else is kept from the file while it is read.
+        // One that is in use, or was just written, is tried again next time.
+        let Ok(file) = hold(path) else {
+            return Ok(true);
+        };
+        if seen(file.metadata()?)? != before {
+            return Ok(true);
+        }
+        let mut details = Placeholder::from(file);
         if details.state()?.is_none() {
             let options = ConvertOptions::default().blob(blob).mark_in_sync();
             details.convert_to_placeholder(options, None)?;
         } else {
             details.update(UpdateOptions::default().blob(&blob).mark_in_sync(), None)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     fn make_folders(&self, folder: &Path) -> Result<()> {

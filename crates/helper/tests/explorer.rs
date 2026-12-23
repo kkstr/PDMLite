@@ -3,20 +3,28 @@
 #![cfg(windows)]
 
 use std::fs;
+use std::io::Write;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cloud_filter::placeholder::{OpenOptions, UpdateOptions};
+use pdm_helper::explorer::tracked_version;
 use serde_json::json;
 use vault::{Action, Actor, CheckIn, Vault};
 
 /// Windows gives files this mark while their content is not on the computer.
 const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
 
+/// A file to write when the program asks for the history of P.SLDPRT, which is in the middle of
+/// its look at the vault.
+type Meanwhile = Arc<Mutex<Option<PathBuf>>>;
+
 struct Setup {
     dir: PathBuf,
+    meanwhile: Meanwhile,
     program: Option<Child>,
     _runtime: tokio::runtime::Runtime,
 }
@@ -34,10 +42,23 @@ impl Setup {
             .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
             .unwrap();
         let server = format!("http://{}", listener.local_addr().unwrap());
-        let app = pdm_server::app(root);
+        let meanwhile = Meanwhile::default();
+        let hook = meanwhile.clone();
+        let app = pdm_server::app(root).layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                if request.uri().path().ends_with("/P.SLDPRT/versions")
+                    && let Some(path) = hook.lock().unwrap().take()
+                {
+                    fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    fs::write(path, b"my work").unwrap();
+                }
+                next.run(request)
+            },
+        ));
         runtime.spawn(async move { axum::serve(listener, app).await });
         let mut s = Self {
             dir,
+            meanwhile,
             program: None,
             _runtime: runtime,
         };
@@ -319,6 +340,61 @@ fn a_file_partly_here_and_not_in_sync_is_left_alone() {
     });
     assert!(online_only(&p));
     assert_eq!(fs::metadata(&p).unwrap().len(), content.len() as u64);
+}
+
+#[test]
+fn a_file_that_appears_during_a_move_is_not_replaced() {
+    let mut s = Setup::new("appears");
+    s.add("P.SLDPRT", "", b"one");
+    let p = s.path("P.SLDPRT");
+    s.wait("the listing", || p.exists());
+    assert_eq!(fs::read(&p).unwrap(), b"one");
+    s.stop();
+    s.vault()
+        .move_to(&s.actor("PC"), "P.SLDPRT", "Jigs")
+        .unwrap();
+    let new = s.path(r"Jigs\P.SLDPRT");
+    *s.meanwhile.lock().unwrap() = Some(new.clone());
+    fs::remove_file(s.dir.join("helper.log")).unwrap();
+    s.start();
+    // It writes there once it has finished a look at the vault.
+    s.wait("the first look", || {
+        fs::read_to_string(s.dir.join("helper.log")).is_ok_and(|log| !log.is_empty())
+    });
+    assert!(new.exists());
+    assert_eq!(fs::read(&new).unwrap(), b"my work");
+    assert_eq!(fs::read(&p).unwrap(), b"one");
+}
+
+/// Copying keeps the time a file was saved, so a changed file can look untouched.
+#[test]
+fn a_change_that_keeps_size_and_time_is_not_taken_for_the_old_content() {
+    let mut s = Setup::new("same");
+    s.add("P.SLDPRT", "", b"one");
+    let p = s.path("P.SLDPRT");
+    s.wait("the listing", || p.exists());
+    // The same content as an ordinary file, as the helper puts it here.
+    s.stop();
+    working::set_writable(&p, true).unwrap();
+    fs::remove_file(&p).unwrap();
+    fs::write(&p, b"one").unwrap();
+    working::set_writable(&p, false).unwrap();
+    let saved = fs::metadata(&p).unwrap().modified().unwrap();
+    s.start();
+    s.wait("the file to be tracked", || tracked_version(&p) == Some(1));
+    working::set_writable(&p, true).unwrap();
+    let mut file = fs::File::options().write(true).open(&p).unwrap();
+    file.write_all(b"two").unwrap();
+    file.set_modified(saved).unwrap();
+    drop(file);
+    working::set_writable(&p, false).unwrap();
+    s.a_while();
+    // "Free up space" in Explorer.
+    let done = Command::new("attrib").args(["+U", "-P"]).arg(&p).status();
+    assert!(done.unwrap().success());
+    s.a_while();
+    assert!(!online_only(&p), "the changed content was thrown away");
+    assert_eq!(fs::read(&p).unwrap(), b"two");
 }
 
 #[test]
