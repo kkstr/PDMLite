@@ -27,16 +27,18 @@ $env:PDM_HELPER_SETTINGS = Join-Path $temp 'helper.json'
 $started = @()
 try {
     & "$build\pdm.exe" init | Out-Null
-    # The message about the key goes to stderr, which Windows PowerShell would treat as a failure.
-    $ErrorActionPreference = 'Continue'
-    $key = & "$build\pdm.exe" key-add TEST-PC 2>$null
-    $ErrorActionPreference = 'Stop'
+    # Made now, so that no password is ever written down. Both go in through standard input.
+    $password = [Guid]::NewGuid().ToString('N')
+    $password | & "$build\pdm.exe" password-set tester | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'The password was not set.' }
     $log = Join-Path $temp 'server.log'
     $server = Start-Process "$build\pdm-server.exe" '--listen 127.0.0.1:0' -RedirectStandardOutput $log -WindowStyle Hidden -PassThru
     $started += $server
     for ($i = 0; $i -lt 100 -and -not (Select-String 'http://\S+' $log -Quiet); $i++) { Start-Sleep -Milliseconds 100 }
     $address = (Select-String 'http://\S+' $log).Matches[0].Value
-    @{ server = $address; key = $key; folder = $work } | ConvertTo-Json -Compress | & "$build\pdm-helper.exe" setup
+    @{ server = $address; username = 'tester'; password = $password; folder = $work; computer = 'TEST-PC' } |
+        ConvertTo-Json -Compress | & "$build\pdm-helper.exe" setup
+    if ($LASTEXITCODE -ne 0) { throw 'Signing in failed.' }
 
     $result = Join-Path $temp 'result.txt'
     $test = Start-Process $driver "`"$build\pdm-helper.exe`" `"$work`"" -RedirectStandardOutput $result -WindowStyle Hidden -PassThru

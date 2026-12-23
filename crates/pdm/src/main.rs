@@ -4,7 +4,7 @@ mod rotate;
 
 use std::env;
 use std::fs::File;
-use std::io;
+use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 
@@ -131,6 +131,9 @@ enum Command {
     },
     /// Show the change log
     Log,
+    /// Set the username and password to sign in to pdm-server with. Whoever signed in before has
+    /// to do it again. Asks twice, or reads one line if the password is piped in
+    PasswordSet { username: String },
     /// Make a key that lets a computer use the vault through pdm-server
     KeyAdd {
         /// The computer's name, which will hold its check-outs
@@ -418,6 +421,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 );
             }
         }
+        Command::PasswordSet { username } => {
+            vault.set_password(&username, &new_password()?)?;
+            println!("{username} can now sign in with that password");
+        }
         Command::KeyAdd { name, read_only } => {
             let actor = Actor {
                 computer: name,
@@ -434,8 +441,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 } else {
                     "read only"
                 };
+                let made = if key.signed_in {
+                    "signed in"
+                } else {
+                    "key-add"
+                };
                 println!(
-                    "{}  {}  {access}  since {}",
+                    "{}  {}  {access}  {made}  since {}",
                     key.actor.computer, key.actor.user, key.created_at
                 );
             }
@@ -455,6 +467,22 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Never taken from the command line or the environment, where others could see it.
+fn new_password() -> Result<String> {
+    if io::stdin().is_terminal() {
+        let first = rpassword::prompt_password("New password: ")?;
+        if rpassword::prompt_password("The same again: ")? != first {
+            bail!("the two are not the same, so nothing was changed");
+        }
+        return Ok(first);
+    }
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    // Windows programs may put a byte order mark in front of anything they pipe.
+    let line = line.trim_start_matches('\u{feff}');
+    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
 }
 
 /// Doesn't open the vault, because a job must be able to report that the vault can't be opened.

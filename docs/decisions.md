@@ -25,6 +25,8 @@ treated as agreed.
 | 2026-12-23 | The add-in's interface should be like SOLIDWORKS PDM's. | A panel with the assembly's files, their versions and states, a toolbar tab, and dialogs that list every file they touch. |
 | 2026-12-23 | Renaming and moving update the assemblies that use the file, and keep references and history. | Done from SOLIDWORKS or File Explorer, because SOLIDWORKS has to change the paths inside the files. |
 | 2026-12-23 | The Dell OptiPlex 5000 SFF and the TP-Link 16-port switch are bought. | The 5000 SFF replaces the planned OptiPlex 3070 Micro. VaultServer records an i5-12500T processor, 16 GB of memory and one 256 GB drive. |
+| 2026-12-24 | Computers and the web page sign in with a username and password instead of a typed key, for testing purposes. | See [safety](spec.md#safety). The design is Claude's proposal. |
+| 2026-12-24 | The vault in WSL holds only test data, and nothing in it is worth saving. | Nothing has to be moved from it to the Dell. |
 
 ## Found out by testing
 
@@ -88,3 +90,10 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   upgrade first copies the database and the old programs aside and keeps the newest 3, and the server removes temporary files
   left by cut-off uploads once they are a day old.
 - One owner login, optional check-in comments, and revisions 0, 1, 2 set by the system.
+- Details Claude chose for signing in (2026-12-24): keys stay underneath. Signing in makes a key for that computer, and only
+  the key is stored there. The server keeps an Argon2id hash of the password, set with `pdm password-set`, which needs at
+  least 8 characters. Setting it again ends every sign-in, and leaves keys from `pdm key-add` alone. Signing in never
+  replaces such a key. After 5 wrong attempts in a row the server makes everyone wait, from 1 second doubling to at most 30,
+  and checks one password at a time. The web page's key only reads, and Sign out revokes it.
+- Settings refuse to keep a folder with files in it when the server address changes, unless told that the new address leads to
+  the same vault (2026-12-24).

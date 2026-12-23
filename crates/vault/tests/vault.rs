@@ -1314,3 +1314,166 @@ fn old_temporary_files_are_removed_and_nothing_else_is() {
     assert!(incoming.join("folder").join("inside").exists());
     assert!(f.object(&version).exists());
 }
+
+/// Made as the test runs, so that no password is ever written down.
+fn a_password() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+fn refused_sign_in(vault: &Vault, username: &str, password: &str) {
+    let answer = vault.sign_in(username, password, "PC", true);
+    assert!(matches!(answer, Err(Error::SignInRefused)));
+}
+
+fn works(vault: &Vault, key: &str) -> bool {
+    vault.authenticate(key).unwrap().is_some()
+}
+
+#[test]
+fn a_vault_from_before_passwords_keeps_its_keys_and_takes_one() {
+    let f = fixture();
+    let root = f.path("old");
+    fs::create_dir_all(root.join("objects")).unwrap();
+    fs::create_dir(root.join("incoming")).unwrap();
+    let db = Connection::open(root.join("vault.db")).unwrap();
+    for migration in [
+        include_str!("../src/schema_1.sql"),
+        include_str!("../src/schema_2.sql"),
+        include_str!("../src/schema_3.sql"),
+        include_str!("../src/schema_4.sql"),
+        include_str!("../src/schema_5.sql"),
+    ] {
+        db.execute_batch(migration).unwrap();
+    }
+    db.pragma_update(None, "application_id", 0x5044_4D4C)
+        .unwrap();
+    db.pragma_update(None, "user_version", 5).unwrap();
+    let key = "pdm_from_before";
+    let hash = Checksum::of(key.as_bytes()).unwrap().0.to_string();
+    db.execute(
+        "INSERT INTO keys (key_hash, user, computer, can_write) VALUES (?1, 'k', 'PC', 1)",
+        [hash],
+    )
+    .unwrap();
+    drop(db);
+
+    let v = Vault::open(&root).unwrap();
+    assert!(works(&v, key));
+    assert!(!v.keys().unwrap()[0].signed_in);
+    let password = a_password();
+    refused_sign_in(&v, "k", &password);
+    v.set_password("k", &password).unwrap();
+    v.sign_in("k", &password, "LAPTOP", true).unwrap();
+    assert!(works(&v, key));
+}
+
+#[test]
+fn only_the_right_username_and_password_sign_in() {
+    let f = fixture();
+    let v = &f.vault;
+    let password = a_password();
+    assert!(matches!(
+        v.set_password(" k", &password),
+        Err(Error::BadUsername)
+    ));
+    assert!(matches!(
+        v.set_password("k", &password[..7]),
+        Err(Error::BadPassword)
+    ));
+    v.set_password("Owner", &password).unwrap();
+    refused_sign_in(v, "Owner", &a_password());
+    refused_sign_in(v, "someone", &password);
+    refused_sign_in(v, "Owner", "");
+    assert!(v.keys().unwrap().is_empty());
+
+    // The case of the username doesn't matter, and the key gets it as it was set.
+    let signed = v.sign_in("owner", &password, "PC", true).unwrap();
+    let found = v.authenticate(&signed.key).unwrap().unwrap();
+    assert_eq!(
+        (found.actor.user.as_str(), found.actor.computer.as_str()),
+        ("Owner", "PC")
+    );
+    assert!(found.can_write && found.signed_in);
+    let reader = v.sign_in("Owner", &password, "web-1", false).unwrap();
+    assert!(!v.authenticate(&reader.key).unwrap().unwrap().can_write);
+
+    // Only the hash is stored, and each has a salt of its own.
+    let db = Connection::open(f.path("vault").join("vault.db")).unwrap();
+    let stored = || -> String {
+        db.query_row("SELECT password_hash FROM owner", [], |row| row.get(0))
+            .unwrap()
+    };
+    let first = stored();
+    assert!(first.starts_with("$argon2id$") && !first.contains(&password));
+    v.set_password("Owner", &password).unwrap();
+    assert_ne!(stored(), first);
+}
+
+#[test]
+fn signing_in_replaces_only_what_signing_in_made() {
+    let f = fixture();
+    let v = &f.vault;
+    let password = a_password();
+    v.set_password("k", &password).unwrap();
+    let sign_in = |computer| v.sign_in("k", &password, computer, true);
+
+    let by_hand = v.add_key(&pc(), true).unwrap();
+    assert!(matches!(sign_in("PC"), Err(Error::HandMadeKey(computer)) if computer == "PC"));
+    assert!(works(v, &by_hand));
+    assert!(!v.sign_out(&by_hand).unwrap());
+    assert!(works(v, &by_hand));
+
+    let first = sign_in("LAPTOP").unwrap().key;
+    assert!(works(v, &first));
+    // The old key keeps working until the new one has been seen.
+    let second = sign_in("LAPTOP").unwrap().key;
+    assert!(works(v, &first));
+    let third = sign_in("LAPTOP").unwrap().key;
+    assert!(works(v, &first) && !works(v, &second));
+    assert!(works(v, &third));
+    assert!(!works(v, &first) && works(v, &third));
+    assert!(matches!(
+        v.add_key(&laptop(), true),
+        Err(Error::KeyExists(_))
+    ));
+
+    assert!(v.sign_out(&third).unwrap());
+    assert!(!works(v, &third));
+
+    // A new password ends every sign-in, and nothing else.
+    let again = sign_in("LAPTOP").unwrap().key;
+    v.set_password("k", &a_password()).unwrap();
+    assert!(!works(v, &again));
+    assert!(works(v, &by_hand));
+    refused_sign_in(v, "k", &password);
+}
+
+#[test]
+fn a_check_out_stays_with_its_computer_under_a_new_username() {
+    let f = fixture();
+    let v = &f.vault;
+    v.add(&pc(), "P.SLDPRT", &b"one"[..], &comment("")).unwrap();
+    v.check_out(&pc(), "P.SLDPRT").unwrap();
+    let password = a_password();
+    v.set_password("Owner", &password).unwrap();
+    let key = v.sign_in("Owner", &password, "PC", true).unwrap().key;
+    let actor = v.authenticate(&key).unwrap().unwrap().actor;
+    assert_ne!(actor.user, pc().user);
+    let version = v
+        .check_in(&actor, "P.SLDPRT", &b"two"[..], &comment(""))
+        .unwrap();
+    assert_eq!(version.user, "Owner");
+}
+
+#[test]
+fn a_backup_keeps_the_account() {
+    let f = fixture();
+    let password = a_password();
+    f.vault.set_password("k", &password).unwrap();
+    let key = f.vault.sign_in("k", &password, "PC", true).unwrap().key;
+    f.vault.back_up(&f.path("backup")).unwrap();
+    Vault::restore(&f.path("backup"), &f.path("restored")).unwrap();
+    let v = Vault::open(&f.path("restored")).unwrap();
+    assert!(works(&v, &key));
+    v.sign_in("k", &password, "LAPTOP", true).unwrap();
+}

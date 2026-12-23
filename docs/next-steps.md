@@ -30,6 +30,7 @@ spec doesn't say when it should arrive. Its design is still open to change:
 - The API sits under `/api/v1/`. Uploads carry their checksum, which the library already checks.
 - A key belongs to one computer and gives it its name, so a computer can't claim another's check-out. Only a hash of the
   key is stored. Keys are read-only or read-write, which also covers AI agents later.
+- A computer can get its key by signing in with the owner's username and password, which k asked for, for testing.
 - It listens only on the machine itself unless told otherwise. Tailscale can provide the encrypted connection.
 - A retried check-in can't create a second version, because the first one let go of the check-out.
 - The nightly backup and weekly damage check run on timers, and failures show on the web page.
@@ -42,7 +43,8 @@ This is the suggested order, not k's decision.
    turns up.
 2. Install on the Dell with a throwaway vault. The steps are in [VaultServer](https://github.com/kkstr/VaultServer), and
    faults in the installer are fixed here.
-3. Move the vault from WSL to the Dell by backup and restore.
+3. Connect the add-in to the Dell's new, empty vault, with a new vault folder, and switch off the server in WSL. That vault
+   holds only test data, so nothing is moved from it.
 4. Later, when k wants it: connect the nightly backup, and pick a provider for the encrypted cloud copy.
 5. Try the add-in on nested assemblies, several configurations, virtual components and Toolbox parts.
 6. Give AI agents a read-only way in, through the API. Start with what the API already offers.

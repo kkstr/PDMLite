@@ -6,6 +6,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::account::new_key;
 use crate::db::{Db, Tx};
 use crate::error::{Error, IoContext, Result};
 use crate::store::{Store, sync_dir};
@@ -19,7 +20,7 @@ const DATABASE: &str = "vault.db";
 const BACKUP_DATABASE: &str = "backup.db";
 
 pub struct Vault {
-    db: Db,
+    pub(crate) db: Db,
     store: Store,
 }
 
@@ -470,12 +471,7 @@ impl Vault {
 
     /// Makes a key that lets one computer in over the network. This is the only time it is shown.
     pub fn add_key(&self, actor: &Actor, can_write: bool) -> Result<String> {
-        // Two version 4 UUIDs hold 244 random bits from the operating system.
-        let key = format!(
-            "pdm_{}{}",
-            uuid::Uuid::new_v4().simple(),
-            uuid::Uuid::new_v4().simple()
-        );
+        let key = new_key();
         self.db.write(|tx| {
             if tx
                 .keys()?
@@ -484,7 +480,7 @@ impl Vault {
             {
                 return Err(Error::KeyExists(actor.computer.clone()));
             }
-            tx.insert_key(&Checksum::of_bytes(key.as_bytes()), actor, can_write)
+            tx.insert_key(&Self::key_hash(&key), actor, can_write)
         })?;
         Ok(key)
     }
@@ -503,9 +499,21 @@ impl Vault {
 
     /// Who a key belongs to, or `None` if it is wrong or revoked.
     pub fn authenticate(&self, key: &str) -> Result<Option<KeyInfo>> {
+        let hash = Self::key_hash(key);
+        let Some((found, used)) = self.db.read(|tx| tx.key(&hash))? else {
+            return Ok(None);
+        };
+        if !used {
+            // The new key of a sign-in has arrived, so the one it replaces can go.
+            self.db
+                .write(|tx| tx.use_key(&hash, &found.actor.computer))?;
+        }
+        Ok(Some(found))
+    }
+
+    pub(crate) fn key_hash(key: &str) -> Checksum {
         // A plain hash is enough because keys are long and random, unlike passwords.
-        let hash = Checksum::of_bytes(key.as_bytes());
-        self.db.read(|tx| tx.key(&hash))
+        Checksum::of_bytes(key.as_bytes())
     }
 
     /// Re-reads every stored file against its checksum, and checks the database.

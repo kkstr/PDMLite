@@ -85,26 +85,30 @@ the `objects` folder of an earlier backup. Backups stop with an error until that
 ## Server
 
 ```powershell
-pdm key-add LAPTOP              # prints the key once; add --read-only for a key that can't change anything
+pdm password-set NAME           # the username and password to sign in with; asks twice
+pdm key-add LAPTOP              # or a key by hand, printed once; add --read-only for one that can't change anything
 cargo run -p pdm-server         # serves PDM_VAULT on http://127.0.0.1:7300
 ```
 
 It only listens on its own machine unless started with `--listen`. The connection isn't encrypted, so use `--listen`
-only with an address on an encrypted network such as Tailscale. To run it as a
+only with an address on an encrypted network such as Tailscale. Signing in sends the password as it is. To run it as a
 service with timed backups, see [deploy](../deploy/README.md).
 
 ### Web page
 
-Open the server's address in a browser and paste a key. You can browse folders, search, download, and see data cards,
-history and where a version is used. The page can't change anything, so make its key read-only.
+Open the server's address in a browser and sign in. You can browse folders, search, download, and see data cards,
+history and where a version is used. The page can't change anything: its key
+only reads, and **Sign out** revokes it.
 
 ### API
 
 Send the key as `Authorization: Bearer KEY`. It decides which computer a check-out belongs to. Paths start with
-`/api/v1`, except `/health`, which needs no key. Refusals come back as `{"error": "..."}`.
+`/api/v1`, except `/health`, which needs no key, and neither does `POST /api/v1/sign-in`, which is how a key is got. Refusals come back as `{"error": "..."}`.
 
 | Request | Does |
 | --- | --- |
+| `POST /sign-in` with `{"username": "...", "password": "...", "computer": "NAME", "read_only": false}` | Answers with `key`, `user` and `computer`. Refused for a while after wrong attempts |
+| `POST /sign-out` | Revokes the request's own key, if signing in made it |
 | `GET /me` | Who the key belongs to |
 | `GET /files`, `GET /files?deleted=true`, `GET /files?search=TEXT` | Lists files. A search needs every word to appear in the name, folder, part number or latest card |
 | `GET /files/NAME` | Latest version number and who has it checked out |

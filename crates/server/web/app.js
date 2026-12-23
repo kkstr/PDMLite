@@ -9,6 +9,18 @@ const $ = (selector) => document.querySelector(selector);
 const main = $("main");
 const saved = { get key() { return localStorage.getItem("pdm-key"); } };
 
+/// Each browser signs in as a computer of its own, so that signing out ends only its key.
+function browserName() {
+  let name = localStorage.getItem("pdm-computer");
+  if (!name) {
+    // Not randomUUID, which browsers only offer over HTTPS and on the same computer.
+    const bytes = crypto.getRandomValues(new Uint8Array(4));
+    name = "web-" + Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    localStorage.setItem("pdm-computer", name);
+  }
+  return name;
+}
+
 class NeedKey extends Error {}
 
 async function request(path) {
@@ -162,13 +174,13 @@ async function showFile(name, wanted) {
 
 function report(error) {
   if (error instanceof NeedKey) {
-    if (saved.key) $("#message").textContent = "That key doesn't work. It may have been mistyped or revoked.";
+    if (saved.key) $("#message").textContent = "You have been signed out. Sign in again.";
     $("#message").hidden = !saved.key;
     localStorage.removeItem("pdm-key");
     main.replaceChildren();
     $("header").hidden = true;
     $("#sign-in").hidden = false;
-    $("#key").focus();
+    $("#username").focus();
     return;
   }
   $("#message").textContent = error instanceof TypeError ? "The server can't be reached." : error.message;
@@ -218,15 +230,39 @@ $("#search").addEventListener("input", (event) => {
     show();
   }, 200);
 });
-$("#sign-in").addEventListener("submit", (event) => {
+async function signIn() {
+  const request = { username: $("#username").value, password: $("#password").value,
+    computer: browserName(), read_only: true };
+  const response = await fetch("/api/v1/sign-in", { method: "POST", body: JSON.stringify(request) });
+  const reply = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(reply.error || "The server answered with status " + response.status);
+  localStorage.setItem("pdm-key", reply.key);
+  $("#password").value = "";
+}
+
+$("#sign-in").addEventListener("submit", async (event) => {
   event.preventDefault();
-  localStorage.setItem("pdm-key", $("#key").value.trim());
-  $("#key").value = "";
-  show();
+  const button = $("#sign-in button");
+  button.disabled = true;
+  $("#message").hidden = true;
+  try {
+    await signIn();
+    show();
+  } catch (error) {
+    report(error);
+  } finally {
+    button.disabled = false;
+  }
 });
-$("#sign-out").addEventListener("click", () => {
+$("#sign-out").addEventListener("click", async () => {
+  // Forgotten here whatever happens, so that nobody stays signed in by accident.
+  const done = await fetch("/api/v1/sign-out", { method: "POST", headers: { Authorization: "Bearer " + saved.key } })
+    .then((response) => response.ok || response.status === 401, () => false);
   localStorage.removeItem("pdm-key");
-  show();
+  await show();
+  if (!done) {
+    report(new Error(`Signed out here, but the server couldn't be told. To end the key, run: pdm key-revoke ${browserName()}`));
+  }
 });
 window.addEventListener("hashchange", show);
 show();

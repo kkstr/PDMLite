@@ -150,4 +150,5 @@ if [ -n "$PDM_BACKUPS" ]; then
 else
     echo "Backups are OFF. To connect them later: sudo deploy/install.sh --backups FOLDER"
 fi
-echo "Make a key for each computer with: sudo pdmlite key-add NAME"
+echo "To sign in from your computers, set a username and password: sudo pdmlite password-set NAME"
+echo "Scripts get a key of their own instead: sudo pdmlite key-add NAME"

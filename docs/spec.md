@@ -20,7 +20,7 @@ These are guesses for a one-person vault. Change any that don’t suit.
 | Topic | Company guideline | Proposed here |
 | --- | --- | --- |
 | Workflow | 7 states with manager approval | 4 states, no second approver |
-| Accounts | Groups with different rights | One owner login; every record still stores who did it |
+| Accounts | Groups with different rights | One owner, with a username and password; every record still stores who did it |
 | Check-in comment | Required | Prompted for, can be left blank |
 | Revisions | 0, 1, 2, set by the system | Same |
 | File names | No duplicates in the vault | Same, enforced by the server |
@@ -97,7 +97,9 @@ SQLite suits one user. If the vault later serves a team, moving to PostgreSQL wo
 - **Damage:** a scheduled check re-reads stored files against their checksums and reports any mismatch.
 - **Backup:** one command makes a consistent copy of the database and files. A restore is only trusted once an automated test has performed one.
 - **Server unreachable:** checked-out files stay editable locally and are checked in later.
-- **Access:** encrypted connections and a separate key per computer. Away from home, use a VPN rather than exposing the server to the internet. k's notes name Tailscale, with no router ports opened.
+- **Access:** encrypted connections and a separate key per computer. A computer or browser gets its key by signing in with
+  the owner's username and password, or has one made for it with `pdm key-add`. The password is never stored, only a hash of
+  it on the server. Away from home, use a VPN rather than exposing the server to the internet. k's notes name Tailscale, with no router ports opened.
 
 ### Where it runs
 

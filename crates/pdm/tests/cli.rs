@@ -1,6 +1,7 @@
 //! Runs the real program, the way it is used.
 
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::Instant;
@@ -290,4 +291,40 @@ fn jobs_are_recorded_whether_they_work_or_not() {
     fs::write(dir.join("vault/vault.db"), "not a database").unwrap();
     refused(dir, &rotate, "backup failed");
     assert!(record().contains("database"));
+}
+
+#[test]
+fn the_password_is_read_from_standard_input() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    ok(dir, &["init"]);
+    // Made as the test runs, so that no password is ever written down.
+    let password = format!("{:?}", Instant::now()).replace(['\n', '\r'], "");
+    let set = |typed: &str| {
+        let mut child = command(dir, &["password-set", "owner"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(typed.as_bytes()).unwrap();
+        drop(input);
+        child.wait_with_output().unwrap()
+    };
+    let short = set("1234567\n");
+    assert!(String::from_utf8_lossy(&short.stderr).contains("at least 8"));
+    // As Windows PowerShell pipes a line: a mark in front, and two characters at the end.
+    let done = set(&format!("\u{feff}{password}\r\n"));
+    assert!(done.status.success(), "{done:?}");
+    let said = [done.stdout, done.stderr].concat();
+    assert!(!String::from_utf8_lossy(&said).contains(&password));
+
+    let vault = vault::Vault::open(&dir.join("vault")).unwrap();
+    vault.sign_in("owner", &password, "LAPTOP", true).unwrap();
+    let keys = ok(dir, &["key-list"]);
+    assert!(
+        keys.contains("LAPTOP  owner  read and write  signed in"),
+        "{keys}"
+    );
 }

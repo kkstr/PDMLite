@@ -24,6 +24,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_3.sql"),
     include_str!("schema_4.sql"),
     include_str!("schema_5.sql"),
+    include_str!("schema_6.sql"),
 ];
 
 pub(crate) struct Db(Connection);
@@ -538,23 +539,108 @@ impl Tx<'_> {
     /// Keys that still work.
     pub fn keys(&self) -> Result<Vec<KeyInfo>> {
         let mut query = self.0.prepare(
-            "SELECT user, computer, can_write, created_at FROM keys
-             WHERE revoked_at IS NULL ORDER BY computer",
+            "SELECT user, computer, can_write, created_at, signed_in FROM keys
+             WHERE revoked_at IS NULL ORDER BY computer, id",
         )?;
         let rows = query.query_map([], key_info)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn key(&self, hash: &Checksum) -> Result<Option<KeyInfo>> {
+    /// A working key, and whether it has been used before.
+    pub fn key(&self, hash: &Checksum) -> Result<Option<(KeyInfo, bool)>> {
         Ok(self
             .0
             .query_row(
-                "SELECT user, computer, can_write, created_at FROM keys
+                "SELECT user, computer, can_write, created_at, signed_in, used FROM keys
                  WHERE key_hash = ?1 AND revoked_at IS NULL",
                 [hash],
-                key_info,
+                |row| Ok((key_info(row)?, row.get(5)?)),
             )
             .optional()?)
+    }
+
+    /// Notes the first use of a sign-in key, and revokes the sign-in key it takes over from.
+    pub fn use_key(&self, hash: &Checksum, computer: &str) -> Result<()> {
+        // Looked at again, because it may have been revoked meanwhile.
+        if self.key(hash)?.is_none_or(|(_, used)| used) {
+            return Ok(());
+        }
+        self.0.execute(
+            "UPDATE keys SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE computer = ?1 AND revoked_at IS NULL AND signed_in = 1 AND key_hash <> ?2",
+            params![computer, hash],
+        )?;
+        self.0
+            .execute("UPDATE keys SET used = 1 WHERE key_hash = ?1", [hash])?;
+        Ok(())
+    }
+
+    pub fn insert_sign_in_key(
+        &self,
+        hash: &Checksum,
+        actor: &Actor,
+        can_write: bool,
+    ) -> Result<()> {
+        let by_hand: bool = self.0.query_row(
+            "SELECT EXISTS (SELECT 1 FROM keys
+             WHERE computer = ?1 AND revoked_at IS NULL AND signed_in = 0)",
+            [&actor.computer],
+            |row| row.get(0),
+        )?;
+        if by_hand {
+            return Err(Error::HandMadeKey(actor.computer.clone()));
+        }
+        // An earlier sign-in whose key never arrived.
+        self.0.execute(
+            "UPDATE keys SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE computer = ?1 AND revoked_at IS NULL AND used = 0",
+            [&actor.computer],
+        )?;
+        self.0.execute(
+            "INSERT INTO keys (key_hash, user, computer, can_write, signed_in, used)
+             VALUES (?1, ?2, ?3, ?4, 1,
+                 NOT EXISTS (SELECT 1 FROM keys WHERE computer = ?3 AND revoked_at IS NULL))",
+            params![hash, actor.user, actor.computer, can_write],
+        )?;
+        Ok(())
+    }
+
+    /// The owner's username and password hash, if a password has been set.
+    pub fn owner(&self) -> Result<Option<(String, String)>> {
+        Ok(self
+            .0
+            .query_row("SELECT username, password_hash FROM owner", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?)
+    }
+
+    pub fn set_owner(&self, username: &str, password_hash: &str) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO owner (id, username, password_hash) VALUES (1, ?1, ?2)
+             ON CONFLICT (id) DO UPDATE SET username = ?1, password_hash = ?2",
+            [username, password_hash],
+        )?;
+        Ok(())
+    }
+
+    pub fn revoke_signed_in(&self) -> Result<()> {
+        self.0.execute(
+            "UPDATE keys SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE signed_in = 1 AND revoked_at IS NULL",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// Returns whether it was a working key made by signing in.
+    pub fn revoke_signed_in_key(&self, hash: &Checksum) -> Result<bool> {
+        let changed = self.0.execute(
+            "UPDATE keys SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE key_hash = ?1 AND signed_in = 1 AND revoked_at IS NULL",
+            [hash],
+        )?;
+        Ok(changed > 0)
     }
 
     /// Returns whether there was a working key to revoke.
@@ -585,6 +671,7 @@ fn key_info(row: &Row) -> rusqlite::Result<KeyInfo> {
         },
         can_write: row.get(2)?,
         created_at: row.get(3)?,
+        signed_in: row.get(4)?,
     })
 }
 
