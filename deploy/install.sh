@@ -153,8 +153,7 @@ systemctl restart pdmlite.service "${timers[@]}"
 stopped=''
 # Running is not the same as answering, for example when the address isn't there.
 answers() {
-    local try
-    for try in {1..30}; do
+    for _ in {1..30}; do
         [ "$(curl -fsSg --max-time 5 "http://$PDM_LISTEN/health" 2>/dev/null)" != ok ] || return 0
         sleep 1
     done
