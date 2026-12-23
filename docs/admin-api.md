@@ -316,3 +316,26 @@ T5. CheckedDate and ApprovedDate have no box in the format yet. Write them anywa
     "write_approval" for a new content and "update_references" for a parent that got a new version with the same content.
 40. A part released with new content leaves assemblies that were built from the version before it: they can still be released, because the
     vault records which version each was written from (schema 13). Their references stay on the version they were built from.
+
+## Notes from B (PDM Admin)
+
+- PDM Admin changes one's own password with `POST /me/password {old, new}`, so this computer stays signed in. Others' go through
+  `POST /admin/users/ID/password`.
+- Run against a real throwaway server, both without and with `asks` in the workflow: users, groups, variables, import,
+  workflow, history, status. A server without `asks` gets no such controls.
+T7. (Seen in tests, 2026-12-24) A drawing works out a linked weight ("SW-Mass") in the DRAWING's mass unit, not the part's: with a grams drawing template a 1.04 kg part reads "1036.80 kg". k's part, assembly and
+    new drawing templates are all set to kilograms. The add-in must take the weight for the card from SOLIDWORKS' mass properties in kg, never from the text of the property, and at check-in of a drawing warn
+    if its mass unit isn't kilograms while its format shows Weight. KS-Part has no Revision property (KS-Assembly has): the add-in adds missing properties itself.
+T8. k's drawing templates KS-Drawing-A3/A2/A1 now show CheckedDate and ApprovedDate beside the initials, so T5 is out of date. Title box: about 29 capitals fit on one line.
+
+### Actions on transitions, as built in `transition-actions`
+41. A transition has "actions": [{id, name, kind, applies_to, options, name_pattern, enabled, order}]. In PUT /admin/workflow, leaving "actions" out keeps
+    them; [] removes them. A new one has no "id". applies_to left out is all that the kind can do: pdf drawings; stl and step parts and assemblies; dxf_flat and
+    dxf_bend parts; macro all. options: {"quality": "fine"|"coarse"} for stl; {"file": "X.swp", "version": 3, "checksum": "..."} for macro; none otherwise.
+    name_pattern may use {name} {revision} {version} {part_number} {config}. At most 20 actions on a transition.
+42. GET /jobs[?state=waiting|running|done|skipped|failed] -> [{id, file, version, revision, action, state, attempts, message, by, at, computer?, lease_until?}],
+    oldest first. POST /jobs/ID/take answers the job (409 if not waiting). Only the same user and computer may then finish it, within 10 minutes (409 after).
+43. POST /jobs/ID/done: one line {"name": "P_R0.step", "checksum": "..."}, a line break, the bytes. The answer is the export
+    {id, job, file, version, revision, action_id, action_name, kind, name, checksum, size, by, at}. One upload per job.
+    POST /jobs/ID/skipped and /failed take {"message": "..."}; failed goes back to waiting until the third attempt. POST /jobs/ID/again (admin) answers the job.
+44. GET /files/NAME/exports lists exports, newest first; GET /exports/ID/content downloads one.

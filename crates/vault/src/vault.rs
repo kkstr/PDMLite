@@ -618,6 +618,11 @@ impl Vault {
         })
     }
 
+    /// Writes what is stored under a checksum to `to`, checking it on the way.
+    pub fn read_stored(&self, checksum: &Checksum, to: impl Write) -> Result<()> {
+        self.store.read(checksum, to)
+    }
+
     /// Writes a version's content to `to`, checking it on the way. After an error, throw away
     /// whatever was written.
     pub fn read(&self, version: &Version, to: impl Write) -> Result<()> {
@@ -748,7 +753,7 @@ fn undo(tx: &Tx, actor: &Actor, name: &str, force: bool) -> Result<()> {
 }
 
 /// Finds a file by its name, or by a name it had before. Returns the name it has now.
-fn find(tx: &Tx, name: &str) -> Result<(i64, String)> {
+pub(crate) fn find(tx: &Tx, name: &str) -> Result<(i64, String)> {
     match find_present(tx, name) {
         Err(Error::Renamed { current, .. }) => find_present(tx, &current),
         other => other,
@@ -1022,7 +1027,16 @@ pub(crate) fn transition(
     for (variable, value) in &changes {
         tx.insert_log_value(log, *variable, value)?;
     }
-    info(tx, &name)
+    // In the same step as the change itself, so that neither is ever there without the other.
+    let done = info(tx, &name)?;
+    let kind = FileKind::of(&name);
+    for action in &wanted.actions {
+        if action.enabled && action.applies_to.contains(&kind) {
+            let copy = serde_json::to_string(action).map_err(|e| Error::Invalid(e.to_string()))?;
+            tx.insert_job(file, version, done.revision, &copy, actor)?;
+        }
+    }
+    Ok(done)
 }
 
 /// The values a move takes away, as empty ones. Going back to be changed ends the round: a small

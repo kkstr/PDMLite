@@ -20,6 +20,14 @@ const ROUTES: &[(&str, &str, Needs)] = &[
     ("GET", "/files/{name}", R(View)),
     ("GET", "/files/{name}/versions", R(View)),
     ("GET", "/files/{name}/versions/{number}/content", R(View)),
+    ("GET", "/files/{name}/exports", R(View)),
+    ("GET", "/exports/{id}/content", R(View)),
+    ("GET", "/jobs", R(Edit)),
+    ("POST", "/jobs/{id}/take", R(Edit)),
+    ("POST", "/jobs/{id}/done", R(Edit)),
+    ("POST", "/jobs/{id}/skipped", R(Edit)),
+    ("POST", "/jobs/{id}/failed", R(Edit)),
+    ("POST", "/jobs/{id}/again", R(Admin)),
     ("GET", "/files/{name}/versions/{number}/references", R(View)),
     ("GET", "/files/{name}/versions/{number}/where-used", R(View)),
     ("GET", "/files/{name}/versions/{number}/card", R(View)),
@@ -428,11 +436,11 @@ fn a_change_of_state_can_carry_a_comment() {
         200
     );
     workflow["changed"] = json!(2);
-    workflow["transitions"][0]["actions"] = json!([]);
+    workflow["transitions"][0]["timers"] = json!([]);
     let body = workflow.to_string();
     let (status, reply) = s.send(&boss, "PUT", "/admin/workflow", body.as_bytes());
     assert_eq!(status, 400, "{reply}");
-    assert!(reply["error"].as_str().unwrap().contains("actions"));
+    assert!(reply["error"].as_str().unwrap().contains("timers"));
 }
 
 #[test]

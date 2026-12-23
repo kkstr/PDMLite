@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 mod accounts;
+mod actions;
 mod configurations;
 mod fields;
 mod variables;
@@ -38,6 +39,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_11.sql"),
     include_str!("schema_12.sql"),
     include_str!("schema_13.sql"),
+    include_str!("schema_14.sql"),
 ];
 
 /// The migration after which the owner of older vaults becomes a user.
@@ -129,9 +131,12 @@ impl Db {
                 match step {
                     USERS => tx.migrate_owner()?,
                     FOLDERS => tx.migrate_folders()?,
-                    FIELDS => tx.migrate_fields()?,
                     _ => {}
                 }
+            }
+            // Once every table is there, because it saves the workflow as this program knows it.
+            if from <= FIELDS {
+                tx.migrate_fields()?;
             }
             tx.0.pragma_update(None, "user_version", MIGRATIONS.len() as u32)?;
             Ok(())
@@ -856,9 +861,18 @@ impl Tx<'_> {
 
     /// The checksum of every stored file the history needs.
     pub fn checksums(&self) -> Result<Vec<Checksum>> {
-        let mut query = self
-            .0
-            .prepare("SELECT DISTINCT checksum FROM versions ORDER BY checksum")?;
+        // A backup made before there were exports is read as it is.
+        let exports: bool = self.0.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'exports')",
+            [],
+            |row| row.get(0),
+        )?;
+        let sql = if exports {
+            "SELECT checksum FROM versions UNION SELECT checksum FROM exports ORDER BY 1"
+        } else {
+            "SELECT DISTINCT checksum FROM versions ORDER BY checksum"
+        };
+        let mut query = self.0.prepare(sql)?;
         let rows = query.query_map([], |row| row.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }

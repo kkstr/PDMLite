@@ -121,6 +121,8 @@ no more than once a minute.
 | `GET /variables`, `GET /workflow` | The card's variables, and the states and transitions |
 | `GET /files/NAME/transitions`, `POST /files/NAME/transition` | What can be done with a file now, and doing it, with the values it asks for |
 | `POST /transition` | The same for several files in one step, all or none |
+| `GET /jobs`, `POST /jobs/ID/take`, `done`, `skipped`, `failed`, `again` | The work that actions on transitions leave |
+| `GET /files/NAME/exports`, `GET /exports/ID/content` | What that work made |
 | `POST /transition-with-content` | A release that brings new content for some of the files, framed like `/relocate` |
 | `/admin/users`, `/admin/groups`, `/admin/variables`, `/admin/workflow`, `/admin/log` | Administration. The [shared contract](../docs/admin-api.md) has the requests |
 | `GET /files`, `GET /files?deleted=true`, `GET /files?search=TEXT` | Lists files. A search needs every word to appear in the name, folder, part number or latest card |

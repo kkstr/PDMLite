@@ -4,6 +4,7 @@
 //! See `docs/spec.md` for the behaviour this follows.
 
 mod account;
+mod actions;
 mod admin;
 mod card;
 mod checksum;
@@ -24,6 +25,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub use account::{MIN_PASSWORD, SignedIn};
+pub use actions::{
+    ActionInput, ActionKind, Export, Job, JobState, LEASE_MINUTES, MAX_ATTEMPTS, TransitionAction,
+};
 pub use admin::{AdminEntry, Group, GroupInput, Me, NewUser, SignIn, User, UserInput};
 pub use card::CARD_FIELDS;
 pub use checksum::{Checksum, ParseChecksumError};

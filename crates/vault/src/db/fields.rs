@@ -234,6 +234,7 @@ impl Tx<'_> {
             asks,
             comment_required: false,
             not_by_checker: false,
+            actions: Vec::new(),
             order: 0,
             retired: false,
         };

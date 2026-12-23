@@ -74,6 +74,7 @@ impl Server {
         let auth = format!("Bearer {key}");
         let mut response = match method {
             "GET" => agent.get(url).header("Authorization", auth).call(),
+            "PUT" => agent.put(url).header("Authorization", auth).send(body),
             _ => agent.post(url).header("Authorization", auth).send(body),
         }
         .unwrap();
@@ -796,4 +797,42 @@ fn a_release_can_bring_new_content_over_the_network() {
         (&files[0]["state"], &files[0]["latest_version"]),
         (&json!("released"), &json!(2))
     );
+}
+
+#[test]
+fn a_job_is_taken_done_and_fetched_over_the_network() {
+    let s = start();
+    let (_, mut workflow) = s.json("GET", "/workflow", b"");
+    for transition in workflow["transitions"].as_array_mut().unwrap() {
+        if transition["key"] == "check" {
+            transition["actions"] = json!([{"name": "STEP", "kind": "step"}]);
+        }
+    }
+    let input = serde_json::from_value(workflow).unwrap();
+    s.vault().set_workflow(&actor("PC"), &input).unwrap();
+    let header = json!({"checksum": sum(b"p")});
+    s.json("POST", "/files/P.SLDPRT/add", &upload(header, b"p"));
+    let (_, usable) = s.json("GET", "/files/P.SLDPRT/transitions", b"");
+    let id = usable[0]["id"].clone();
+    let body = json!({"transition": id, "values": signed("Checked")}).to_string();
+    s.json("POST", "/files/P.SLDPRT/transition", body.as_bytes());
+
+    let (_, jobs) = s.json("GET", "/jobs?state=waiting", b"");
+    assert_eq!(jobs[0]["action"]["kind"], "step", "{jobs}");
+    let job = jobs[0]["id"].as_i64().unwrap();
+    let (status, taken) = s.json("POST", &format!("/jobs/{job}/take"), b"");
+    assert_eq!(
+        (status, &taken["state"]),
+        (200, &json!("running")),
+        "{taken}"
+    );
+    let header = json!({"name": "P_R0.step", "checksum": sum(b"solid")});
+    let done = format!("/jobs/{job}/done");
+    let (status, export) = s.json("POST", &done, &upload(header, b"solid"));
+    assert_eq!(status, 200, "{export}");
+    let (_, exports) = s.json("GET", "/files/P.SLDPRT/exports", b"");
+    assert_eq!(exports[0]["name"], "P_R0.step");
+    let path = format!("/api/v1/exports/{}/content", export["id"]);
+    let (status, content) = s.send(&s.key, "GET", &path, b"");
+    assert_eq!((status, content.as_slice()), (200, &b"solid"[..]));
 }

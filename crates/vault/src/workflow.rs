@@ -6,6 +6,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::actions::{self, ActionInput, TransitionAction};
 use crate::admin::{check_name_of, rights};
 use crate::db::Tx;
 use crate::error::{Error, Result};
@@ -84,6 +85,8 @@ pub struct Transition {
     pub comment_required: bool,
     /// Refused to whoever checked the file.
     pub not_by_checker: bool,
+    /// What is done to a file that goes this way.
+    pub actions: Vec<TransitionAction>,
     pub order: u32,
     pub retired: bool,
 }
@@ -187,6 +190,9 @@ pub struct TransitionInput {
     pub comment_required: bool,
     #[serde(default)]
     pub not_by_checker: bool,
+    /// Left out, they stay as they are.
+    #[serde(default)]
+    pub actions: Option<Vec<ActionInput>>,
     #[serde(default)]
     pub order: u32,
     #[serde(default)]
@@ -574,6 +580,14 @@ fn resolve(tx: &Tx, old: &Workflow, input: &WorkflowInput) -> Result<Workflow> {
             asks: asks(tx, &t.asks)?,
             comment_required: t.comment_required,
             not_by_checker: t.not_by_checker,
+            actions: {
+                let kept = old.transitions.iter().find(|o| Some(o.id) == t.id);
+                let kept = kept.map_or(&[][..], |o| &o.actions);
+                match &t.actions {
+                    Some(given) => actions::actions(tx, given, kept)?,
+                    None => kept.to_vec(),
+                }
+            },
             order: 0,
             retired: t.retired,
         });

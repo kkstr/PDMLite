@@ -28,7 +28,7 @@ impl Tx<'_> {
             .collect::<rusqlite::Result<_>>()?;
         let mut query = self.0.prepare(
             "SELECT id, key, name, from_state, to_state, effect, position, retired, asks,
-                 comment_required, not_by_checker
+                 comment_required, not_by_checker, actions
              FROM transitions ORDER BY position, id",
         )?;
         let mut transitions = query
@@ -44,6 +44,7 @@ impl Tx<'_> {
                     asks: serde_json::from_str(&row.get::<_, String>(8)?).unwrap_or_default(),
                     comment_required: row.get(9)?,
                     not_by_checker: row.get(10)?,
+                    actions: serde_json::from_str(&row.get::<_, String>(11)?).unwrap_or_default(),
                     order: row.get(6)?,
                     retired: row.get(7)?,
                 })
@@ -106,11 +107,11 @@ impl Tx<'_> {
             self.0.execute(
                 "INSERT INTO transitions
                      (id, key, name, from_state, to_state, effect, position, retired, asks,
-                      comment_required, not_by_checker)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                      comment_required, not_by_checker, actions)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT (id) DO UPDATE SET name = ?3, from_state = ?4, to_state = ?5,
                      effect = ?6, position = ?7, retired = ?8, asks = ?9,
-                     comment_required = ?10, not_by_checker = ?11",
+                     comment_required = ?10, not_by_checker = ?11, actions = ?12",
                 params![
                     t.id,
                     t.key,
@@ -123,6 +124,7 @@ impl Tx<'_> {
                     serde_json::to_string(&t.asks).unwrap_or_else(|_| "[]".into()),
                     t.comment_required,
                     t.not_by_checker,
+                    serde_json::to_string(&t.actions).unwrap_or_else(|_| "[]".into()),
                 ],
             )?;
             for group in &t.groups {

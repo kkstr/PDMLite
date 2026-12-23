@@ -341,7 +341,7 @@ fn a_workflow_is_checked_as_a_whole() {
 
     // What a newer program might add is never taken and ignored.
     let mut newer = current(&v);
-    newer["transitions"][0]["actions"] = json!([]);
+    newer["transitions"][0]["timers"] = json!([]);
     assert!(serde_json::from_value::<WorkflowInput>(newer).is_err());
 }
 

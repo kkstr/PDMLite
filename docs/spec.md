@@ -62,6 +62,9 @@ a file never needs checking out for that.
 - An assembly and its parts can be moved in one step, all or none.
 - A release can bring new content along: the same files with the initials and dates written into them, so that their title
   blocks show them. It is stored as a new version, in the same step. Parents in that step use the new versions.
+- A transition can have actions: save a PDF, STL, STEP or DXF, or run a macro that is a released file in the vault. The change
+  of state leaves a job for each, and is never held up by one. A computer with SOLIDWORKS does the job on a copy and sends the
+  result, which is kept with that version, in backups too.
 
 ### Files and versions
 
