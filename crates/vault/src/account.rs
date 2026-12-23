@@ -1,5 +1,5 @@
-//! The owner's username and password. Signing in with them makes a key for one computer, and
-//! that key is what the computer keeps. The password itself is never stored.
+//! Usernames and passwords. Signing in with them makes a key for one computer, and that key is
+//! what the computer keeps. The passwords themselves are never stored.
 
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
 
@@ -17,12 +17,21 @@ pub struct SignedIn {
     pub actor: Actor,
 }
 
-/// For usernames and computer names, which are shown in the history.
-fn plain_name(name: &str) -> bool {
+/// For the names of users, computers, groups, variables and states, which are shown in the history
+/// and in lists.
+pub(crate) fn plain_name(name: &str) -> bool {
     !name.is_empty()
         && name.trim() == name
         && name.chars().count() <= MAX_NAME
         && !name.chars().any(char::is_control)
+}
+
+/// Refuses a password that is too short or too long, and hashes the rest.
+pub(crate) fn hash_new(password: &str) -> Result<String> {
+    if password.chars().count() < MIN_PASSWORD || password.len() > MAX_PASSWORD_BYTES {
+        return Err(Error::BadPassword);
+    }
+    hash(password)
 }
 
 fn hash(password: &str) -> Result<String> {
@@ -30,25 +39,15 @@ fn hash(password: &str) -> Result<String> {
     Ok(hashed.map_err(|_| Error::Hashing)?.to_string())
 }
 
-impl Vault {
-    /// Sets the one owner's username and password, replacing any there were. Whoever signed in
-    /// with the old ones has to sign in again. Keys from `add_key` keep working.
-    pub fn set_password(&self, username: &str, password: &str) -> Result<()> {
-        if !plain_name(username) {
-            return Err(Error::BadUsername);
-        }
-        if password.chars().count() < MIN_PASSWORD || password.len() > MAX_PASSWORD_BYTES {
-            return Err(Error::BadPassword);
-        }
-        let hash = hash(password)?;
-        self.db.write(|tx| {
-            tx.set_owner(username, &hash)?;
-            tx.revoke_signed_in()
-        })
-    }
+fn verify(password: &str, stored: &str) -> bool {
+    Argon2::default()
+        .verify_password(password.as_bytes(), stored)
+        .is_ok()
+}
 
-    /// Makes a key for a computer. A wrong username, a wrong password and a vault without an
-    /// owner are refused alike, and after the same work.
+impl Vault {
+    /// Makes a key for a computer. A wrong username, a wrong password and a disabled user are
+    /// refused alike, and after the same work.
     pub fn sign_in(
         &self,
         username: &str,
@@ -59,14 +58,11 @@ impl Vault {
         if password.len() > MAX_PASSWORD_BYTES {
             return Err(Error::SignInRefused);
         }
-        let Some((owner, stored)) = self.db.read(|tx| tx.owner())? else {
+        let Some(login) = self.db.read(|tx| tx.login(username))? else {
             hash(password)?;
             return Err(Error::SignInRefused);
         };
-        let right = Argon2::default()
-            .verify_password(password.as_bytes(), stored.as_str())
-            .is_ok();
-        if !right || owner.to_lowercase() != username.to_lowercase() {
+        if !verify(password, &login.password_hash) || !login.enabled {
             return Err(Error::SignInRefused);
         }
         if !plain_name(computer) {
@@ -74,17 +70,48 @@ impl Vault {
         }
         let key = new_key();
         let actor = Actor {
-            user: owner,
+            user: login.username.clone(),
             computer: computer.to_owned(),
         };
         self.db.write(|tx| {
-            // The password may have been changed while this one was being checked.
-            if tx.owner()?.is_none_or(|(_, now)| now != stored) {
+            // The user may have been disabled, or given another password, while this one was
+            // being checked.
+            let now = tx.login_by_id(login.id)?;
+            if now.is_none_or(|now| !now.enabled || now.password_hash != login.password_hash) {
                 return Err(Error::SignInRefused);
             }
-            tx.insert_sign_in_key(&Vault::key_hash(&key), &actor, can_write)
+            tx.insert_sign_in_key(&Vault::key_hash(&key), &actor, login.id, can_write)?;
+            tx.signed_in_now(login.id)
         })?;
         Ok(SignedIn { key, actor })
+    }
+
+    /// Lets a user change their own password, which ends their sign-ins elsewhere. `key` is the
+    /// one they are using, which keeps working. A wrong old password is `SignInRefused`.
+    pub fn change_own_password(&self, user: i64, key: &str, old: &str, new: &str) -> Result<()> {
+        let login = self.db.read(|tx| tx.login_by_id(user))?;
+        let Some(login) = login.filter(|login| login.enabled) else {
+            return Err(Error::SignInRefused);
+        };
+        if old.len() > MAX_PASSWORD_BYTES || !verify(old, &login.password_hash) {
+            return Err(Error::SignInRefused);
+        }
+        let new = hash_new(new)?;
+        let keep = Vault::key_hash(key).to_string();
+        self.db.write(|tx| {
+            let now = tx.login_by_id(user)?;
+            if now.is_none_or(|now| now.password_hash != login.password_hash) {
+                return Err(Error::Changed);
+            }
+            tx.set_password_hash(user, &new)?;
+            tx.touch_user(user)?;
+            tx.revoke_sign_ins(user, None, Some(&keep))?;
+            let actor = Actor {
+                user: login.username.clone(),
+                computer: String::new(),
+            };
+            tx.insert_admin_log(&actor, "changed their own password")
+        })
     }
 
     /// Revokes a key that signing in made. Returns false, and leaves it, for any other.

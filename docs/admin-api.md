@@ -73,3 +73,80 @@ POST /folders/delete {path}: only when empty, 409 otherwise. Names follow the va
   sign-in {username, password, computer?, keep}, sign-out, session -> {signed_in, user, full_name, admin, rights, server, folder},
   api {method, path, body} for /admin, /variables, /workflow, /me and /folders only.
 - A check-out belongs to the user and computer. Another user signed in on the same computer can't check in or undo it.
+
+## Actions on transitions (version 2 of the contract, k asked on 2026-12-24; build AFTER everything above, as a PR of its own)
+k wants macros on workflow states: save as STL, DXF and bend DXF for sheet metal parts, PDF, and so on.
+- An action belongs to a transition: {id, name, kind, applies_to, options, name_pattern, enabled, order}. GET /workflow shows them as "actions" on each
+  transition, and PUT /admin/workflow takes them. By default there are none.
+- kind: "pdf" (drawings, all sheets) | "stl" (parts, assemblies; binary, mm, "fine" or "coarse") | "step" (parts, assemblies) | "dxf_flat" (sheet metal
+  parts: flat outline and cut-outs, no bend lines) | "dxf_bend" (the same with bend lines on a layer of their own) | "macro".
+- "macro": a SOLIDWORKS macro that is itself a file in the vault, in a released state. The action names the file and the exact version, by checksum. It is
+  only set by an administrator and is refused if the checksum differs. No path, no command line, no script text typed in the window.
+- A transition is never held up or undone by an action. In the same database step the server writes one job for each action that fits the file:
+  {id, file, version, revision, action (a copy of it as it was), state: waiting|running|done|skipped|failed, attempts, message, by, at}.
+- GET /jobs?state=waiting (edit), POST /jobs/ID/take -> a lease of 10 minutes for this computer, POST /jobs/ID/done (upload, same shape as a check-in: one JSON
+  line with name and checksum, then the bytes), POST /jobs/ID/skipped {message} (such as "not sheet metal"), POST /jobs/ID/failed {message},
+  POST /jobs/ID/again (admin). A lease that ran out goes back to waiting. After 3 failed attempts it stays failed.
+- What comes out is an "export": kept in the vault store by checksum, tied to file, version, revision and action. Never changed or replaced: doing it again adds
+  a newer one. It is not a vault file, so the rule on unique names, the workflow and check-out don't apply. GET /files/NAME/exports, GET /exports/ID/content.
+  Backups, verify and restore include exports.
+- name_pattern: default "{name}_R{revision}", with {name} {revision} {version} {part_number} {config}. The result goes through the vault's name check.
+- On Windows: jobs run in SOLIDWORKS on a computer that has it, from the add-in while it is open, on a read-only copy of that exact version and its references
+  in a folder of its own, never on the open document or the vault folder. Nothing takes the focus or changes what k has open. One at a time, only when SOLIDWORKS is
+  idle, with a time limit. If SOLIDWORKS isn't running the job waits, and the tray icon says how many wait. SOLIDWORKS isn't started by itself.
+- Exports are shown in the side panel and the web page, with Open and Save a copy, and in File Explorer in a read-only folder "Exports" with the vault's folders in it,
+  holding the latest revision's only.
+- The administration window: actions are edited on the transition, and a page Jobs shows waiting and failed ones with the reason and Try again.
+
+## Changes
+
+From the server side (branch admin-server, PR 31). Each settles something left open, or is the smallest change that keeps it safe.
+
+1. Workflow `from` and `to` are state IDs (integers) in GET. In a PUT, a new state or transition has no `id`, 0 or a negative one;
+   `from`/`to` may name a new state by its negative ID, and may also name any state by its key (string). `key` is optional for new
+   ones (made from the name). Keys of existing ones can't change. `groups` may be left out ([]). A state or transition left out of
+   a PUT is retired, not removed. The array order is the order (`order` comes back 1..n).
+2. The one start state is the first state in the list that isn't retired. It must be editable.
+3. Bodies: POST /admin/groups {name, rights, members?}; PUT /admin/groups/ID {name, rights, members?, changed}. PUT users/variables
+   may send back the whole object as read; extra fields are ignored. POST and PUT answer with the object (PUT /admin/workflow with
+   the workflow, variables/order with the list). DELETE, password and sign-out answer {}. POST /me/password answers {}.
+4. Built-in groups can't be renamed, and the rights of "Administrators" are fixed (their members aren't). DELETE of a group is also
+   409 while a workflow transition names it, or the transition would open to everyone.
+5. A key made with `pdm key-add` belongs to no user. It keeps what it could do before (view and, unless read-only, edit, rename,
+   delete, folders and forced undo check-out) and never gets /admin. Its /me says admin false, full_name "".
+6. Forced undo check-out: your own check-out held on another computer needs only "edit"; someone else's needs "admin".
+7. POST /me/password: a wrong `old` is 403 and counts in the guessing limit (then 429). It ends the user's other sign-ins and keeps
+   the asking one. 409 for a key that belongs to no user.
+8. GET /workflow, /variables, /folders and /files/NAME/transitions need "view". The transition routes need "view" plus membership of
+   one of the transition's groups, or "edit" if it has none.
+9. Card values are not checked against the variable's type, so that an odd property can't block a check-in. Retired variables are
+   still accepted in a card (an old add-in sends all ten).
+10. GET /variables items include `source`. POST /admin/variables {name, type, unit?, values?, applies_to?, required_for_release?,
+    property?, source?}; PUT adds `retired` and `changed`. A renamed variable's earlier names keep meaning it, and are never given
+    to another variable.
+11. A user can't be renamed to, or made as, the name of an existing user (409). Computers list: `last_used` is null until first use.
+
+## Changes from the documents review (decided by the coordinating session, 2026-12-24)
+These win over anything above. Server = branch admin-server, Windows = admin-windows. R1, R3 and R5 go in now because they can't be added to history later.
+
+R1. Comments on state changes. POST /files/NAME/transition {transition, comment?}, up to 1000 characters, also as an optional body on the six old paths. Kept in the log and
+    returned by /log and the file's history, with the names of the transition and both states as they were then. Windows: an optional comment box, never a must.
+R2. Signing out (Windows). Clearing unchanged, closed copies back to online-only is a setting, "Clear copies from this PC when signing out", ON by default. Checked-out,
+    changed, new and open files stay as they are. If files are checked out, list them and ask before signing out. When another user signs in, files the earlier one has
+    checked out become read-only until that user is back; their content is never touched. The program says that the password doesn't protect files already on the disk.
+R3. Configurations. `card` stays as it is. add, check-in and relocate take an optional "configurations": {"NAME": {"VARIABLE": "value"}} and "active_configuration": "NAME";
+    a reference takes an optional "configuration", and the same child may come more than once with different ones, each with its quantity. Kept per version, never changed.
+    GET .../versions/N/card and .../references give them back. Mass and material are read for each configuration. A mass that can't be worked out is left out, never sent empty.
+    Reading other configurations must not switch the one k has open or mark the file as changed: if one can't be read without that, leave it out and say so in the answer.
+    Material keeps today's order: the property first, then the applied material. The panel shows the active configuration only for now.
+R4. Workflow safety. "release" and "keep_revision" need every reference to be in a state of kind "released" at exactly the version used, as today. "keep_revision" is refused for a
+    file never released. An editable state leads to at most one kind of these two. The kind of a state that holds files can't change (409). GET /files/NAME gives "next_revision",
+    the one the file gets when it is next released, for the add-in to write at check-in in place of its test for In Work.
+    New kind "locked": can't be checked out and isn't released, for an approval step that k may add. "release" and "keep_revision" may also start from it, and "none" may lead to it
+    and from it. It isn't used by default. No database CHECK on the list of kinds.
+R5. A former username is never given to someone else, as for files and variables. New history rows also keep the user's ID.
+R6. Folders. Renaming an empty folder in Explorer is a delete and a make. Renaming or moving a folder that holds vault files is put back, with a plain message. Hidden,
+    temporary and ~$ files and folders are never sent to the vault.
+R7. GET /admin/log?before=ID&limit=N (admin), newest first. Windows: a page "History".
+R8. Windows, small: "Drawn By" is filled with the user's full name on a new file if it is empty; the check-in window offers the last ten comments used on this PC.
+    R2 also: copies used by a checked-out file, at any depth, are kept as well, so that a checked-out assembly still opens with all its parts while signed out.

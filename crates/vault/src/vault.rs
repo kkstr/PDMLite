@@ -7,12 +7,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::account::new_key;
+use crate::admin::rights;
 use crate::db::{Db, Tx};
 use crate::error::{Error, IoContext, Result};
 use crate::store::{Store, sync_dir};
 use crate::{
     Action, Actor, Card, CheckIn, Checksum, FileInfo, KeyInfo, LogEntry, Reference, Relocation,
-    Revision, State, UsedVersion, Version, card, name,
+    Revision, Right, State, UsedVersion, Version, card, name,
 };
 
 const DATABASE: &str = "vault.db";
@@ -150,15 +151,25 @@ impl Vault {
 
     /// Lets go of a file without a new version. `force` also releases another computer's hold.
     pub fn undo_check_out(&self, actor: &Actor, name: &str, force: bool) -> Result<()> {
+        self.db.write(|tx| undo(tx, actor, name, force))
+    }
+
+    /// The same for someone who came in with a key. Forcing another user's check-out needs the
+    /// right to administer. A key made by hand may do it, as it always could.
+    pub fn undo_check_out_for(&self, key: &KeyInfo, name: &str, force: bool) -> Result<()> {
         self.db.write(|tx| {
-            let (file, name) = find(tx, name)?;
-            let action = match require_checkout(tx, actor, file, &name) {
-                Ok(()) => "undo_check_out",
-                Err(Error::CheckedOut { .. }) if force => "force_undo_check_out",
-                Err(e) => return Err(e),
-            };
-            tx.delete_checkout(file)?;
-            tx.insert_log(actor, action, file, None)
+            if force && key.user_id.is_some() {
+                let (file, _) = find(tx, name)?;
+                let others = tx
+                    .checkout(file)?
+                    .is_some_and(|held| held.user.to_lowercase() != key.actor.user.to_lowercase());
+                if others && !rights(tx, key)?.contains(&Right::Admin) {
+                    return Err(Error::Forbidden(
+                        "only an administrator can undo someone else's check-out".into(),
+                    ));
+                }
+            }
+            undo(tx, &key.actor, name, force)
         })
     }
 
@@ -505,9 +516,13 @@ impl Vault {
     /// Who a key belongs to, or `None` if it is wrong or revoked.
     pub fn authenticate(&self, key: &str) -> Result<Option<KeyInfo>> {
         let hash = Self::key_hash(key);
-        let Some((found, used)) = self.db.read(|tx| tx.key(&hash))? else {
+        let Some((found, used, note)) = self.db.read(|tx| tx.key(&hash))? else {
             return Ok(None);
         };
+        if note {
+            // Only for the list of signed-in computers, so a full disk mustn't stop downloads.
+            let _ = self.db.write(|tx| tx.note_key_use(&hash));
+        }
         if !used {
             // The new key of a sign-in has arrived, so the one it replaces can go.
             self.db
@@ -541,6 +556,17 @@ impl Vault {
         let db = Db::open_read_only(&database)?;
         copy(&db, &Store::at(backup), to, DATABASE)
     }
+}
+
+fn undo(tx: &Tx, actor: &Actor, name: &str, force: bool) -> Result<()> {
+    let (file, name) = find(tx, name)?;
+    let action = match require_checkout(tx, actor, file, &name) {
+        Ok(()) => "undo_check_out",
+        Err(Error::CheckedOut { .. }) if force => "force_undo_check_out",
+        Err(e) => return Err(e),
+    };
+    tx.delete_checkout(file)?;
+    tx.insert_log(actor, action, file, None)
 }
 
 /// Finds a file by its name, or by a name it had before. Returns the name it has now.
@@ -756,13 +782,25 @@ fn find_version(tx: &Tx, file: i64, name: &str, number: Option<u32>) -> Result<(
 fn require_checkout(tx: &Tx, actor: &Actor, file: i64, name: &str) -> Result<()> {
     match tx.checkout(file)? {
         None => Err(Error::NotCheckedOut(name.to_owned())),
-        Some(held) if held.computer != actor.computer => Err(Error::CheckedOut {
-            name: name.to_owned(),
-            user: held.user,
-            computer: held.computer,
-        }),
+        Some(held)
+            if held.computer != actor.computer || other_user(tx, &held.user, &actor.user)? =>
+        {
+            Err(Error::CheckedOut {
+                name: name.to_owned(),
+                user: held.user,
+                computer: held.computer,
+            })
+        }
         Some(_) => Ok(()),
     }
+}
+
+/// Whether two names are two different users. Names that aren't users, such as those of keys made
+/// by hand, don't count, so for them the computer alone decides.
+fn other_user(tx: &Tx, holder: &str, actor: &str) -> Result<bool> {
+    Ok(holder.to_lowercase() != actor.to_lowercase()
+        && tx.login(holder)?.is_some()
+        && tx.login(actor)?.is_some())
 }
 
 /// Turns reference names into (version row, quantity), refusing anything not in the vault.

@@ -9,13 +9,14 @@ use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
+use axum::handler::Handler;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{MethodRouter, get, post};
+use axum::routing::MethodRouter;
 use axum::{Json, Router};
-use futures_util::TryStreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -23,82 +24,163 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::io::{StreamReader, SyncIoBridge};
 use vault::{
-    Action, Actor, Card, CheckIn, Checksum, Error, FileInfo, KeyInfo, Reference, Relocation, Vault,
-    Version,
+    Action, Actor, Card, CheckIn, Checksum, Error, FileInfo, KeyInfo, Reference, Relocation, Right,
+    Vault, Version,
 };
+
+mod admin;
 
 type Root = Arc<FsPath>;
 
+/// What a request needs, besides a working key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Needs {
+    /// Any key, also one that only reads, which may then even post.
+    Key,
+    /// Any key that can change things.
+    Writer,
+    /// A key that has this right.
+    Right(Right),
+}
+
+/// A request under `/api/v1` that needs a key. It can't be added without saying what it needs.
+struct Route {
+    method: &'static str,
+    path: &'static str,
+    needs: Needs,
+    handler: MethodRouter<Root>,
+}
+
+macro_rules! route_of {
+    ($name:ident, $method:literal) => {
+        fn $name<H, T>(path: &'static str, needs: Needs, handler: H) -> Route
+        where
+            H: Handler<T, Root>,
+            T: 'static,
+        {
+            Route {
+                method: $method,
+                path,
+                needs,
+                handler: axum::routing::$name(handler),
+            }
+        }
+    };
+}
+route_of!(get, "GET");
+route_of!(post, "POST");
+route_of!(put, "PUT");
+route_of!(delete, "DELETE");
+
+/// Every request that needs a key, and what else it needs.
+fn table(guessing: Arc<Mutex<Guessing>>) -> Vec<Route> {
+    use Needs::{Key, Writer};
+    let view = Needs::Right(Right::View);
+    let edit = Needs::Right(Right::Edit);
+    let rename = Needs::Right(Right::Rename);
+    let remove = Needs::Right(Right::Delete);
+    let admin = Needs::Right(Right::Admin);
+    let state = |path, action| Route {
+        method: "POST",
+        path,
+        needs: edit,
+        handler: change_state(action),
+    };
+    vec![
+        get("/me", Key, me),
+        post("/me/password", Writer, move |key, root, headers, body| {
+            own_password(guessing.clone(), key, root, headers, body)
+        }),
+        post("/sign-out", Key, sign_out),
+        get("/warnings", view, warnings),
+        get("/files", view, files),
+        get("/files/{name}", view, file),
+        get("/files/{name}/versions", view, versions),
+        get("/files/{name}/versions/{number}/content", view, content),
+        get(
+            "/files/{name}/versions/{number}/references",
+            view,
+            references,
+        ),
+        get(
+            "/files/{name}/versions/{number}/where-used",
+            view,
+            where_used,
+        ),
+        get("/files/{name}/versions/{number}/card", view, card),
+        get("/files/{name}/revisions", view, revisions),
+        get("/files/{name}/used-by", view, used_by),
+        get("/log", view, log),
+        post("/files/{name}/add", edit, add),
+        post("/files/{name}/check-out", edit, check_out),
+        post("/files/{name}/check-in", edit, check_in),
+        post("/files/{name}/undo-check-out", edit, undo_check_out),
+        post("/files/{name}/delete", remove, delete_file),
+        post("/files/{name}/recover", remove, recover),
+        post("/files/{name}/move", rename, move_to),
+        post("/relocate", rename, relocate),
+        state("/files/{name}/release", Action::Release),
+        state("/files/{name}/new-revision", Action::NewRevision),
+        state("/files/{name}/minor-edit", Action::MinorEdit),
+        state("/files/{name}/finish-minor-edit", Action::FinishMinorEdit),
+        state("/files/{name}/retire", Action::Retire),
+        state("/files/{name}/reinstate", Action::Reinstate),
+        get("/admin/users", admin, admin::users),
+        post("/admin/users", admin, admin::add_user),
+        put("/admin/users/{id}", admin, admin::change_user),
+        post("/admin/users/{id}/password", admin, admin::set_password),
+        get("/admin/users/{id}/computers", admin, admin::computers),
+        post("/admin/users/{id}/sign-out", admin, admin::sign_out),
+        get("/admin/groups", admin, admin::groups),
+        post("/admin/groups", admin, admin::add_group),
+        put("/admin/groups/{id}", admin, admin::change_group),
+        delete("/admin/groups/{id}", admin, admin::delete_group),
+    ]
+}
+
+/// The method, path and requirement of every request that needs a key.
+pub fn routes() -> Vec<(&'static str, &'static str, Needs)> {
+    let table = table(Arc::default());
+    table
+        .into_iter()
+        .map(|route| (route.method, route.path, route.needs))
+        .collect()
+}
+
 pub fn app(vault: PathBuf) -> Router {
     let root = Root::from(vault);
-    // Every route up to the layers below needs a key, whatever its handler asks for.
-    let api = Router::new()
-        .route("/me", get(me))
-        .route("/warnings", get(warnings))
-        .route("/files", get(files))
-        .route("/files/{name}", get(file))
-        .route("/files/{name}/versions", get(versions))
-        .route("/files/{name}/versions/{number}/content", get(content))
-        .route(
-            "/files/{name}/versions/{number}/references",
-            get(references),
-        )
-        .route(
-            "/files/{name}/versions/{number}/where-used",
-            get(where_used),
-        )
-        .route("/files/{name}/add", post(add))
-        .route("/files/{name}/check-out", post(check_out))
-        .route("/files/{name}/check-in", post(check_in))
-        .route("/files/{name}/undo-check-out", post(undo_check_out))
-        .route("/files/{name}/delete", post(delete))
-        .route("/files/{name}/recover", post(recover))
-        .route("/files/{name}/versions/{number}/card", get(card))
-        .route("/files/{name}/revisions", get(revisions))
-        .route("/files/{name}/move", post(move_to))
-        .route("/files/{name}/release", change_state(Action::Release))
-        .route(
-            "/files/{name}/new-revision",
-            change_state(Action::NewRevision),
-        )
-        .route("/files/{name}/minor-edit", change_state(Action::MinorEdit))
-        .route(
-            "/files/{name}/finish-minor-edit",
-            change_state(Action::FinishMinorEdit),
-        )
-        .route("/files/{name}/retire", change_state(Action::Retire))
-        .route("/files/{name}/reinstate", change_state(Action::Reinstate))
-        .route("/files/{name}/used-by", get(used_by))
-        .route("/relocate", post(relocate))
-        .route("/log", get(log))
-        .route_layer(middleware::from_fn(refuse_read_only_changes))
-        // Below that layer, so that a read-only key can give itself up.
-        .route("/sign-out", post(sign_out))
-        .route_layer(middleware::from_fn_with_state(root.clone(), require_key));
-    // The one request without a key, added after the layer that asks for one.
     let guessing = Arc::new(Mutex::new(Guessing::default()));
+    let mut api = Router::new();
+    for route in table(guessing.clone()) {
+        let check = middleware::from_fn_with_state((root.clone(), route.needs), allow);
+        api = api.route(route.path, route.handler.route_layer(check));
+    }
+    let api = api.route_layer(middleware::from_fn_with_state(root.clone(), require_key));
+    // The one request without a key, added after the layer that asks for one.
     let api = api.route(
         "/sign-in",
-        post(move |State(root): State<Root>, body: Bytes| sign_in(guessing, root, body))
-            .layer(DefaultBodyLimit::max(MAX_SIGN_IN)),
+        axum::routing::post(move |State(root): State<Root>, body: Bytes| {
+            sign_in(guessing, root, body)
+        })
+        .layer(DefaultBodyLimit::max(MAX_SIGN_IN)),
     );
     Router::new()
         .route(
             "/",
-            get(|| page("text/html", include_str!("../web/index.html"))),
+            axum::routing::get(|| page("text/html", include_str!("../web/index.html"))),
         )
         .route(
             "/app.js",
-            get(|| page("text/javascript", include_str!("../web/app.js"))),
+            axum::routing::get(|| page("text/javascript", include_str!("../web/app.js"))),
         )
         .route(
             "/style.css",
-            get(|| page("text/css", include_str!("../web/style.css"))),
+            axum::routing::get(|| page("text/css", include_str!("../web/style.css"))),
         )
         .route("/health", {
             // Needs no key, so what it writes must not depend on how often it is asked.
             let stored = Arc::new(Mutex::new(None));
-            get(move |State(root): State<Root>| health(stored, root))
+            axum::routing::get(move |State(root): State<Root>| health(stored, root))
         })
         .nest("/api/v1", api)
         .with_state(root)
@@ -118,7 +200,10 @@ impl IntoResponse for Failure {
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
         let status = match error {
-            Error::NoSuchFile(_) | Error::NoSuchVersion { .. } => StatusCode::NOT_FOUND,
+            Error::NoSuchFile(_) | Error::NoSuchVersion { .. } | Error::NotFound(_) => {
+                StatusCode::NOT_FOUND
+            }
+            Error::Forbidden(_) => StatusCode::FORBIDDEN,
             // Not 401, which would tell a client that its key is wrong.
             Error::SignInRefused => StatusCode::FORBIDDEN,
             Error::InvalidName { .. }
@@ -131,6 +216,9 @@ impl From<Error> for Failure {
             | Error::ListedTwice(_)
             | Error::BadComputer
             | Error::TypeChanged(_)
+            | Error::BadUsername
+            | Error::BadPassword
+            | Error::Invalid(_)
             | Error::ChecksumMismatch { .. } => StatusCode::BAD_REQUEST,
             Error::NameTaken(_)
             | Error::Renamed { .. }
@@ -146,7 +234,10 @@ impl From<Error> for Failure {
             | Error::EverReleased(_)
             | Error::HandMadeKey(_)
             | Error::StillUsed { .. }
-            | Error::MixedVersions { .. } => StatusCode::CONFLICT,
+            | Error::MixedVersions { .. }
+            | Error::Conflict(_)
+            | Error::Changed
+            | Error::LastAdministrator => StatusCode::CONFLICT,
             _ => {
                 eprintln!("error: {error}");
                 StatusCode::INTERNAL_SERVER_ERROR
@@ -196,23 +287,50 @@ async fn require_key(
     Ok(next.run(request).await)
 }
 
-/// Decided here, once, so that a new request type can't forget it.
-async fn refuse_read_only_changes(request: Request, next: Next) -> Result<Response, Failure> {
-    let can_write = request
+/// Refuses what the key may not do. Decided here, once, from the table of requests.
+async fn allow(
+    State((root, needs)): State<(Root, Needs)>,
+    request: Request,
+    next: Next,
+) -> Result<Response, Failure> {
+    let key = request
         .extensions()
         .get::<KeyInfo>()
-        .is_some_and(|k| k.can_write);
-    if !can_write && request.method() != Method::GET && request.method() != Method::HEAD {
-        return Err(Failure(
-            StatusCode::FORBIDDEN,
-            "this key can only read".into(),
-        ));
+        .cloned()
+        .ok_or_else(unknown_key)?;
+    let reads = request.method() == Method::GET || request.method() == Method::HEAD;
+    let refusal = if !key.can_write && !reads && needs != Needs::Key {
+        Some("this key can only read".to_owned())
+    } else if let Needs::Right(right) = needs {
+        let rights = with_vault(root, move |vault| Ok(vault.rights(&key)?)).await?;
+        (!rights.contains(&right))
+            .then(|| format!("you don't have the right to do this; it needs \"{right}\""))
+    } else {
+        None
+    };
+    if let Some(refusal) = refusal {
+        // Closing the connection on a sender who is still busy would lose them the reason.
+        let mut body = request.into_body().into_data_stream();
+        while body.next().await.is_some_and(|piece| piece.is_ok()) {}
+        return Err(Failure(StatusCode::FORBIDDEN, refusal));
     }
     Ok(next.run(request).await)
 }
 
 /// Whoever the request's key belongs to, as found by `require_key`.
 struct Caller(Actor);
+
+/// The same, with all that is known about the key.
+struct Key(KeyInfo);
+
+impl FromRequestParts<Root> for Key {
+    type Rejection = Failure;
+
+    async fn from_request_parts(parts: &mut Parts, _: &Root) -> Result<Self, Failure> {
+        let key = parts.extensions.get::<KeyInfo>().ok_or_else(unknown_key)?;
+        Ok(Self(key.clone()))
+    }
+}
 
 impl FromRequestParts<Root> for Caller {
     type Rejection = Failure;
@@ -246,6 +364,78 @@ impl Guessing {
     }
 }
 
+/// Runs a check of a password, one at a time and more slowly after wrong ones.
+async fn guarded<T: Send + 'static>(
+    guessing: Arc<Mutex<Guessing>>,
+    root: Root,
+    check: impl FnOnce(&Vault) -> vault::Result<T> + Send + 'static,
+) -> Result<T, Failure> {
+    let too_many = |message: String| Failure(StatusCode::TOO_MANY_REQUESTS, message);
+    // One at a time, because checking a password takes a fair amount of memory.
+    let mut guessing = guessing
+        .try_lock_owned()
+        .map_err(|_| too_many("another sign-in is being checked; try again in a moment".into()))?;
+    let now = Instant::now();
+    if let Some(wait) = guessing
+        .wait_until
+        .and_then(|t| t.checked_duration_since(now))
+    {
+        let seconds = wait.as_secs() + 1;
+        return Err(too_many(format!(
+            "too many wrong sign-ins; try again in {seconds} s"
+        )));
+    }
+    // The guard goes along, so that hanging up neither lets the next one in early nor goes
+    // uncounted.
+    with_vault(root, move |vault| {
+        let result = check(vault);
+        match &result {
+            Err(Error::SignInRefused) => guessing.wrong(),
+            _ => *guessing = Guessing::default(),
+        }
+        Ok(result?)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct NewPassword {
+    old: String,
+    new: String,
+}
+
+async fn own_password(
+    guessing: Arc<Mutex<Guessing>>,
+    Key(key): Key,
+    State(root): State<Root>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Reply<Done> {
+    let request: NewPassword = from_json(&body)?;
+    let used = bearer(&headers).ok_or_else(unknown_key)?.to_owned();
+    let Some(user) = key.user_id else {
+        return Err(Failure(
+            StatusCode::CONFLICT,
+            "this key belongs to no user, so it has no password".into(),
+        ));
+    };
+    guarded(guessing, root, move |vault| {
+        vault.change_own_password(user, &used, &request.old, &request.new)
+    })
+    .await
+    .map_err(|Failure(status, message)| match status {
+        StatusCode::FORBIDDEN => Failure(status, "the old password is not right".into()),
+        _ => Failure(status, message),
+    })?;
+    Ok(Json(Done {}))
+}
+
+/// Said in fixed words, because what the parser says can quote a password.
+fn from_json<T: DeserializeOwned>(body: &[u8]) -> Result<T, Failure> {
+    serde_json::from_slice(body)
+        .map_err(|_| Failure(StatusCode::BAD_REQUEST, "the request is not right".into()))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SignIn {
@@ -274,35 +464,13 @@ async fn sign_in(
             "the sign-in request is not right".into(),
         )
     })?;
-    let too_many = |message: String| Failure(StatusCode::TOO_MANY_REQUESTS, message);
-    // One at a time, because checking a password takes a fair amount of memory.
-    let mut guessing = guessing
-        .try_lock_owned()
-        .map_err(|_| too_many("another sign-in is being checked; try again in a moment".into()))?;
-    let now = Instant::now();
-    if let Some(wait) = guessing
-        .wait_until
-        .and_then(|t| t.checked_duration_since(now))
-    {
-        let seconds = wait.as_secs() + 1;
-        return Err(too_many(format!(
-            "too many wrong sign-ins; try again in {seconds} s"
-        )));
-    }
-    // The guard goes along, so that hanging up neither lets the next one in early nor goes
-    // uncounted.
-    let signed = with_vault(root, move |vault| {
-        let result = vault.sign_in(
+    let signed = guarded(guessing, root, move |vault| {
+        vault.sign_in(
             &request.username,
             &request.password,
             &request.computer,
             !request.read_only,
-        );
-        match &result {
-            Err(Error::SignInRefused) => guessing.wrong(),
-            _ => *guessing = Guessing::default(),
-        }
-        Ok(result?)
+        )
     })
     .await?;
     let reply = SignedIn {
@@ -389,9 +557,10 @@ async fn warnings(_: Caller, State(root): State<Root>) -> Reply<Vec<String>> {
     Ok(Json(warnings))
 }
 
-/// Who the key belongs to, so that a client can tell which check-outs are its own.
-async fn me(Caller(actor): Caller) -> Json<Actor> {
-    Json(actor)
+/// Who the key belongs to, so that a client can tell which check-outs are its own, and what it
+/// may do, so that a client can hide the rest.
+async fn me(Key(key): Key, State(root): State<Root>) -> Reply<vault::Me> {
+    with_vault(root, move |vault| Ok(Json(vault.me(&key)?))).await
 }
 
 #[derive(Deserialize)]
@@ -655,19 +824,19 @@ struct UndoQuery {
 struct Done {}
 
 async fn undo_check_out(
-    Caller(actor): Caller,
+    Key(key): Key,
     State(root): State<Root>,
     Path(name): Path<String>,
     Query(query): Query<UndoQuery>,
 ) -> Reply<Done> {
     with_vault(root, move |vault| {
-        vault.undo_check_out(&actor, &name, query.force)?;
+        vault.undo_check_out_for(&key, &name, query.force)?;
         Ok(Json(Done {}))
     })
     .await
 }
 
-async fn delete(
+async fn delete_file(
     Caller(actor): Caller,
     State(root): State<Root>,
     Path(name): Path<String>,
@@ -711,7 +880,7 @@ async fn revisions(
 }
 
 fn change_state(action: Action) -> MethodRouter<Root> {
-    post(
+    axum::routing::post(
         move |Caller(actor): Caller, State(root): State<Root>, Path(name): Path<String>| async move {
             with_vault(root, move |vault| {
                 Ok(Json(vault.change_state(&actor, &name, action)?))

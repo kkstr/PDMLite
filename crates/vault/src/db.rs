@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
+mod accounts;
+
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
@@ -25,7 +27,11 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_4.sql"),
     include_str!("schema_5.sql"),
     include_str!("schema_6.sql"),
+    include_str!("schema_7.sql"),
 ];
+
+/// The migration after which the owner of older vaults becomes a user.
+const USERS: usize = 6;
 
 pub(crate) struct Db(Connection);
 
@@ -93,8 +99,11 @@ impl Db {
         self.write(|tx| {
             // Read again now that no other program can be migrating at the same time.
             let from = self.schema_version()? as usize;
-            for migration in &MIGRATIONS[from..] {
+            for (step, migration) in MIGRATIONS.iter().enumerate().skip(from) {
                 tx.0.execute_batch(migration)?;
+                if step == USERS {
+                    tx.migrate_owner()?;
+                }
             }
             tx.0.pragma_update(None, "user_version", MIGRATIONS.len() as u32)?;
             Ok(())
@@ -164,6 +173,13 @@ const FILES: &str = "
            (SELECT group_concat(n.name, '/') FROM former_names n
             WHERE n.file_id = f.id AND n.name_key <> f.name_key)
     FROM files f LEFT JOIN checkouts c ON c.file_id = f.id";
+
+/// A renamed user's keys show the new name.
+const KEYS: &str = "
+    SELECT coalesce(u.username, k.user), k.computer, k.can_write, k.created_at, k.signed_in,
+        k.user_id, k.used,
+        k.last_used IS NULL OR k.last_used < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-60 seconds')
+    FROM keys k LEFT JOIN users u ON u.id = k.user_id";
 
 impl Tx<'_> {
     /// Finds a file by its name key, deleted or not, returning its row ID.
@@ -267,9 +283,16 @@ impl Tx<'_> {
         actor: &Actor,
     ) -> Result<()> {
         self.0.execute(
-            "INSERT INTO revisions (file_id, revision, version_id, user, computer)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![file, revision, version, actor.user, actor.computer],
+            "INSERT INTO revisions (file_id, revision, version_id, user, computer, user_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                file,
+                revision,
+                version,
+                actor.user,
+                actor.computer,
+                self.user_id(&actor.user)?
+            ],
         )?;
         Ok(())
     }
@@ -346,8 +369,9 @@ impl Tx<'_> {
         actor: &Actor,
     ) -> Result<i64> {
         self.0.execute(
-            "INSERT INTO versions (file_id, number, checksum, size, comment, user, computer)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO versions
+                 (file_id, number, checksum, size, comment, user, computer, user_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 file,
                 number,
@@ -355,7 +379,8 @@ impl Tx<'_> {
                 size as i64,
                 comment,
                 actor.user,
-                actor.computer
+                actor.computer,
+                self.user_id(&actor.user)?
             ],
         )?;
         Ok(self.0.last_insert_rowid())
@@ -469,8 +494,8 @@ impl Tx<'_> {
 
     pub fn insert_checkout(&self, file: i64, actor: &Actor) -> Result<()> {
         self.0.execute(
-            "INSERT INTO checkouts (file_id, user, computer) VALUES (?1, ?2, ?3)",
-            params![file, actor.user, actor.computer],
+            "INSERT INTO checkouts (file_id, user, computer, user_id) VALUES (?1, ?2, ?3, ?4)",
+            params![file, actor.user, actor.computer, self.user_id(&actor.user)?],
         )?;
         Ok(())
     }
@@ -489,9 +514,16 @@ impl Tx<'_> {
         version: Option<i64>,
     ) -> Result<()> {
         self.0.execute(
-            "INSERT INTO log (user, computer, action, file_id, version_id)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![actor.user, actor.computer, action, file, version],
+            "INSERT INTO log (user, computer, action, file_id, version_id, user_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                actor.user,
+                actor.computer,
+                action,
+                file,
+                version,
+                self.user_id(&actor.user)?
+            ],
         )?;
         Ok(())
     }
@@ -499,8 +531,16 @@ impl Tx<'_> {
     /// Logs a rename or a move. `was` is the name or folder that the file had before.
     pub fn insert_log_was(&self, actor: &Actor, action: &str, file: i64, was: &str) -> Result<()> {
         self.0.execute(
-            "INSERT INTO log (user, computer, action, file_id, was) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![actor.user, actor.computer, action, file, was],
+            "INSERT INTO log (user, computer, action, file_id, was, user_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                actor.user,
+                actor.computer,
+                action,
+                file,
+                was,
+                self.user_id(&actor.user)?
+            ],
         )?;
         Ok(())
     }
@@ -538,31 +578,38 @@ impl Tx<'_> {
 
     /// Keys that still work.
     pub fn keys(&self) -> Result<Vec<KeyInfo>> {
-        let mut query = self.0.prepare(
-            "SELECT user, computer, can_write, created_at, signed_in FROM keys
-             WHERE revoked_at IS NULL ORDER BY computer, id",
-        )?;
+        let mut query = self.0.prepare(&format!(
+            "{KEYS} WHERE k.revoked_at IS NULL ORDER BY k.computer, k.id"
+        ))?;
         let rows = query.query_map([], key_info)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// A working key, and whether it has been used before.
-    pub fn key(&self, hash: &Checksum) -> Result<Option<(KeyInfo, bool)>> {
+    /// A working key, whether it has been used before, and whether it is time to note its use.
+    pub fn key(&self, hash: &Checksum) -> Result<Option<(KeyInfo, bool, bool)>> {
         Ok(self
             .0
             .query_row(
-                "SELECT user, computer, can_write, created_at, signed_in, used FROM keys
-                 WHERE key_hash = ?1 AND revoked_at IS NULL",
+                &format!("{KEYS} WHERE k.key_hash = ?1 AND k.revoked_at IS NULL"),
                 [hash],
-                |row| Ok((key_info(row)?, row.get(5)?)),
+                |row| Ok((key_info(row)?, row.get(6)?, row.get(7)?)),
             )
             .optional()?)
+    }
+
+    /// To the minute, so that not every request has to write.
+    pub fn note_key_use(&self, hash: &Checksum) -> Result<()> {
+        self.0.execute(
+            "UPDATE keys SET last_used = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE key_hash = ?1",
+            [hash],
+        )?;
+        Ok(())
     }
 
     /// Notes the first use of a sign-in key, and revokes the sign-in key it takes over from.
     pub fn use_key(&self, hash: &Checksum, computer: &str) -> Result<()> {
         // Looked at again, because it may have been revoked meanwhile.
-        if self.key(hash)?.is_none_or(|(_, used)| used) {
+        if self.key(hash)?.is_none_or(|(_, used, _)| used) {
             return Ok(());
         }
         self.0.execute(
@@ -579,6 +626,7 @@ impl Tx<'_> {
         &self,
         hash: &Checksum,
         actor: &Actor,
+        user: i64,
         can_write: bool,
     ) -> Result<()> {
         let by_hand: bool = self.0.query_row(
@@ -597,38 +645,10 @@ impl Tx<'_> {
             [&actor.computer],
         )?;
         self.0.execute(
-            "INSERT INTO keys (key_hash, user, computer, can_write, signed_in, used)
+            "INSERT INTO keys (key_hash, user, computer, can_write, signed_in, used, user_id)
              VALUES (?1, ?2, ?3, ?4, 1,
-                 NOT EXISTS (SELECT 1 FROM keys WHERE computer = ?3 AND revoked_at IS NULL))",
-            params![hash, actor.user, actor.computer, can_write],
-        )?;
-        Ok(())
-    }
-
-    /// The owner's username and password hash, if a password has been set.
-    pub fn owner(&self) -> Result<Option<(String, String)>> {
-        Ok(self
-            .0
-            .query_row("SELECT username, password_hash FROM owner", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
-            .optional()?)
-    }
-
-    pub fn set_owner(&self, username: &str, password_hash: &str) -> Result<()> {
-        self.0.execute(
-            "INSERT INTO owner (id, username, password_hash) VALUES (1, ?1, ?2)
-             ON CONFLICT (id) DO UPDATE SET username = ?1, password_hash = ?2",
-            [username, password_hash],
-        )?;
-        Ok(())
-    }
-
-    pub fn revoke_signed_in(&self) -> Result<()> {
-        self.0.execute(
-            "UPDATE keys SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-             WHERE signed_in = 1 AND revoked_at IS NULL",
-            [],
+                 NOT EXISTS (SELECT 1 FROM keys WHERE computer = ?3 AND revoked_at IS NULL), ?5)",
+            params![hash, actor.user, actor.computer, can_write, user],
         )?;
         Ok(())
     }
@@ -672,6 +692,7 @@ fn key_info(row: &Row) -> rusqlite::Result<KeyInfo> {
         can_write: row.get(2)?,
         created_at: row.get(3)?,
         signed_in: row.get(4)?,
+        user_id: row.get(5)?,
     })
 }
 

@@ -4,12 +4,14 @@
 //! See `docs/spec.md` for the behaviour this follows.
 
 mod account;
+mod admin;
 mod card;
 mod checksum;
 mod db;
 mod error;
 pub mod jobs;
 mod name;
+mod rights;
 mod store;
 mod vault;
 mod workflow;
@@ -19,11 +21,13 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub use account::{MIN_PASSWORD, SignedIn};
+pub use admin::{AdminEntry, Group, GroupInput, Me, NewUser, SignIn, User, UserInput};
 pub use card::CARD_FIELDS;
 pub use checksum::{Checksum, ParseChecksumError};
 pub use error::{Error, Result};
 /// Whether a file or folder name can be used. Programs that get names from a server check them again.
 pub use name::check as check_name;
+pub use rights::{Right, Rights};
 pub use vault::{Health, Vault};
 pub use workflow::{Action, State};
 
@@ -158,6 +162,8 @@ pub struct KeyInfo {
     pub created_at: String,
     /// Made by signing in with the password, and not with `add_key`.
     pub signed_in: bool,
+    /// The user who signed in. Keys made with `add_key` belong to no user.
+    pub user_id: Option<i64>,
 }
 
 /// A permanent record that a version was released.

@@ -99,6 +99,22 @@ pub enum Error {
     #[error("\"{0}\" has no key")]
     NoSuchKey(String),
 
+    /// A request that can't be right, in a plain sentence.
+    #[error("{0}")]
+    Invalid(String),
+    /// A request that clashes with what is there.
+    #[error("{0}")]
+    Conflict(String),
+    #[error("{0}")]
+    NotFound(String),
+    /// The user doesn't have the right.
+    #[error("{0}")]
+    Forbidden(String),
+    #[error("someone else changed it meanwhile; read it again")]
+    Changed,
+    #[error("there has to be at least one enabled administrator who can sign in")]
+    LastAdministrator,
+
     #[error("the content received (checksum {actual}) is not what was sent (checksum {expected})")]
     ChecksumMismatch {
         expected: Checksum,

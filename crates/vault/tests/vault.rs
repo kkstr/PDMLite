@@ -1400,7 +1400,7 @@ fn only_the_right_username_and_password_sign_in() {
     // Only the hash is stored, and each has a salt of its own.
     let db = Connection::open(f.path("vault").join("vault.db")).unwrap();
     let stored = || -> String {
-        db.query_row("SELECT password_hash FROM owner", [], |row| row.get(0))
+        db.query_row("SELECT password_hash FROM users", [], |row| row.get(0))
             .unwrap()
     };
     let first = stored();
