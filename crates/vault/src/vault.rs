@@ -607,6 +607,12 @@ impl Vault {
     }
 
     /// Who a key belongs to, or `None` if it is wrong or revoked.
+    /// Says which user's key the work that follows is done with. History keeps that user's ID, and
+    /// never one looked up from a name: a key made by hand can carry anybody's.
+    pub fn act_for(&mut self, user: Option<i64>) {
+        self.db.act_for(user);
+    }
+
     pub fn authenticate(&self, key: &str) -> Result<Option<KeyInfo>> {
         let hash = Self::key_hash(key);
         let Some((found, used, note)) = self.db.read(|tx| tx.key(&hash))? else {
@@ -872,6 +878,17 @@ fn transition(
         });
     }
     let (version, _) = find_version(tx, file, &name, None)?;
+    // A move that releases nothing may only lead back to Released for the version that was
+    // released, whatever way the file took to get here.
+    if wanted.effect == Effect::None && to.kind == StateKind::Released {
+        let latest = tx.revisions(file)?.first().map(|r| r.version);
+        if latest != Some(info(tx, &name)?.latest_version) {
+            return Err(Error::Conflict(format!(
+                "\"{name}\" can't go to {}, because its latest version was never released",
+                to.name
+            )));
+        }
+    }
     let revision = match wanted.effect {
         Effect::None => None,
         Effect::Release => Some(revision.map_or(0, |last| last + 1)),

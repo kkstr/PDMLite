@@ -360,8 +360,8 @@ impl Vault {
                 return Err(Error::Changed);
             }
             let new = resolve(tx, &old, input)?;
-            check(&new)?;
             require_files_stay_put(tx, &old, &new)?;
+            check(&new)?;
             tx.write_workflow(&new)?;
             tx.insert_admin_log(actor, &changes(&old, &new))?;
             tx.workflow()
@@ -574,6 +574,19 @@ fn check(workflow: &Workflow) -> Result<()> {
         {
             return invalid(format!(
                 "{} releases, so it must go from an editable or locked state to a released one",
+                t.name
+            ));
+        }
+    }
+    // Or a file would count as released without ever having been given a revision.
+    for t in &live {
+        let kind = |id: i64| state(id).map(|s| s.kind);
+        if t.effect == Effect::None
+            && matches!(kind(t.from), Some(StateKind::Editable | StateKind::Locked))
+            && kind(t.to) == Some(StateKind::Released)
+        {
+            return invalid(format!(
+                "{} leads to a released state, so it has to release",
                 t.name
             ));
         }

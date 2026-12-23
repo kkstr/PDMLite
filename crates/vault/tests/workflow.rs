@@ -229,7 +229,7 @@ fn a_workflow_is_checked_as_a_whole() {
         "releases",
     );
     refused(
-        &|w| w["transitions"][0]["effect"] = json!("none"),
+        &|w| w["transitions"][0]["retired"] = json!(true),
         "that releases",
     );
     // In Work could then be released either way.
@@ -408,4 +408,82 @@ fn configurations_are_kept_with_their_version() {
     v.relocate(&pc(), &change, &b"q"[..]).unwrap();
     assert_eq!(v.configured_references("A.SLDASM", None).unwrap().len(), 2);
     assert!(v.verify().unwrap().problems.is_empty());
+}
+
+#[test]
+fn nothing_becomes_released_without_a_revision() {
+    let (_dir, v) = vault();
+    let mut w = current(&v);
+    let transitions = w["transitions"].as_array_mut().unwrap();
+    transitions
+        .push(json!({"name": "Skip", "from": "in_work", "to": "released", "effect": "none"}));
+    let message = set(&v, &w).unwrap_err().to_string();
+    assert!(message.contains("has to release"), "{message}");
+
+    // The long way round: to Obsolete, and reinstated from there.
+    let mut w = current(&v);
+    let transitions = w["transitions"].as_array_mut().unwrap();
+    transitions
+        .push(json!({"name": "Drop", "from": "in_work", "to": "obsolete", "effect": "none"}));
+    set(&v, &w).unwrap();
+    let drop = v.workflow().unwrap().transitions.last().unwrap().id;
+    let boss = key(&v, "boss", &[1]);
+    let go = |name: &str, which| v.transition_for(&boss, name, which, None);
+    let reinstate = Which::Action(Action::Reinstate);
+    let refused = |name: &str| {
+        let message = go(name, reinstate).unwrap_err().to_string();
+        assert!(message.contains("never released"), "{message}");
+        assert_eq!(v.file(name).unwrap().state, State::Obsolete);
+    };
+    add(&v, "Never.txt");
+    go("Never.txt", Which::Id(drop)).unwrap();
+    refused("Never.txt");
+
+    // Also when an older version was released.
+    add(&v, "P.txt");
+    go("P.txt", Which::Action(Action::Release)).unwrap();
+    go("P.txt", Which::Action(Action::NewRevision)).unwrap();
+    v.check_out(&pc(), "P.txt").unwrap();
+    v.check_in(&pc(), "P.txt", &b"two"[..], &Default::default())
+        .unwrap();
+    go("P.txt", Which::Id(drop)).unwrap();
+    refused("P.txt");
+
+    // Retiring and reinstating a released file is as before.
+    add(&v, "Q.txt");
+    go("Q.txt", Which::Action(Action::Release)).unwrap();
+    go("Q.txt", Which::Action(Action::Retire)).unwrap();
+    let back = go("Q.txt", reinstate).unwrap();
+    assert_eq!((back.state, back.revision), (State::Released, Some(0)));
+}
+
+#[test]
+fn history_takes_the_user_from_the_key_and_not_from_a_name() {
+    let (dir, mut v) = vault();
+    let user = key(&v, "anna", &[2]).user_id;
+    let actor = Actor {
+        user: "anna".into(),
+        computer: "SCRIPT".into(),
+    };
+    let by_hand = v.add_key(&actor, true).unwrap();
+    let by_hand = v.authenticate(&by_hand).unwrap().unwrap();
+    for (key, name) in [(by_hand, "hand.txt"), (key(&v, "bo", &[2]), "signed.txt")] {
+        v.act_for(key.user_id);
+        add(&v, name);
+        v.check_out(&key.actor, name).unwrap();
+    }
+    assert!(user.is_some());
+    let db = rusqlite::Connection::open(dir.path().join("vault/vault.db")).unwrap();
+    for table in ["versions", "log", "checkouts"] {
+        let ids: Vec<Option<i64>> = db
+            .prepare(&format!("SELECT user_id FROM {table} ORDER BY rowid"))
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(ids.contains(&None), "{table}: {ids:?}");
+        assert!(!ids.contains(&user), "{table}: {ids:?}");
+        assert!(ids.iter().any(Option::is_some), "{table}: {ids:?}");
+    }
 }

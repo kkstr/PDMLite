@@ -28,11 +28,6 @@ impl Tx<'_> {
             .optional()?)
     }
 
-    /// The ID of the user with this name, to be kept with a new row of history.
-    pub fn user_id(&self, username: &str) -> Result<Option<i64>> {
-        Ok(self.login(username)?.map(|login| login.id))
-    }
-
     /// Who used to have this name, and what they are called now.
     pub fn former_username(&self, name: &str) -> Result<Option<(i64, String)>> {
         Ok(self
@@ -329,12 +324,12 @@ impl Tx<'_> {
     pub fn insert_admin_log(&self, actor: &Actor, what: &str) -> Result<()> {
         self.0.execute(
             "INSERT INTO admin_log (user, computer, what, user_id) VALUES (?1, ?2, ?3, ?4)",
-            params![actor.user, actor.computer, what, self.user_id(&actor.user)?],
+            params![actor.user, actor.computer, what, self.acting()],
         )?;
         Ok(())
     }
 
-    /// The admin log after entry `after`, oldest first.
+    /// The newest entries first: at most `limit`, all older than the entry `before`.
     pub fn admin_log(&self, before: Option<i64>, limit: u32) -> Result<Vec<AdminEntry>> {
         let mut query = self.0.prepare(
             "SELECT seq, at, user, computer, what FROM admin_log
