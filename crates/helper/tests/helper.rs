@@ -399,6 +399,18 @@ fn unsaved_work_is_never_overwritten() {
 }
 
 #[test]
+fn a_missing_copy_is_not_a_changed_one() {
+    let s = start();
+    s.write("PC", "P.SLDPRT", "one");
+    s.check_in("PC", "P.SLDPRT", &[], json!({}));
+    s.on("PC", &["check-out"], "P.SLDPRT");
+    fs::remove_file(s.folder("PC").join("P.SLDPRT")).unwrap();
+    let answer = s.on("PC", &["undo-check-out"], "P.SLDPRT");
+    assert_eq!(answer["ok"]["has_changes"], false, "{answer}");
+    assert!(s.vault().file("P.SLDPRT").unwrap().checkout.is_none());
+}
+
+#[test]
 fn settings_are_only_saved_when_they_work() {
     let s = start();
     refused(

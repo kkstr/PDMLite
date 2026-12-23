@@ -3,18 +3,46 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use ureq::http::Response;
-use ureq::{Agent, Body, SendBody};
+use ureq::{Agent, Body, SendBody, Timeout};
 use vault::{Actor, Card, FileInfo, Relocation, UsedVersion, Version};
 use working::Source;
 
 const TOO_OLD: &str = "the vault server is too old to rename or move files; upgrade it first";
+/// Said when a change was sent but no proper answer came back.
+const UNSURE: &str = "the change may have been stored; refresh and look before trying again";
+
+/// How long the network may be silent. There is no limit on how long a whole request takes, so
+/// that a large file on a slow line still gets there.
+#[derive(Debug, Clone, Copy)]
+pub struct Patience {
+    /// Between two pieces sent or received.
+    pub silence: Duration,
+}
+
+impl Default for Patience {
+    fn default() -> Self {
+        Self {
+            silence: Duration::from_secs(60),
+        }
+    }
+}
+
+impl Patience {
+    /// The server syncs an upload to disk and reads it all again before it answers, so the wait
+    /// grows with the size. This allows for 5 MB a second, which a slow USB drive manages.
+    fn for_upload(self, bytes: u64) -> Duration {
+        self.silence + Duration::from_secs(bytes / 5_000_000)
+    }
+}
 
 pub struct Client {
+    patience: Patience,
     agent: Agent,
     server: String,
     key: String,
@@ -31,12 +59,22 @@ pub struct UploadHeader<'a> {
 
 impl Client {
     pub fn new(server: &str, key: &str) -> Self {
+        Self::with_patience(server, key, Patience::default())
+    }
+
+    pub fn with_patience(server: &str, key: &str, patience: Patience) -> Self {
+        // SOLIDWORKS waits for the helper, so nothing here may wait for ever. These limits start
+        // again with every piece that gets through; the ones for a whole body would not.
         let config = Agent::config_builder()
             .http_status_as_error(false)
-            // Long enough for a sleeping server to answer; uploads themselves have no limit.
-            .timeout_connect(Some(std::time::Duration::from_secs(10)))
+            // Long enough for a sleeping server to answer.
+            .timeout_resolve(Some(Duration::from_secs(10)))
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_per_read(Some(patience.silence))
+            .timeout_per_write(Some(patience.silence))
             .build();
         Self {
+            patience,
             agent: config.into(),
             server: server.trim_end_matches('/').to_owned(),
             key: key.to_owned(),
@@ -73,6 +111,18 @@ impl Client {
         bail!(reason.unwrap_or_else(|| format!("the server answered with status {status}")))
     }
 
+    /// Like `check`, for a request that changes the vault. Without an answer there is no telling
+    /// whether the server got as far as storing it, unless the connection was never made.
+    fn check_change(&self, reply: Result<Response<Body>, ureq::Error>) -> Result<Option<Body>> {
+        match reply {
+            Err(e) if !never_sent(&e) => Err(anyhow!(
+                "the vault server at {} didn't answer: {e}. {UNSURE}",
+                self.server
+            )),
+            other => self.check(other),
+        }
+    }
+
     fn get<T: DeserializeOwned>(&self, path: &str) -> Result<Option<T>> {
         let reply = self
             .agent
@@ -87,17 +137,29 @@ impl Client {
             .with_context(|| format!("{name} is not in the vault"))
     }
 
-    fn post<T: DeserializeOwned>(&self, name: &str, action: &str, body: SendBody) -> Result<T> {
+    /// `answer` is how long to wait for the server once everything is sent.
+    fn post<T: DeserializeOwned>(
+        &self,
+        name: &str,
+        action: &str,
+        body: SendBody,
+        answer: Duration,
+    ) -> Result<T> {
         let reply = self
             .agent
             .post(self.url(&format!("/files/{}/{action}", encode(name))))
+            .config()
+            .timeout_per_read(Some(answer))
+            .build()
             .header("Authorization", self.auth())
             .header("Content-Type", "application/octet-stream")
             .send(body);
+        // A good answer that is cut off also leaves the caller not knowing.
         parse(
-            self.check(reply)?
+            self.check_change(reply)?
                 .with_context(|| format!("{name} is not in the vault"))?,
         )
+        .context(UNSURE)
     }
 
     pub fn me(&self) -> Result<Actor> {
@@ -143,23 +205,28 @@ impl Client {
     pub fn relocate(&self, change: &Relocation, contents: &[PathBuf]) -> Result<Vec<FileInfo>> {
         let mut line = serde_json::to_vec(change)?;
         line.push(b'\n');
+        let mut size = 0;
         let mut body: Box<dyn Read> = Box::new(io::Cursor::new(line));
         for path in contents {
             let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+            size += file.metadata()?.len();
             body = Box::new(body.chain(file));
         }
         let reply = self
             .agent
             .post(self.url("/relocate"))
+            .config()
+            .timeout_per_read(Some(self.patience.for_upload(size)))
+            .build()
             .header("Authorization", self.auth())
             .header("Content-Type", "application/octet-stream")
             .send(SendBody::from_reader(&mut body));
-        parse(self.check(reply)?.context(TOO_OLD)?)
+        parse(self.check_change(reply)?.context(TOO_OLD)?).context(UNSURE)
     }
 
     /// Runs an action that needs nothing but the file's name.
     pub fn act<T: DeserializeOwned>(&self, name: &str, action: &str) -> Result<T> {
-        self.post(name, action, SendBody::none())
+        self.post(name, action, SendBody::none(), self.patience.silence)
     }
 
     pub fn move_to(&self, name: &str, folder: &str) -> Result<()> {
@@ -168,7 +235,7 @@ impl Client {
             .post(self.url(&format!("/files/{}/move", encode(name))))
             .header("Authorization", self.auth())
             .send_json(serde_json::json!({ "folder": folder }));
-        self.check(reply)?
+        self.check_change(reply)?
             .with_context(|| format!("{name} is not in the vault"))?;
         Ok(())
     }
@@ -198,8 +265,9 @@ impl Client {
         let mut line = serde_json::to_vec(header)?;
         line.push(b'\n');
         let file = File::open(content).with_context(|| format!("opening {}", content.display()))?;
+        let answer = self.patience.for_upload(file.metadata()?.len());
         let mut body = line.chain(file);
-        self.post(name, action, SendBody::from_reader(&mut body))
+        self.post(name, action, SendBody::from_reader(&mut body), answer)
     }
 }
 
@@ -210,6 +278,18 @@ impl Source for Client {
 
     fn read(&self, name: &str, version: &Version, to: &mut dyn Write) -> Result<()> {
         self.download(name, version.number, to)
+    }
+}
+
+/// Failures that happen before there is a connection to send anything on.
+fn never_sent(error: &ureq::Error) -> bool {
+    match error {
+        ureq::Error::Timeout(Timeout::Resolve | Timeout::Connect)
+        | ureq::Error::HostNotFound
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::BadUri(_) => true,
+        ureq::Error::Io(e) => e.kind() == io::ErrorKind::ConnectionRefused,
+        _ => false,
     }
 }
 

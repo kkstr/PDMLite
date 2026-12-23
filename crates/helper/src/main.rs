@@ -297,11 +297,13 @@ fn check_out(client: &Client, path: &Path) -> Result<Value> {
 fn undo_check_out(client: &Client, path: &Path) -> Result<Value> {
     let name = file_name(path)?;
     client.act::<Value>(name, "undo-check-out")?;
-    let unchanged = path.try_exists()? && working::matching_version(client, name, path)?.is_some();
-    if unchanged {
+    // Without a local copy there are no changes to keep.
+    let exists = path.try_exists()?;
+    let has_changes = exists && working::matching_version(client, name, path)?.is_none();
+    if exists && !has_changes {
         working::set_writable(path, false)?;
     }
-    Ok(json!({ "has_changes": !unchanged }))
+    Ok(json!({ "has_changes": has_changes }))
 }
 
 fn check_in(client: &Client, settings: &Settings, request: &CheckInRequest) -> Result<Value> {
@@ -348,12 +350,17 @@ fn check_in(client: &Client, settings: &Settings, request: &CheckInRequest) -> R
     {
         warning = client.move_to(name, &folder).err().or(warning);
     }
-    let file = client
-        .file(name)?
-        .context("the file vanished from the vault")?;
+    // Also not a failure if the server has gone quiet since.
+    let part_number = match client.file(name) {
+        Ok(file) => file.and_then(|file| file.part_number),
+        Err(e) => {
+            warning = warning.or(Some(e));
+            None
+        }
+    };
     Ok(json!({
         "version": version.number,
-        "part_number": file.part_number,
+        "part_number": part_number,
         "warning": warning.map(|e| format!("{e:#}")),
     }))
 }
