@@ -10,56 +10,122 @@ namespace PdmLite
     public class Dialogs : IUser
     {
         const string Title = "PDMLite";
+        readonly Func<bool> _dark;
+        readonly Func<IntPtr> _near;
 
-        public void Tell(string message) { MessageBox.Show(message, Title, MessageBoxButtons.OK, MessageBoxIcon.Information); }
+        public Dialogs() : this(delegate { return Ui.WindowsIsDark; }, delegate { return IntPtr.Zero; }) { }
 
-        public bool Confirm(string question)
+        /// <param name="dark">Whether the windows around these are dark.</param>
+        /// <param name="near">The window they belong to, or zero.</param>
+        public Dialogs(Func<bool> dark, Func<IntPtr> near)
         {
-            return MessageBox.Show(question, Title, MessageBoxButtons.OKCancel, MessageBoxIcon.Question) == DialogResult.OK;
+            _dark = dark;
+            _near = near;
+        }
+
+        public void Tell(string message) { Message(message, false); }
+
+        public bool Confirm(string question) { return Message(question, true); }
+
+        bool Message(string message, bool asks)
+        {
+            using (Ui.PerMonitor())
+            using (PdmForm form = NewForm("message", Title, 460, 200, 320, 140))
+            {
+                Label text = new Label { Text = message, AutoSize = true, UseMnemonic = false };
+                Panel room = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+                room.Controls.Add(text);
+                form.Controls.Add(room);
+                Button ok = AddButtons(form, "OK", asks);
+                form.AcceptButton = ok;
+                if (!asks) form.CancelButton = ok;
+                Action wrap = delegate { text.MaximumSize = new Size(Math.Max(100, room.ClientSize.Width - SystemInformation.VerticalScrollBarWidth), 0); };
+                room.SizeChanged += delegate { wrap(); };
+                form.Sizes.Add(delegate { wrap(); });
+                form.ContentHeight = delegate
+                {
+                    wrap();
+                    int rest = form.ClientSize.Height - room.Height;
+                    return Math.Max(Ui.Px(form.S, 120), text.GetPreferredSize(text.MaximumSize).Height + rest + Ui.Px(form.S, 16));
+                };
+                return ShowForm(form) == DialogResult.OK;
+            }
         }
 
         public bool Ask(FileQuestion question)
         {
             bool many = question.Files.Count > 1;
-            using (Form form = NewForm(question.Title + (many ? "" : " " + question.Files[0].Status.Name), 640, question.AsksComment ? 430 : 330))
+            using (Ui.PerMonitor())
+            using (PdmForm form = NewForm("files", question.Title + (many ? "" : " " + question.Files[0].Status.Name),
+                700, question.AsksComment ? 470 : 360, 460, question.AsksComment ? 380 : 260))
             {
-                form.FormBorderStyle = FormBorderStyle.Sizable;
-                form.MinimumSize = form.Size;
-                float scale = form.CreateGraphics().DpiX / 96f;
-                FileIcons icons = new FileIcons((int)(18 * scale));
+                FileIcons icons = new FileIcons(16);
                 ListView list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, CheckBoxes = true, SmallImageList = icons.List };
-                object[] columns = { "File", 240, "Version", 64, "State", 86, "Note", 210 };
-                for (int i = 0; i < columns.Length; i += 2) list.Columns.Add((string)columns[i], (int)((int)columns[i + 1] * scale));
-                foreach (FileChoice file in question.Files)
-                    list.Items.Add(new ListViewItem(new[] { file.Status.Name, file.Status.Version, file.Status.State,
-                        file.Status.InVault ? file.Status.Warning : "Will be added to the vault" })
-                        { Checked = file.Ticked, IndentCount = file.Depth, ImageKey = icons.For(file.Status.Kind, file.Status.Badge), ToolTipText = file.Path });
+                foreach (string column in new[] { "File", "Version", "State", "Note" }) list.Columns.Add(column);
                 list.ShowItemToolTips = true;
                 form.Controls.Add(list);
-                new Theme(false).Apply(list);
+                form.Theme.Apply(list);
+                Ui.Native(list, form.Theme.Dark ? "DarkMode_Explorer" : "Explorer");
 
                 TextBox comment = new TextBox { Multiline = true, Dock = DockStyle.Fill, AcceptsReturn = true, ScrollBars = ScrollBars.Vertical };
-                CheckBox keep = new CheckBox { Text = "Keep checked out", Dock = DockStyle.Bottom, Height = (int)(28 * scale) };
+                form.Theme.Apply(comment);
+                CheckBox keep = new CheckBox { Text = "&Keep checked out", Dock = DockStyle.Bottom, AutoSize = true };
+                Panel below = null;
                 if (question.AsksComment)
                 {
-                    Panel below = new Panel { Dock = DockStyle.Bottom, Height = (int)(125 * scale), Padding = new Padding(0, 8, 0, 0) };
+                    below = new Panel { Dock = DockStyle.Bottom };
                     below.Controls.Add(comment);
-                    below.Controls.Add(new Label { Text = "Comment (can be left blank)", Dock = DockStyle.Top, Height = (int)(20 * scale) });
+                    below.Controls.Add(new Label { Text = "&Comment (can be left blank)", Dock = DockStyle.Top, AutoSize = true });
                     below.Controls.Add(keep);
                     form.Controls.Add(below);
                     form.Shown += delegate { comment.Focus(); };
                 }
+                Label hint = null;
                 if (question.Hint != "")
-                    form.Controls.Add(new Label { Text = question.Hint, Dock = DockStyle.Top, Height = (int)(38 * scale) });
-                Button ok = AddButtons(form, question.Button);
+                {
+                    hint = new Label { Text = question.Hint, Dock = DockStyle.Top, AutoSize = true, UseMnemonic = false };
+                    form.Controls.Add(hint);
+                }
+                Button ok = AddButtons(form, question.Button, true);
+                bool filling = true;
                 Action count = delegate
                 {
-                    int ticked = list.CheckedItems.Count;
+                    if (filling) return;
+                    int ticked = 0;
+                    // While the list is being made, not every item is there yet.
+                    foreach (ListViewItem item in list.Items) if (item != null && item.Checked) ticked++;
                     ok.Enabled = ticked > 0;
                     ok.Text = question.Button + (many ? " (" + ticked + ")" : "");
                 };
+                Action wrap = delegate
+                {
+                    if (hint != null) hint.MaximumSize = new Size(Math.Max(200, form.ClientSize.Width - form.Padding.Horizontal), 0);
+                };
+                form.Sizes.Add(delegate(float s)
+                {
+                    wrap();
+                    if (hint != null) hint.Padding = new Padding(0, 0, 0, Ui.Px(s, 8));
+                    if (below != null) { below.Height = Ui.Px(s, 140); below.Padding = new Padding(0, Ui.Px(s, 8), 0, 0); }
+                    icons.Resize(Ui.Px(s, 18));
+                    list.StateImageList = Icons.CheckBoxes(Ui.Px(s, 16), form.Theme);
+                    bool[] ticks = new bool[question.Files.Count];
+                    for (int i = 0; i < ticks.Length; i++) ticks[i] = list.Items.Count > i ? list.Items[i].Checked : question.Files[i].Ticked;
+                    filling = true;
+                    list.Items.Clear();
+                    for (int i = 0; i < question.Files.Count; i++)
+                    {
+                        FileChoice file = question.Files[i];
+                        list.Items.Add(new ListViewItem(new[] { file.Status.Name, file.Status.Version, file.Status.State,
+                            file.Status.InVault ? file.Status.Warning : "Will be added to the vault" })
+                            { IndentCount = file.Depth, ImageKey = icons.For(file.Status.Kind, file.Status.Badge), ToolTipText = file.Path });
+                        list.Items[i].Checked = ticks[i];
+                    }
+                    filling = false;
+                    count();
+                    Ui.FitColumns(list, s);
+                });
+                form.SizeChanged += delegate { wrap(); };
                 list.ItemChecked += delegate { count(); };
-                count();
                 if (ShowForm(form) != DialogResult.OK) return false;
                 for (int i = 0; i < question.Files.Count; i++) question.Files[i].Ticked = list.Items[i].Checked;
                 question.Comment = comment.Text.Trim();
@@ -71,31 +137,30 @@ namespace PdmLite
         public bool AskName(RelocationQuestion question)
         {
             string type = Path.GetExtension(question.FileName);
-            using (Form form = NewForm("Rename or move " + question.FileName, 560, 400))
+            using (Ui.PerMonitor())
+            using (PdmForm form = NewForm("rename", "Rename or move " + question.FileName, 600, 470, 460, 360))
             {
-                form.FormBorderStyle = FormBorderStyle.Sizable;
-                form.MinimumSize = form.Size;
-                float scale = form.CreateGraphics().DpiX / 96f;
-                TextBox name = new TextBox { Text = Path.GetFileNameWithoutExtension(question.FileName), Dock = DockStyle.Fill };
-                ComboBox folder = new ComboBox { Text = question.OldFolder, Dock = DockStyle.Fill };
+                TextBox name = new TextBox { Text = Path.GetFileNameWithoutExtension(question.FileName), Anchor = AnchorStyles.Left | AnchorStyles.Right };
+                ComboBox folder = new ComboBox { Text = question.OldFolder, Anchor = AnchorStyles.Left | AnchorStyles.Right };
                 foreach (string known in question.Folders) if (known != "") folder.Items.Add(known);
-                CheckBox drawing = new CheckBox { Text = "Do the same with its drawing, " + question.Drawing, Checked = question.WithDrawing, AutoSize = true };
-                Label about = new Label { AutoSize = true, MaximumSize = new Size((int)(535 * scale), 0), Margin = new Padding(3, 8, 3, 3) };
-                FileIcons icons = new FileIcons((int)(18 * scale));
+                form.Theme.Apply(name);
+                form.Theme.Apply(folder);
+                CheckBox drawing = new CheckBox { Text = "Do the same with its &drawing, " + question.Drawing, Checked = question.WithDrawing, AutoSize = true };
+                Label about = new Label { AutoSize = true, UseMnemonic = false };
+                FileIcons icons = new FileIcons(16);
                 ListView list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, SmallImageList = icons.List };
-                object[] columns = { "File", 250, "State", 86, "Note", 185 };
-                for (int i = 0; i < columns.Length; i += 2) list.Columns.Add((string)columns[i], (int)((int)columns[i + 1] * scale));
-                new Theme(false).Apply(list);
+                foreach (string column in new[] { "File", "State", "Note" }) list.Columns.Add(column);
+                form.Theme.Apply(list);
+                Ui.Native(list, form.Theme.Dark ? "DarkMode_Explorer" : "Explorer");
 
                 TableLayoutPanel rows = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3 };
                 rows.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
                 rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
                 rows.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-                Padding low = new Padding(3, 7, 3, 3);
-                rows.Controls.Add(new Label { Text = "Name", AutoSize = true, Margin = low }, 0, 0);
+                rows.Controls.Add(new Label { Text = "&Name", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
                 rows.Controls.Add(name, 1, 0);
-                rows.Controls.Add(new Label { Text = type, AutoSize = true, Margin = low }, 2, 0);
-                rows.Controls.Add(new Label { Text = "Folder", AutoSize = true, Margin = low }, 0, 1);
+                rows.Controls.Add(new Label { Text = type, AutoSize = true, Anchor = AnchorStyles.Left }, 2, 0);
+                rows.Controls.Add(new Label { Text = "&Folder", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1);
                 rows.Controls.Add(folder, 1, 1);
                 if (question.Drawing != "") { rows.Controls.Add(drawing, 1, 2); rows.SetColumnSpan(drawing, 2); }
                 rows.Controls.Add(about, 0, 3);
@@ -105,8 +170,14 @@ namespace PdmLite
                 for (int i = 0; i < 4; i++) rows.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 rows.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
                 form.Controls.Add(rows);
-                Button ok = AddButtons(form, "Rename or move");
+                Button ok = AddButtons(form, "Rename or move", true);
 
+                Action wrap = delegate
+                {
+                    Size most = new Size(Math.Max(200, form.ClientSize.Width - form.Padding.Horizontal - about.Margin.Horizontal), 0);
+                    about.MaximumSize = drawing.MaximumSize = most;
+                };
+                float scale = 1;
                 Action update = delegate
                 {
                     question.NewName = name.Text.Trim() + type;
@@ -121,11 +192,20 @@ namespace PdmLite
                         list.Items.Add(new ListViewItem(new[] { user.Text("name"), FileStatus.StateName(user.Text("state")),
                             user.Has("checkout") ? "Checked out, check it in first" : user.Is("deleted") ? "Deleted" : "" })
                             { ImageKey = icons.For(FileStatus.KindOf(user.Text("name")), "") });
+                    Ui.FitColumns(list, scale);
                 };
+                form.Sizes.Add(delegate(float s)
+                {
+                    scale = s;
+                    name.Margin = folder.Margin = about.Margin = drawing.Margin = new Padding(Ui.Px(s, 4), Ui.Px(s, 5), Ui.Px(s, 4), Ui.Px(s, 5));
+                    wrap();
+                    icons.Resize(Ui.Px(s, 18));
+                    update();
+                });
+                form.SizeChanged += delegate { wrap(); };
                 name.TextChanged += delegate { update(); };
                 folder.TextChanged += delegate { update(); };
                 drawing.CheckedChanged += delegate { update(); };
-                update();
                 form.AcceptButton = ok;
                 form.Shown += delegate { name.Focus(); name.SelectAll(); };
                 return ShowForm(form) == DialogResult.OK;
@@ -133,39 +213,58 @@ namespace PdmLite
         }
 
         /// <summary>The test replaces this to look at a dialog without showing it.</summary>
-        public Func<Form, DialogResult> ShowForm = delegate(Form form) { return form.ShowDialog(); };
+        public Func<PdmForm, DialogResult> ShowForm = delegate(PdmForm form)
+        {
+            return form.Near == IntPtr.Zero ? form.ShowDialog() : form.ShowDialog(new Ui.Window(form.Near));
+        };
 
         public string PickFile(Helper helper)
         {
-            using (Form form = NewForm("Open from vault", 560, 420))
+            using (Ui.PerMonitor())
+            using (PdmForm form = NewForm("open", "Open from vault", 680, 470, 420, 300))
             {
                 ListView list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false };
-                FileIcons icons = new FileIcons((int)(18 * form.CreateGraphics().DpiX / 96f));
+                FileIcons icons = new FileIcons(16);
                 list.SmallImageList = icons.List;
-                new Theme(false).Apply(list);
-                list.Columns.Add("Name", 230);
-                list.Columns.Add("Part number", 90);
-                list.Columns.Add("State", 90);
-                list.Columns.Add("Folder", 110);
-                TextBox text = new TextBox { Dock = DockStyle.Fill };
-                Button search = new Button { Text = "Search", Dock = DockStyle.Right };
-                Panel top = new Panel { Dock = DockStyle.Top, Height = 32 };
-                top.Controls.Add(text);
-                top.Controls.Add(search);
+                form.Theme.Apply(list);
+                Ui.Native(list, form.Theme.Dark ? "DarkMode_Explorer" : "Explorer");
+                foreach (string column in new[] { "Name", "Part number", "State", "Folder" }) list.Columns.Add(column);
+                TextBox text = new TextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right };
+                form.Theme.Apply(text);
+                ThemedButton search = new ThemedButton(form.Theme, "&Search") { AutoSize = true };
+                TableLayoutPanel top = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, RowCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
+                top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+                top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                top.Controls.Add(text, 0, 0);
+                top.Controls.Add(search, 1, 0);
                 form.Controls.Add(list);
                 form.Controls.Add(top);
-                Button open = AddButtons(form, "Open");
+                Button open = AddButtons(form, "Open", true);
 
+                float scale = 1;
+                List<Answer> found = new List<Answer>();
+                Action show = delegate
+                {
+                    list.Items.Clear();
+                    foreach (Answer file in found)
+                        list.Items.Add(new ListViewItem(new[] { file.Text("name"), file.Text("part_number"),
+                            FileStatus.StateName(file.Text("state")), file.Text("folder") }) { ImageKey = icons.For(FileStatus.KindOf(file.Text("name")), "") });
+                    if (list.Items.Count > 0) list.Items[0].Selected = true;
+                    Ui.FitColumns(list, scale);
+                };
+                form.Sizes.Add(delegate(float s)
+                {
+                    scale = s;
+                    top.Padding = new Padding(0, 0, 0, Ui.Px(s, 8));
+                    icons.Resize(Ui.Px(s, 18));
+                    show();
+                });
                 EventHandler find = delegate
                 {
                     try
                     {
-                        List<Answer> files = helper.Search(text.Text);
-                        list.Items.Clear();
-                        foreach (Answer file in files)
-                            list.Items.Add(new ListViewItem(new[] { file.Text("name"), file.Text("part_number"),
-                                FileStatus.StateName(file.Text("state")), file.Text("folder") }) { ImageKey = icons.For(FileStatus.KindOf(file.Text("name")), "") });
-                        if (list.Items.Count > 0) list.Items[0].Selected = true;
+                        found = helper.Search(text.Text);
+                        show();
                     }
                     catch (VaultException ex) { Tell(ex.Message); }
                 };
@@ -194,37 +293,73 @@ namespace PdmLite
             }
             catch (VaultException) { } // Not set up yet, so offer the defaults.
 
-            using (Form form = NewForm("PDMLite settings", 460, 410))
+            using (Ui.PerMonitor())
+            using (PdmForm form = NewForm("settings", "PDMLite settings", 500, 520, 400, 300))
             {
-                TextBox address = new TextBox { Text = server, Dock = DockStyle.Fill };
-                TextBox username = new TextBox { Dock = DockStyle.Fill };
-                TextBox password = new TextBox { UseSystemPasswordChar = true, Dock = DockStyle.Fill };
-                CheckBox byKey = new CheckBox { Text = "Use a key instead (from: pdm key-add NAME)", AutoSize = true };
-                TextBox key = new TextBox { UseSystemPasswordChar = true, Dock = DockStyle.Fill, Enabled = false };
-                TextBox place = new TextBox { Text = folder, Dock = DockStyle.Fill };
-                TableLayoutPanel rows = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1 };
+                TextBox address = new TextBox { Text = server };
+                TextBox username = new TextBox();
+                TextBox password = new TextBox { UseSystemPasswordChar = true };
+                CheckBox byKey = new CheckBox { Text = "Use a &key instead (from: pdm key-add NAME)", AutoSize = true };
+                TextBox key = new TextBox { UseSystemPasswordChar = true };
+                TextBox place = new TextBox { Text = folder };
+                TableLayoutPanel rows = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, AutoScroll = true };
+                rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+                List<Label> notes = new List<Label>();
                 Action<string, Control> add = delegate(string label, Control box)
                 {
-                    if (label != null) rows.Controls.Add(new Label { Text = label, AutoSize = true });
+                    if (label != null) { Label above = new Label { Text = label, AutoSize = true }; notes.Add(above); rows.Controls.Add(above); }
+                    TextBox typed = box as TextBox;
+                    if (typed != null) { form.Theme.Apply(typed); typed.Anchor = AnchorStyles.Left | AnchorStyles.Right; }
                     rows.Controls.Add(box);
                 };
-                add("Server address", address);
-                add("Username", username);
-                add("Password", password);
+                add("&Server address", address);
+                add("&Username", username);
+                add("&Password", password);
                 add(null, byKey);
                 add(null, key);
-                add("Vault folder on this computer, shown in File Explorer", place);
-                CheckBox sameVault = new CheckBox { Text = "The folder already holds this vault's files, so use it as it is", AutoSize = true };
+                add("Vault &folder on this computer, shown in File Explorer", place);
+                CheckBox sameVault = new CheckBox { Text = "The folder already &holds this vault's files, so use it as it is", AutoSize = true };
                 add(null, sameVault);
                 if (connected)
-                    add(null, new Label { Text = "To change only the folder, leave the sign-in empty.", AutoSize = true });
-                byKey.CheckedChanged += delegate
                 {
-                    key.Enabled = byKey.Checked;
-                    username.Enabled = password.Enabled = !byKey.Checked;
+                    Label note = new Label { Text = "To change only the folder, leave the sign-in empty.", AutoSize = true, ForeColor = form.Theme.Faint };
+                    notes.Add(note);
+                    rows.Controls.Add(note);
+                }
+                // Read-only rather than disabled, which in a dark window can hardly be seen.
+                Action<TextBox, bool> usable = delegate(TextBox box, bool yes)
+                {
+                    box.ReadOnly = !yes;
+                    box.TabStop = yes;
+                    box.BackColor = yes ? form.Theme.Field : form.Theme.Back;
                 };
+                Action choose = delegate
+                {
+                    usable(key, byKey.Checked);
+                    usable(username, !byKey.Checked);
+                    usable(password, !byKey.Checked);
+                };
+                byKey.CheckedChanged += delegate { choose(); };
+                choose();
                 form.Controls.Add(rows);
-                AddButtons(form, "Connect");
+                Button connect = AddButtons(form, "Connect", true);
+                form.AcceptButton = connect;
+                Action wrap = delegate
+                {
+                    Size most = new Size(Math.Max(200, form.ClientSize.Width - form.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth), 0);
+                    foreach (Label label in notes) label.MaximumSize = most;
+                    byKey.MaximumSize = sameVault.MaximumSize = most;
+                };
+                form.Sizes.Add(delegate { wrap(); });
+                form.SizeChanged += delegate { wrap(); };
+                form.ContentHeight = delegate
+                {
+                    wrap();
+                    rows.PerformLayout();
+                    int content = 0;
+                    foreach (Control control in rows.Controls) content = Math.Max(content, control.Bottom + control.Margin.Bottom - rows.AutoScrollPosition.Y);
+                    return content + form.ClientSize.Height - rows.Height + Ui.Px(form.S, 4);
+                };
                 while (ShowForm(form) == DialogResult.OK)
                 {
                     try
@@ -249,24 +384,28 @@ namespace PdmLite
             }
         }
 
-        static Form NewForm(string title, int width, int height)
+        PdmForm NewForm(string name, string title, int width, int height, int leastWidth, int leastHeight)
         {
-            return new Form
-            {
-                Text = title, ClientSize = new Size(width, height), Padding = new Padding(10), Font = SystemFonts.MessageBoxFont,
-                StartPosition = FormStartPosition.CenterScreen, ShowIcon = false, MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false,
-            };
+            return new PdmForm(new Theme(_dark()), name, title, width, height, leastWidth, leastHeight) { Near = _near() };
         }
 
-        static Button AddButtons(Form form, string action)
+        static Button AddButtons(PdmForm form, string action, bool cancels)
         {
-            FlowLayoutPanel panel = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 40, FlowDirection = FlowDirection.RightToLeft };
-            Button cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
-            Button ok = new Button { Text = action, DialogResult = DialogResult.OK, AutoSize = true };
-            panel.Controls.Add(cancel);
+            FlowLayoutPanel panel = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Bottom, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FlowDirection = FlowDirection.RightToLeft, WrapContents = false,
+            };
+            ThemedButton ok = new ThemedButton(form.Theme, action) { DialogResult = DialogResult.OK, AutoSize = true };
+            if (cancels)
+            {
+                ThemedButton cancel = new ThemedButton(form.Theme, "Cancel") { DialogResult = DialogResult.Cancel, AutoSize = true };
+                panel.Controls.Add(cancel);
+                form.CancelButton = cancel;
+            }
             panel.Controls.Add(ok);
             form.Controls.Add(panel);
-            form.CancelButton = cancel;
+            form.Sizes.Add(delegate(float s) { panel.Padding = new Padding(0, Ui.Px(s, 8), 0, 0); });
             return ok;
         }
     }

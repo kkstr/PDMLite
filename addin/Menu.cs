@@ -48,6 +48,7 @@ namespace PdmLite
         [STAThread]
         static int Main(string[] args)
         {
+            Ui.PerMonitorProgram();
             Application.EnableVisualStyles();
             Dialogs dialogs = new Dialogs();
             if (args.Length != 2) { dialogs.Tell("Right-click a file in the vault folder and choose PDMLite."); return 2; }

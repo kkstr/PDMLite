@@ -18,7 +18,10 @@ namespace PdmLite
         /// <summary>Runs a command on files. No files means the open one.</summary>
         readonly Action<string, IList<string>> _run;
         readonly Theme _theme;
-        readonly float _scale;
+        float _scale = 1;
+        /// <summary>What depends on the scale, done again when the panel moves to another monitor.</summary>
+        readonly List<Action> _sizes = new List<Action>();
+        readonly System.Windows.Forms.Timer _watch = new System.Windows.Forms.Timer { Interval = 1000 };
         readonly FileIcons _icons;
         readonly ToolStrip _buttons = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Top, Padding = new Padding(4, 3, 4, 3) };
         readonly ToolStripDropDownButton _state = new ToolStripDropDownButton("State") { ToolTipText = "Change state" };
@@ -39,18 +42,17 @@ namespace PdmLite
             _helper = helper;
             _run = run;
             _theme = new Theme(dark);
-            Font = SystemFonts.MessageBoxFont;
+            AutoScaleMode = AutoScaleMode.None;
             BackColor = _theme.Back;
             ForeColor = _theme.Text;
-            using (Graphics g = CreateGraphics()) _scale = g.DpiX / 96f;
-            _icons = new FileIcons(Px(18));
+            _icons = new FileIcons(18);
 
             AddButton("check-out", "Check out");
             AddButton("check-in", "Check in");
             AddButton("undo-check-out", "Undo check-out");
             AddButton("get-latest", "Get latest version");
             _buttons.Items.Add(new ToolStripSeparator());
-            _state.Image = Icons.Command("release", Px(20));
+            _sizes.Add(delegate { _state.Image = Icons.Command("release", Px(20)); });
             _state.DropDownOpening += delegate { FillStates(_state.DropDownItems); };
             _state.DropDownItems.Add("-"); // Otherwise the menu wouldn't open to be filled.
             _buttons.Items.Add(_state);
@@ -59,17 +61,29 @@ namespace PdmLite
             AddButton("show", "Show in File Explorer");
             AddButton("refresh", "Refresh");
             AddButton("settings", "Settings").Alignment = ToolStripItemAlignment.Right;
-            _buttons.ImageScalingSize = new Size(Px(20), Px(20));
+            _sizes.Add(delegate
+            {
+                _buttons.ImageScalingSize = new Size(Px(20), Px(20));
+                _buttons.Padding = new Padding(Px(4), Px(3), Px(4), Px(3));
+                _buttons.Font = _state.DropDown.Font = Font;
+                _state.DropDown.ImageScalingSize = new Size(Px(16), Px(16));
+            });
             _theme.Apply(_buttons);
+            _theme.Apply(_state.DropDown);
 
             _files = NewList("File", 215, "Version", 58, "State", 78, "Checked out by", 100, "Rev", 36, "Part number", 82);
             _files.MultiSelect = true;
             _files.ShowItemToolTips = true;
             _files.SmallImageList = _icons.List;
-            _files.StateImageList = new ImageList { ImageSize = new Size(Px(16), Px(16)), ColorDepth = ColorDepth.Depth32Bit };
-            _files.StateImageList.Images.Add(new Bitmap(Px(16), Px(16)));
-            _files.StateImageList.Images.Add(Icons.Branch(true, Px(16), _theme.Faint));
-            _files.StateImageList.Images.Add(Icons.Branch(false, Px(16), _theme.Faint));
+            _sizes.Add(delegate
+            {
+                ImageList branches = new ImageList { ImageSize = new Size(Px(16), Px(16)), ColorDepth = ColorDepth.Depth32Bit };
+                branches.Images.Add(new Bitmap(Px(16), Px(16)));
+                branches.Images.Add(Icons.Branch(true, Px(16), _theme.Faint));
+                branches.Images.Add(Icons.Branch(false, Px(16), _theme.Faint));
+                _files.StateImageList = branches;
+                _icons.Resize(Px(18));
+            });
             _files.SelectedIndexChanged += delegate { SelectionChanged(); };
             _files.MouseDown += FilesMouseDown;
             _files.KeyDown += FilesKeyDown;
@@ -86,6 +100,7 @@ namespace PdmLite
             Control below = Tabs("Data card", _card, "History", _history, "Where used", _uses);
 
             SplitContainer split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, BackColor = _theme.Line, SplitterWidth = Px(4) };
+            _sizes.Add(delegate { split.SplitterWidth = Px(4); });
             split.Panel1.BackColor = split.Panel2.BackColor = _theme.Back;
             split.Panel1.Controls.Add(_files);
             split.Panel2.Controls.Add(below);
@@ -96,19 +111,59 @@ namespace PdmLite
                 split.SplitterDistance = split.Height * 58 / 100;
                 placed = true;
             };
-            _message.Height = Px(26);
+            _sizes.Add(delegate
+            {
+                _message.Padding = new Padding(Px(6), Px(5), Px(6), Px(5));
+                _message.Height = TextRenderer.MeasureText("Ag", Font).Height + Px(10);
+            });
             Controls.Add(split);
             Controls.Add(_buttons);
             Controls.Add(_message);
             Say("", false);
-            SelectionChanged();
+            Rescale(Ui.ScaleOf(IntPtr.Zero));
+            // Inside SOLIDWORKS no message says that the window went to another monitor, so it is looked at.
+            _watch.Tick += delegate { CheckScale(); };
+            _watch.Start();
+        }
+
+        /// <summary>Lays the panel out for a scale.</summary>
+        public void Rescale(float scale)
+        {
+            _scale = scale;
+            SuspendLayout();
+            Font = Ui.Font(scale);
+            foreach (Action size in _sizes) size();
+            ResumeLayout(true);
+            Fill();
+            _detailsOf = null;
+            ShowDetails();
+        }
+
+        void CheckScale()
+        {
+            if (!IsHandleCreated || IsDisposed) return;
+            float scale = Ui.ScaleOf(Handle);
+            if (Math.Abs(scale - _scale) > 0.01f) Rescale(scale);
+        }
+
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);
+            CheckScale();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _watch.Dispose();
+            base.Dispose(disposing);
         }
 
         int Px(int size) { return (int)Math.Round(size * _scale); }
 
         ToolStripButton AddButton(string command, string text)
         {
-            ToolStripButton button = new ToolStripButton(text, Icons.Command(command, Px(20))) { DisplayStyle = ToolStripItemDisplayStyle.Image, Tag = command, AutoToolTip = true };
+            ToolStripButton button = new ToolStripButton(text) { DisplayStyle = ToolStripItemDisplayStyle.Image, Tag = command, AutoToolTip = true };
+            _sizes.Add(delegate { button.Image = Icons.Command(command, Px(20)); });
             button.Click += delegate { Do(command); };
             _buttons.Items.Add(button);
             return button;
@@ -117,8 +172,9 @@ namespace PdmLite
         ListView NewList(params object[] columns)
         {
             ListView list = new SmoothList { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false };
-            for (int i = 0; i < columns.Length; i += 2) list.Columns.Add((string)columns[i], Px((int)columns[i + 1]));
+            for (int i = 0; i < columns.Length; i += 2) list.Columns.Add((string)columns[i], (int)columns[i + 1]);
             _theme.Apply(list);
+            Ui.Native(list, _theme.Dark ? "DarkMode_Explorer" : "Explorer");
             return list;
         }
 
@@ -126,19 +182,26 @@ namespace PdmLite
         {
             Panel all = new Panel { Dock = DockStyle.Fill };
             EventHandler first = null;
-            ToolStrip heads = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Top, Padding = new Padding(4, 2, 4, 2) };
+            ToolStrip heads = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Top };
             _theme.Apply(heads);
+            ToolStripItem chosen = null;
+            Action mark = delegate
+            {
+                foreach (ToolStripItem item in heads.Items)
+                {
+                    item.Font = Ui.Font(_scale, item == chosen);
+                    item.ForeColor = item == chosen ? _theme.Text : _theme.Faint;
+                }
+            };
+            _sizes.Add(delegate { heads.Font = Font; heads.Padding = new Padding(Px(4), Px(2), Px(4), Px(2)); mark(); });
             for (int i = 0; i < pages.Length; i += 2)
             {
                 Control page = (Control)pages[i + 1];
                 ToolStripButton head = new ToolStripButton((string)pages[i]) { DisplayStyle = ToolStripItemDisplayStyle.Text };
                 EventHandler choose = delegate
                 {
-                    foreach (ToolStripItem item in heads.Items)
-                    {
-                        item.Font = new Font(Font, item == head ? FontStyle.Bold : FontStyle.Regular);
-                        item.ForeColor = item == head ? _theme.Text : _theme.Faint;
-                    }
+                    chosen = head;
+                    mark();
                     for (int other = 1; other < pages.Length; other += 2) ((Control)pages[other]).Visible = pages[other] == page;
                 };
                 head.Click += choose;
@@ -158,6 +221,8 @@ namespace PdmLite
             menu.Opening += delegate(object sender, System.ComponentModel.CancelEventArgs e)
             {
                 menu.Items.Clear();
+                menu.Font = Font;
+                menu.ImageScalingSize = new Size(Px(16), Px(16));
                 e.Cancel = _files.SelectedItems.Count == 0;
                 if (e.Cancel) return;
                 AddItem(menu.Items, "open-local", "Open", null, true);
@@ -168,6 +233,7 @@ namespace PdmLite
                 ToolStripMenuItem states = new ToolStripMenuItem("Change state", Icons.Command("release", Px(16)));
                 FillStates(states.DropDownItems);
                 _theme.Apply(states.DropDown);
+                states.DropDown.Font = Font;
                 menu.Items.Add(states);
                 AddItem(menu.Items, "rename", "Rename or move...", "rename", Possible("rename"));
                 menu.Items.Add(new ToolStripSeparator());
@@ -286,6 +352,7 @@ namespace PdmLite
             if (_root != null) Add(_root, 0, "");
             foreach (ListViewItem item in _files.Items) if (selected.Contains(((Row)item.Tag).Key)) item.Selected = true;
             if (_files.Items.Count > 0 && _files.SelectedItems.Count == 0) _files.Items[0].Selected = true;
+            Ui.FitColumns(_files, _scale);
             _files.EndUpdate();
             if (top > 0 && top < _files.Items.Count) _files.TopItem = _files.Items[top];
             SelectionChanged();
@@ -389,6 +456,7 @@ namespace PdmLite
                 _uses.Items.Add(new ListViewItem(new[] { use.Text("name"), use.Text("version"), use.Text("quantity") })
                     { ImageKey = _icons.For(FileStatus.KindOf(use.Text("name")), "") });
             if (_uses.Items.Count == 0) _uses.Items.Add(new ListViewItem(new[] { "Not used by anything", "", "" }) { ForeColor = _theme.Faint });
+            foreach (ListView list in new[] { _card, _history, _uses }) Ui.FitColumns(list, _scale);
         }
 
         /// <summary>The vault keeps time in UTC.</summary>
