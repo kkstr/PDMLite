@@ -743,7 +743,11 @@ fn only_the_vaults_own_copy_is_acted_on() {
     assert_eq!(rows["ok"][1]["expected"], Value::Null, "{rows}");
 
     // A longer way round is the same file, and on Windows so are other capitals.
-    let name = if cfg!(windows) { "p.SLDPRT" } else { "P.SLDPRT" };
+    let name = if cfg!(windows) {
+        "p.SLDPRT"
+    } else {
+        "P.SLDPRT"
+    };
     let round = s.folder("PC").join("..").join("PC").join(name);
     let reply = check_in(&round);
     assert_eq!(reply["ok"]["version"], 2, "{reply}");
