@@ -36,10 +36,20 @@ spec doesn't say when it should arrive. Its design is still open to change:
 
 ## Still to do
 
-- k tries the add-in's menu and panel, and the vault folder in File Explorer.
-- k tries renaming and moving on copies.
-- Later, when k wants it: connect the nightly backup, and pick a provider for the encrypted cloud copy.
-- Try the add-in on nested assemblies, several configurations, virtual components and Toolbox parts.
+This is the suggested order, not k's decision.
+
+1. k tries the add-in's menu and panel, the vault folder in File Explorer, and renaming and moving, on copies. Fix what
+   turns up.
+2. Install on the Dell with a throwaway vault. The steps are in [VaultServer](https://github.com/kkstr/VaultServer), and
+   faults in the installer are fixed here.
+3. Move the vault from WSL to the Dell by backup and restore.
+4. Later, when k wants it: connect the nightly backup, and pick a provider for the encrypted cloud copy.
+5. Try the add-in on nested assemblies, several configurations, virtual components and Toolbox parts.
+6. Give AI agents a read-only way in, through the API. Start with what the API already offers.
+
+## Known faults
+
+- The Windows test `files_are_listed_first_and_downloaded_when_opened` is flaky: "Access is denied".
 
 ## Known limits of the vault core
 
