@@ -25,7 +25,7 @@ const BACKUP_DATABASE: &str = "backup.db";
 
 pub struct Vault {
     pub(crate) db: Db,
-    store: Store,
+    pub(crate) store: Store,
 }
 
 /// The result of re-reading everything in a vault.
@@ -779,7 +779,7 @@ fn require_unused(tx: &Tx, name: &str) -> Result<()> {
     }
 }
 
-fn info(tx: &Tx, name: &str) -> Result<FileInfo> {
+pub(crate) fn info(tx: &Tx, name: &str) -> Result<FileInfo> {
     tx.file(&name::key(name))?
         .map(|(_, info)| info)
         .ok_or_else(|| Error::NoSuchFile(name.to_owned()))
@@ -898,7 +898,7 @@ fn plan(tx: &Tx, change: &Relocation) -> Result<Plan> {
     Ok(Plan { moves, updates })
 }
 
-fn transition(
+pub(crate) fn transition(
     tx: &Tx,
     actor: &Actor,
     key: Option<&KeyInfo>,
@@ -1172,7 +1172,9 @@ fn require_released_references(tx: &Tx, name: &str, version: i64) -> Result<()> 
         let revisions = tx.revisions(file)?;
         if used_info.state_kind != StateKind::Released {
             problems.push(format!("{} is {}", used.name, used_info.state_name));
-        } else if !revisions.iter().any(|r| r.version == used.version) {
+        } else if !revisions.iter().any(|r| r.version == used.version)
+            && !tx.released_as_written(file, used.version)?
+        {
             problems.push(format!(
                 "it uses version {} of {}, which was never released",
                 used.version, used.name
@@ -1190,7 +1192,7 @@ fn require_released_references(tx: &Tx, name: &str, version: i64) -> Result<()> 
 }
 
 /// Like `find_present`, for changes and new references, which a deleted file can't take part in.
-fn find_live(tx: &Tx, name: &str) -> Result<(i64, String)> {
+pub(crate) fn find_live(tx: &Tx, name: &str) -> Result<(i64, String)> {
     let (id, name) = find_present(tx, name)?;
     if info(tx, &name)?.deleted {
         return Err(Error::Deleted(name));
@@ -1209,7 +1211,12 @@ fn require_free(tx: &Tx, file: i64, name: &str) -> Result<()> {
     }
 }
 
-fn find_version(tx: &Tx, file: i64, name: &str, number: Option<u32>) -> Result<(i64, Version)> {
+pub(crate) fn find_version(
+    tx: &Tx,
+    file: i64,
+    name: &str,
+    number: Option<u32>,
+) -> Result<(i64, Version)> {
     tx.version(file, number)?
         .ok_or_else(|| Error::NoSuchVersion {
             name: name.to_owned(),

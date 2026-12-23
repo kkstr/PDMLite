@@ -30,6 +30,7 @@ treated as agreed.
 | 2026-12-24 | The vault is protected by a password outside SOLIDWORKS too, with one sign-in for everything, not one through SOLIDWORKS. | Signing in belongs to the Windows programs, and the add-in uses their sign-in. |
 | 2026-12-24 | Folders can be made in the vault folder in File Explorer. | The server keeps folders, also empty ones. |
 | 2026-12-24 | The data card's fields follow k's own property files, and weight is a variable of the part. | The first variables and the SOLIDWORKS properties they come from are in the [shared contract](admin-api.md). The lists in those files are imported into the vault and not kept in Git. |
+| 2026-12-24 | At release, the initials and dates of who checked and approved are written into the SOLIDWORKS file, so that the title block shows them. | The released content is a new version, stored in the same step as the release, all or nothing. Proposed by Claude: the vault takes new content only as part of a release, made from the latest version by someone who may release it, and it can't check that only properties changed. An assembly built from the version before can still be released. |
 | 2026-12-24 | The vault in WSL held only test data, and k had it and its server deleted. | The Dell's vault is the only one. Nothing is moved from WSL, which stays for building and testing. |
 
 ## Found out by testing

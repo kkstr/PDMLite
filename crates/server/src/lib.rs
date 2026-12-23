@@ -24,8 +24,8 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::io::{StreamReader, SyncIoBridge};
 use vault::{
-    Action, Actor, Card, CheckIn, Checksum, ConfigurationValues, Configurations, Error, FileInfo,
-    KeyInfo, Reference, Relocation, Right, Said, Vault, Version, Which,
+    Action, Actor, Card, CheckIn, Checksum, ConfigurationValues, Configurations, ContentRelease,
+    Error, FileInfo, KeyInfo, Reference, Relocation, Right, Said, Vault, Version, Which,
 };
 
 mod admin;
@@ -134,6 +134,7 @@ fn table(guessing: Arc<Mutex<Guessing>>) -> Vec<Route> {
         state("/files/{name}/reinstate", Action::Reinstate),
         post("/files/{name}/transition", view, transition),
         post("/transition", view, transition_many),
+        post("/transition-with-content", view, transition_with_content),
         post("/me/initials", Needs::Writer, own_initials),
         get("/files/{name}/transitions", view, admin::transitions),
         get("/workflow", view, admin::workflow),
@@ -880,6 +881,18 @@ async fn relocate(
             vault.relocate_configured(&actor, &change, &configurations, content)
         },
     )
+    .await
+}
+
+/// The first line of the body is a `ContentRelease`. The new content of its updates follows.
+async fn transition_with_content(
+    Key(key): Key,
+    State(root): State<Root>,
+    body: Body,
+) -> Reply<Vec<FileInfo>> {
+    upload(root, body, move |vault, content, change: ContentRelease| {
+        vault.release_with_content(&key, &change, content)
+    })
     .await
 }
 

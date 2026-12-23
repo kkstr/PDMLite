@@ -42,6 +42,7 @@ const ROUTES: &[(&str, &str, Needs)] = &[
     ("POST", "/files/{name}/reinstate", R(View)),
     ("POST", "/files/{name}/transition", R(View)),
     ("POST", "/transition", R(View)),
+    ("POST", "/transition-with-content", R(View)),
     ("POST", "/me/initials", Writer),
     ("GET", "/files/{name}/transitions", R(View)),
     ("GET", "/workflow", R(View)),

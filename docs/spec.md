@@ -60,6 +60,8 @@ a file never needs checking out for that.
   again. The history keeps every earlier value.
 - One user may both check and approve, unless an administrator forbids it for a transition.
 - An assembly and its parts can be moved in one step, all or none.
+- A release can bring new content along: the same files with the initials and dates written into them, so that their title
+  blocks show them. It is stored as a new version, in the same step. Parents in that step use the new versions.
 
 ### Files and versions
 

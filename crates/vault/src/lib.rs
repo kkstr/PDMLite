@@ -12,6 +12,7 @@ mod db;
 mod error;
 pub mod jobs;
 mod name;
+mod release;
 mod rights;
 mod store;
 mod variables;
@@ -30,6 +31,7 @@ pub use configuration::{ConfigurationValues, Configurations, ConfiguredUse};
 pub use error::{Error, Result};
 /// Whether a file or folder name can be used. Programs that get names from a server check them again.
 pub use name::check as check_name;
+pub use release::{ContentRelease, ContentUpdate};
 pub use rights::{Right, Rights};
 pub use variables::{FileKind, Source, Variable, VariableInput, VariableType, WorkedOut};
 pub use vault::{Health, Vault};

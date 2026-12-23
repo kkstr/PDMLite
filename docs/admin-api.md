@@ -311,3 +311,8 @@ T5. CheckedDate and ApprovedDate have no box in the format yet. Write them anywa
 37. Migration: only a workflow exactly as before gets Checked and Approved. Releases made before show whoever released as "Checked By", with that day.
 38. Initials (users and Checked By / Approved By) are 1 to 5 letters, stored in capitals. POST /me/initials {"initials": ""} clears a user's own.
 
+### Writing the approval into the file, as built in `release-content`
+39. As 29 and 30. "Watermark" and "Project Path" in "written" are accepted and not compared. A wrong checksum is 400. The log gets
+    "write_approval" for a new content and "update_references" for a parent that got a new version with the same content.
+40. A part released with new content leaves assemblies that were built from the version before it: they can still be released, because the
+    vault records which version each was written from (schema 13). Their references stay on the version they were built from.

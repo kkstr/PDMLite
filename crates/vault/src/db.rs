@@ -37,6 +37,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_10.sql"),
     include_str!("schema_11.sql"),
     include_str!("schema_12.sql"),
+    include_str!("schema_13.sql"),
 ];
 
 /// The migration after which the owner of older vaults becomes a user.
@@ -481,6 +482,26 @@ impl Tx<'_> {
             ],
         )?;
         Ok(self.0.last_insert_rowid())
+    }
+
+    pub fn insert_written_from(&self, version: i64, from: i64) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO written_from (version_id, from_version_id) VALUES (?1, ?2)",
+            [version, from],
+        )?;
+        Ok(())
+    }
+
+    /// Whether a release was made of what came of writing the approval into this version.
+    pub fn released_as_written(&self, file: i64, number: u32) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS (SELECT 1 FROM versions v
+                 JOIN written_from w ON w.from_version_id = v.id
+                 JOIN revisions r ON r.version_id = w.version_id
+                 WHERE v.file_id = ?1 AND v.number = ?2)",
+            params![file, number],
+            |row| row.get(0),
+        )?)
     }
 
     /// All versions of a file, newest first.

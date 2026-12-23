@@ -760,3 +760,40 @@ fn an_older_program_is_refused_by_name_on_a_checked_or_approved_file() {
         assert_eq!(after, file);
     }
 }
+
+#[test]
+fn a_release_can_bring_new_content_over_the_network() {
+    let s = start();
+    s.json(
+        "POST",
+        "/files/P.SLDPRT/add",
+        &upload(json!({"checksum": sum(b"p")}), b"p"),
+    );
+    let mut release = Value::Null;
+    for (key, step) in [("check", "Checked"), ("approve", "Approved")] {
+        let (_, usable) = s.json("GET", "/files/P.SLDPRT/transitions", b"");
+        let usable = usable.as_array().unwrap();
+        let id = usable.iter().find(|t| t["key"] == key).unwrap()["id"].clone();
+        let body = json!({"transition": id, "values": signed(step)}).to_string();
+        s.json("POST", "/files/P.SLDPRT/transition", body.as_bytes());
+        let (_, usable) = s.json("GET", "/files/P.SLDPRT/transitions", b"");
+        let usable = usable.as_array().unwrap();
+        if let Some(found) = usable.iter().find(|t| t["key"] == "release") {
+            release = found["id"].clone();
+        }
+    }
+    let header = json!({"transition": release, "files": ["P.SLDPRT"], "updates": [{
+        "name": "P.SLDPRT", "version": 1, "checksum": sum(b"signed"), "size": 6,
+        "written": {"Checked By": "AB", "Revision": "0"},
+        "configurations": {"Default": {}}, "active_configuration": "Default",
+    }]});
+    let path = "/transition-with-content";
+    let (status, reply) = s.json("POST", path, &upload(header.clone(), b"forged"));
+    assert_eq!(status, 400, "{reply}");
+    let (status, files) = s.json("POST", path, &upload(header, b"signed"));
+    assert_eq!(status, 200, "{files}");
+    assert_eq!(
+        (&files[0]["state"], &files[0]["latest_version"]),
+        (&json!("released"), &json!(2))
+    );
+}
