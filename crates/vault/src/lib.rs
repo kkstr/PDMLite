@@ -7,6 +7,7 @@ mod account;
 mod admin;
 mod card;
 mod checksum;
+mod configuration;
 mod db;
 mod error;
 pub mod jobs;
@@ -25,6 +26,7 @@ pub use account::{MIN_PASSWORD, SignedIn};
 pub use admin::{AdminEntry, Group, GroupInput, Me, NewUser, SignIn, User, UserInput};
 pub use card::CARD_FIELDS;
 pub use checksum::{Checksum, ParseChecksumError};
+pub use configuration::{ConfigurationValues, Configurations, ConfiguredUse};
 pub use error::{Error, Result};
 /// Whether a file or folder name can be used. Programs that get names from a server check them again.
 pub use name::check as check_name;
@@ -54,6 +56,8 @@ pub struct CheckIn {
     pub references: Option<Vec<Reference>>,
     /// Changes to the data card. Fields left out keep their value, and an empty value clears one.
     pub card: BTreeMap<String, String>,
+    /// What the configurations hold. If given, it replaces what was there.
+    pub configurations: Configurations,
 }
 
 /// A file that an assembly or drawing uses.
@@ -64,6 +68,9 @@ pub struct Reference {
     /// `None` means the latest version.
     pub version: Option<u32>,
     pub quantity: u32,
+    /// Which of its configurations is used. The same file can be listed once for each.
+    #[serde(default)]
+    pub configuration: Option<String>,
 }
 
 /// One side of a recorded reference.
@@ -307,6 +314,9 @@ pub struct Card {
     pub released: Option<Revision>,
     /// Filled-in fields only. `Vault::variables` lists them all, in order.
     pub fields: BTreeMap<String, String>,
+    /// Empty if none were recorded.
+    pub configurations: ConfigurationValues,
+    pub active_configuration: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -318,6 +328,10 @@ struct CardAnswer {
     part_number: Option<String>,
     released: Option<Revision>,
     fields: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    configurations: ConfigurationValues,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    active_configuration: Option<String>,
 }
 
 impl From<CardAnswer> for Card {
@@ -333,6 +347,8 @@ impl From<CardAnswer> for Card {
             part_number: c.part_number,
             released: c.released,
             fields: c.fields,
+            configurations: c.configurations,
+            active_configuration: c.active_configuration,
         }
     }
 }
@@ -346,6 +362,8 @@ impl From<Card> for CardAnswer {
             part_number: c.part_number,
             released: c.released,
             fields: c.fields,
+            configurations: c.configurations,
+            active_configuration: c.active_configuration,
         }
     }
 }

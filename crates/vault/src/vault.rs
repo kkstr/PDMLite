@@ -8,13 +8,14 @@ use std::time::Duration;
 
 use crate::account::new_key;
 use crate::admin::rights;
+use crate::configuration::{self, Recorded};
 use crate::db::{Db, Tx};
 use crate::error::{Error, IoContext, Result};
 use crate::store::{Store, sync_dir};
 use crate::{
-    Action, Actor, Card, CheckIn, Checksum, Effect, FileInfo, FileKind, KeyInfo, LogEntry,
-    MAX_COMMENT, Reference, Relocation, Revision, Right, StateKind, UsedVersion, Version, Which,
-    card, name, workflow,
+    Action, Actor, Card, CheckIn, Checksum, Configurations, ConfiguredUse, Effect, FileInfo,
+    FileKind, KeyInfo, LogEntry, MAX_COMMENT, Reference, Relocation, Revision, Right, StateKind,
+    UsedVersion, Version, Which, card, name, workflow,
 };
 
 const DATABASE: &str = "vault.db";
@@ -83,7 +84,12 @@ impl Vault {
             let mut card = BTreeMap::new();
             card::apply(&mut card, &details.card, &tx.variable_names()?)?;
             let references = details.references.as_deref().unwrap_or_default();
-            Ok((resolve(tx, None, references)?, card))
+            let configurations = configuration::next(
+                Recorded::default(),
+                &details.configurations,
+                &tx.variable_names()?,
+            )?;
+            Ok((resolve(tx, None, references)?, card, configurations))
         };
 
         // Checked before the copy so a refusal is quick, and again after it because things may have
@@ -91,7 +97,7 @@ impl Vault {
         self.db.read(allowed)?;
         let stored = self.store.insert(content, details.expected.as_ref())?;
         self.db.write(|tx| {
-            let (references, card) = allowed(tx)?;
+            let (references, card, configurations) = allowed(tx)?;
             let workflow = tx.workflow()?;
             let uid = uuid::Uuid::new_v4().to_string();
             let file = tx.insert_file(&uid, name, &key, &workflow::start(&workflow)?.key)?;
@@ -99,6 +105,7 @@ impl Vault {
                 tx.number_part(file)?;
             }
             let id = tx.insert_version(file, 1, stored, &details.comment, actor)?;
+            tx.insert_configurations(id, &configurations)?;
             record(tx, actor, "add", file, id, &references, &card)
         })
     }
@@ -139,16 +146,22 @@ impl Vault {
             };
             let mut card = tx.card(latest_id)?;
             card::apply(&mut card, &details.card, &tx.variable_names()?)?;
-            Ok((file, latest.number, references, card))
+            let configurations = configuration::next(
+                tx.configurations(latest_id)?,
+                &details.configurations,
+                &tx.variable_names()?,
+            )?;
+            Ok((file, latest.number, references, card, configurations))
         };
 
         // Checked twice for the same reason as in `add`.
         self.db.read(allowed)?;
         let stored = self.store.insert(content, details.expected.as_ref())?;
         self.db.write(|tx| {
-            let (file, latest, references, card) = allowed(tx)?;
+            let (file, latest, references, card, configurations) = allowed(tx)?;
             tx.delete_checkout(file)?;
             let id = tx.insert_version(file, latest + 1, stored, &details.comment, actor)?;
+            tx.insert_configurations(id, &configurations)?;
             record(tx, actor, "check_in", file, id, &references, &card)
         })
     }
@@ -221,7 +234,10 @@ impl Vault {
                 None => file_info.part_number,
             };
             let released = tx.revisions(file)?;
+            let configurations = tx.configurations(id)?;
             Ok(Card {
+                configurations: configurations.values,
+                active_configuration: configurations.active,
                 version: version.number,
                 state: file_info.state,
                 state_key: file_info.state_key,
@@ -319,6 +335,18 @@ impl Vault {
         &self,
         actor: &Actor,
         change: &Relocation,
+        content: impl Read,
+    ) -> Result<Vec<FileInfo>> {
+        self.relocate_configured(actor, change, &[], content)
+    }
+
+    /// `relocate` with what the configurations of the new content hold, one entry for each
+    /// update in the same order. Updates without one keep what their file had.
+    pub fn relocate_configured(
+        &self,
+        actor: &Actor,
+        change: &Relocation,
+        configurations: &[Configurations],
         mut content: impl Read,
     ) -> Result<Vec<FileInfo>> {
         // Checked twice for the same reason as in `add`.
@@ -354,10 +382,18 @@ impl Vault {
                 let id = tx.insert_version(update.file, number, stored, &comment, actor)?;
                 replaced.insert(update.version, id);
             }
-            for update in &plan.updates {
+            let not_stated = Configurations::default();
+            for (at, update) in plan.updates.iter().enumerate() {
                 let id = replaced[&update.version];
-                for (child, _, quantity) in tx.reference_rows(update.version)? {
-                    tx.insert_reference(id, *replaced.get(&child).unwrap_or(&child), quantity)?;
+                let recorded = configuration::next(
+                    tx.configurations(update.version)?,
+                    configurations.get(at).unwrap_or(&not_stated),
+                    &tx.variable_names()?,
+                )?;
+                tx.insert_configurations(id, &recorded)?;
+                for (child, _, quantity, used) in tx.reference_rows(update.version)? {
+                    let child = *replaced.get(&child).unwrap_or(&child);
+                    tx.insert_reference(id, child, quantity, &used)?;
                 }
                 tx.insert_card(id, &tx.card(update.version)?)?;
                 let released = tx.revisions(update.file)?;
@@ -461,7 +497,7 @@ impl Vault {
             let mut found = vec![(name, version)];
             let mut next = 0;
             while next < rows.len() {
-                for (id, name, _) in tx.reference_rows(rows[next].0)? {
+                for (id, name, ..) in tx.reference_rows(rows[next].0)? {
                     let (file, version) = tx.version_row(id)?;
                     let known = rows.iter().position(|&(_, known)| known == file);
                     if let Some(at) = known
@@ -514,6 +550,18 @@ impl Vault {
         self.db.read(|tx| {
             let (file, name) = find(tx, name)?;
             tx.references(find_version(tx, file, &name, number)?.0)
+        })
+    }
+
+    /// The same, with a row for each configuration of each file that is used.
+    pub fn configured_references(
+        &self,
+        name: &str,
+        number: Option<u32>,
+    ) -> Result<Vec<ConfiguredUse>> {
+        self.db.read(|tx| {
+            let (file, name) = find(tx, name)?;
+            tx.configured_references(find_version(tx, file, &name, number)?.0)
         })
     }
 
@@ -967,24 +1015,43 @@ fn other_user(tx: &Tx, holder: &str, actor: &str) -> Result<bool> {
         && tx.login(actor)?.is_some())
 }
 
-/// Turns reference names into (version row, quantity), refusing anything not in the vault.
-fn resolve(tx: &Tx, parent: Option<i64>, references: &[Reference]) -> Result<Vec<(i64, u32)>> {
-    let mut seen = Vec::new();
+/// Turns reference names into (version row, quantity, configuration), refusing anything not in
+/// the vault.
+fn resolve(
+    tx: &Tx,
+    parent: Option<i64>,
+    references: &[Reference],
+) -> Result<Vec<(i64, u32, String)>> {
+    // The file, its configuration without regard to case, and the version.
+    let mut seen: Vec<(i64, String, i64)> = Vec::new();
     let mut resolved = Vec::new();
     for reference in references {
         let (file, name) = find_live(tx, &reference.name)?;
         if Some(file) == parent {
             return Err(Error::SelfReference(name));
         }
-        if seen.contains(&file) {
+        let used = reference.configuration.clone().unwrap_or_default();
+        if !used.is_empty() {
+            configuration::check_name(&used)?;
+        }
+        let key = used.to_lowercase();
+        if seen.iter().any(|(other, c, _)| *other == file && *c == key) {
             return Err(Error::DuplicateReference(name));
         }
         if reference.quantity == 0 {
             return Err(Error::ZeroQuantity(name));
         }
-        seen.push(file);
         let (version, _) = find_version(tx, file, &name, reference.version)?;
-        resolved.push((version, reference.quantity));
+        if seen
+            .iter()
+            .any(|&(other, _, v)| other == file && v != version)
+        {
+            return Err(Error::Invalid(format!(
+                "\"{name}\" is listed at two different versions"
+            )));
+        }
+        seen.push((file, key, version));
+        resolved.push((version, reference.quantity, used));
     }
     Ok(resolved)
 }
@@ -996,11 +1063,11 @@ fn record(
     action: &str,
     file: i64,
     version: i64,
-    references: &[(i64, u32)],
+    references: &[(i64, u32, String)],
     card: &BTreeMap<String, String>,
 ) -> Result<Version> {
-    for &(child, quantity) in references {
-        tx.insert_reference(version, child, quantity)?;
+    for (child, quantity, configuration) in references {
+        tx.insert_reference(version, *child, *quantity, configuration)?;
     }
     tx.insert_card(version, card)?;
     tx.insert_log(actor, action, file, Some(version))?;

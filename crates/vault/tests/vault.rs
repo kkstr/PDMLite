@@ -110,6 +110,7 @@ fn uses(references: &[(&str, Option<u32>, u32)]) -> CheckIn {
             name: name.into(),
             version,
             quantity,
+            configuration: None,
         });
     CheckIn {
         references: Some(references.collect()),

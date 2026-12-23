@@ -24,8 +24,8 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::io::{StreamReader, SyncIoBridge};
 use vault::{
-    Action, Actor, Card, CheckIn, Checksum, Error, FileInfo, KeyInfo, Reference, Relocation, Right,
-    Vault, Version, Which,
+    Action, Actor, Card, CheckIn, Checksum, ConfigurationValues, Configurations, Error, FileInfo,
+    KeyInfo, Reference, Relocation, Right, Vault, Version, Which,
 };
 
 mod admin;
@@ -640,9 +640,9 @@ async fn references(
     _: Caller,
     State(root): State<Root>,
     Path((name, number)): Path<(String, u32)>,
-) -> Reply<Vec<vault::UsedVersion>> {
+) -> Reply<Vec<vault::ConfiguredUse>> {
     with_vault(root, move |vault| {
-        Ok(Json(vault.references(&name, Some(number))?))
+        Ok(Json(vault.configured_references(&name, Some(number))?))
     })
     .await
 }
@@ -748,6 +748,8 @@ struct UploadHeader {
     references: Option<Vec<Reference>>,
     #[serde(default)]
     card: BTreeMap<String, String>,
+    configurations: Option<ConfigurationValues>,
+    active_configuration: Option<String>,
 }
 
 /// Far more than an assembly with ten thousand references needs.
@@ -774,6 +776,10 @@ impl From<UploadHeader> for CheckIn {
             expected: Some(header.checksum),
             references: header.references,
             card: header.card,
+            configurations: Configurations {
+                configurations: header.configurations,
+                active_configuration: header.active_configuration,
+            },
         }
     }
 }
@@ -837,10 +843,38 @@ async fn relocate(
     State(root): State<Root>,
     body: Body,
 ) -> Reply<Vec<FileInfo>> {
-    upload(root, body, move |vault, content, change: Relocation| {
-        vault.relocate(&actor, &change, content)
-    })
+    upload(
+        root,
+        body,
+        move |vault, content, mut header: serde_json::Value| {
+            let (change, configurations) = relocation(&mut header)?;
+            vault.relocate_configured(&actor, &change, &configurations, content)
+        },
+    )
     .await
+}
+
+/// Takes what each update says about configurations out of the first line, and reads the rest as
+/// before.
+fn relocation(header: &mut serde_json::Value) -> vault::Result<(Relocation, Vec<Configurations>)> {
+    let bad = |e: serde_json::Error| {
+        Error::Invalid(format!("the first line of the upload is not right: {e}"))
+    };
+    let mut configurations = Vec::new();
+    let updates = header
+        .get_mut("updates")
+        .and_then(serde_json::Value::as_array_mut);
+    for update in updates.into_iter().flatten() {
+        let mut stated = serde_json::Map::new();
+        if let Some(update) = update.as_object_mut() {
+            for field in ["configurations", "active_configuration"] {
+                stated.extend(update.remove(field).map(|value| (field.to_owned(), value)));
+            }
+        }
+        configurations.push(serde_json::from_value(stated.into()).map_err(bad)?);
+    }
+    let change = Relocation::deserialize(&*header).map_err(bad)?;
+    Ok((change, configurations))
 }
 
 async fn check_out(

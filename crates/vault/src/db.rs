@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 mod accounts;
+mod configurations;
 mod variables;
 mod workflow;
 
@@ -15,8 +16,8 @@ use rusqlite::{
 };
 
 use crate::{
-    Actor, Checkout, Checksum, Error, FileInfo, KeyInfo, LogEntry, Result, Revision, UsedVersion,
-    Version, Workflow,
+    Actor, Checkout, Checksum, ConfiguredUse, Error, FileInfo, KeyInfo, LogEntry, Result, Revision,
+    UsedVersion, Version, Workflow,
 };
 
 /// Marks the database file as a PDMLite vault ("PDML").
@@ -33,6 +34,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_8.sql"),
     include_str!("schema_9.sql"),
     include_str!("schema_10.sql"),
+    include_str!("schema_11.sql"),
 ];
 
 /// The migration after which the owner of older vaults becomes a user.
@@ -477,24 +479,33 @@ impl Tx<'_> {
             .optional()?)
     }
 
-    pub fn insert_reference(&self, parent: i64, child: i64, quantity: u32) -> Result<()> {
+    pub fn insert_reference(
+        &self,
+        parent: i64,
+        child: i64,
+        quantity: u32,
+        configuration: &str,
+    ) -> Result<()> {
         self.0.execute(
-            "INSERT INTO version_references (parent_id, child_id, quantity, child_name)
-             SELECT ?1, v.id, ?3, f.name FROM versions v JOIN files f ON f.id = v.file_id
+            "INSERT INTO version_references
+                 (parent_id, child_id, quantity, child_name, configuration)
+             SELECT ?1, v.id, ?3, f.name, ?4 FROM versions v JOIN files f ON f.id = v.file_id
              WHERE v.id = ?2",
-            params![parent, child, quantity],
+            params![parent, child, quantity, configuration],
         )?;
         Ok(())
     }
 
-    /// The version rows that a version was built from, each with the name its content uses for it
-    /// and the quantity.
-    pub fn reference_rows(&self, parent: i64) -> Result<Vec<(i64, String, u32)>> {
+    /// The version rows that a version was built from, each with the name its content uses for it,
+    /// the quantity and the configuration, one row for each configuration.
+    pub fn reference_rows(&self, parent: i64) -> Result<Vec<(i64, String, u32, String)>> {
         let mut query = self.0.prepare(
-            "SELECT child_id, child_name, quantity FROM version_references
-             WHERE parent_id = ?1 ORDER BY child_name",
+            "SELECT child_id, child_name, quantity, configuration FROM version_references
+             WHERE parent_id = ?1 ORDER BY child_name, configuration",
         )?;
-        let rows = query.query_map([parent], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        let rows = query.query_map([parent], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -507,13 +518,35 @@ impl Tx<'_> {
         )?)
     }
 
+    /// What a version was built from, one row for each configuration of each child.
+    pub fn configured_references(&self, parent: i64) -> Result<Vec<ConfiguredUse>> {
+        let mut query = self.0.prepare(
+            "SELECT f.name, v.number, r.quantity, r.configuration
+             FROM version_references r
+             JOIN versions v ON v.id = r.child_id JOIN files f ON f.id = v.file_id
+             WHERE r.parent_id = ?1 ORDER BY f.name_key, r.configuration",
+        )?;
+        let rows = query.query_map([parent], |row| {
+            let configuration: String = row.get(3)?;
+            Ok(ConfiguredUse {
+                used: UsedVersion {
+                    name: row.get(0)?,
+                    version: row.get(1)?,
+                    quantity: row.get(2)?,
+                },
+                configuration: Some(configuration).filter(|c| !c.is_empty()),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// What a version was built from.
     pub fn references(&self, parent: i64) -> Result<Vec<UsedVersion>> {
         self.used(
-            "SELECT f.name, v.number, r.quantity
+            "SELECT f.name, v.number, sum(r.quantity)
              FROM version_references r
              JOIN versions v ON v.id = r.child_id JOIN files f ON f.id = v.file_id
-             WHERE r.parent_id = ?1 ORDER BY f.name_key",
+             WHERE r.parent_id = ?1 GROUP BY v.id ORDER BY f.name_key",
             parent,
         )
     }
@@ -521,10 +554,10 @@ impl Tx<'_> {
     /// Every assembly or drawing version that used this version.
     pub fn referenced_by(&self, child: i64) -> Result<Vec<UsedVersion>> {
         self.used(
-            "SELECT f.name, v.number, r.quantity
+            "SELECT f.name, v.number, sum(r.quantity)
              FROM version_references r
              JOIN versions v ON v.id = r.parent_id JOIN files f ON f.id = v.file_id
-             WHERE r.child_id = ?1 ORDER BY f.name_key, v.number",
+             WHERE r.child_id = ?1 GROUP BY v.id ORDER BY f.name_key, v.number",
             child,
         )
     }

@@ -159,6 +159,7 @@ fn a_locked_approval_step_can_be_added() {
             name: "P.txt".into(),
             version: None,
             quantity: 1,
+            configuration: None,
         }]),
         ..Default::default()
     };
@@ -322,4 +323,89 @@ fn a_group_named_by_a_transition_stays() {
     w["transitions"][0]["groups"] = json!([]);
     set(&v, &w).unwrap();
     v.delete_group(&pc(), id).unwrap();
+}
+
+#[test]
+fn configurations_are_kept_with_their_version() {
+    let (_dir, v) = vault();
+    let stated = |value: Value| -> vault::Configurations { serde_json::from_value(value).unwrap() };
+    let part = vault::CheckIn {
+        configurations: stated(json!({
+            "configurations": {"Short": {"material": "S355", "Description": ""}, "Long": {}},
+            "active_configuration": "Long",
+        })),
+        ..Default::default()
+    };
+    v.add(&pc(), "P.SLDPRT", &b"p"[..], &part).unwrap();
+    let used = |configuration: &str, quantity| Reference {
+        name: "P.SLDPRT".into(),
+        version: None,
+        quantity,
+        configuration: Some(configuration.into()),
+    };
+    let assembly = |references| vault::CheckIn {
+        references: Some(references),
+        ..Default::default()
+    };
+    let twice = assembly(vec![used("Short", 2), used("short", 1)]);
+    let refused = v.add(&pc(), "A.SLDASM", &b"a"[..], &twice);
+    assert!(matches!(refused, Err(Error::DuplicateReference(_))));
+    let both = assembly(vec![used("Short", 2), used("Long", 3)]);
+    v.add(&pc(), "A.SLDASM", &b"a"[..], &both).unwrap();
+    let rows: Vec<_> = v
+        .configured_references("A.SLDASM", None)
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.configuration.unwrap(), r.used.quantity))
+        .collect();
+    assert_eq!(rows, [("Long".to_owned(), 3), ("Short".to_owned(), 2)]);
+    // Where only the files matter, they are counted together.
+    assert_eq!(v.references("A.SLDASM", None).unwrap()[0].quantity, 5);
+    assert_eq!(v.where_used("P.SLDPRT", None).unwrap()[0].quantity, 5);
+    assert_eq!(v.with_references("A.SLDASM", None).unwrap().len(), 2);
+
+    let card = v.card("P.SLDPRT", None).unwrap();
+    assert_eq!(card.active_configuration.as_deref(), Some("Long"));
+    assert_eq!(card.configurations["Short"]["Material"], "S355");
+    assert_eq!(card.configurations["Short"].len(), 1);
+    assert!(card.configurations["Long"].is_empty());
+
+    // A check-in that says nothing about them keeps them, and one that does replaces them.
+    v.check_out(&pc(), "P.SLDPRT").unwrap();
+    v.check_in(&pc(), "P.SLDPRT", &b"p2"[..], &Default::default())
+        .unwrap();
+    assert_eq!(
+        v.card("P.SLDPRT", None).unwrap().configurations,
+        card.configurations
+    );
+    v.check_out(&pc(), "P.SLDPRT").unwrap();
+    let only = vault::CheckIn {
+        configurations: stated(json!({"configurations": {"Only": {}}})),
+        ..Default::default()
+    };
+    v.check_in(&pc(), "P.SLDPRT", &b"p3"[..], &only).unwrap();
+    let now = v.card("P.SLDPRT", None).unwrap();
+    assert_eq!(now.configurations.keys().collect::<Vec<_>>(), ["Only"]);
+    assert_eq!(now.active_configuration, None);
+    assert_eq!(
+        v.card("P.SLDPRT", Some(1)).unwrap().configurations,
+        card.configurations
+    );
+    // A rename that stores a new version of the assembly keeps both rows.
+    let change = vault::Relocation {
+        moves: vec![vault::Move {
+            name: "P.SLDPRT".into(),
+            new_name: "Q.SLDPRT".into(),
+            folder: String::new(),
+        }],
+        updates: vec![vault::Update {
+            name: "A.SLDASM".into(),
+            version: 1,
+            checksum: vault::Checksum::of(&b"q"[..]).unwrap().0,
+            size: 1,
+        }],
+    };
+    v.relocate(&pc(), &change, &b"q"[..]).unwrap();
+    assert_eq!(v.configured_references("A.SLDASM", None).unwrap().len(), 2);
+    assert!(v.verify().unwrap().problems.is_empty());
 }

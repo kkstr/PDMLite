@@ -215,6 +215,7 @@ fn parse_reference(text: &str) -> Result<Reference, String> {
         name: name.to_owned(),
         version,
         quantity,
+        configuration: None,
     })
 }
 
@@ -571,6 +572,8 @@ fn check_in_details(vault: &Vault, file: &Path, details: Details) -> Result<Chec
         expected: Some(working::checksum(file)?),
         references: (details.uses_nothing || !uses.is_empty()).then_some(uses),
         card: details.fields.into_iter().collect(),
+        // Kept as they were: there is no model here to read them from.
+        configurations: Default::default(),
     })
 }
 

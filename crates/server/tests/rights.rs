@@ -408,3 +408,49 @@ fn a_change_of_state_can_carry_a_comment() {
     assert_eq!(status, 400, "{reply}");
     assert!(reply["error"].as_str().unwrap().contains("actions"));
 }
+
+#[test]
+fn configurations_travel_in_the_first_line_of_an_upload() {
+    let s = start();
+    let key = s.user("u", &[View, Edit, Rename], true);
+    let upload = |header: Value, content: &str| {
+        let mut body = header.to_string().into_bytes();
+        body.push(b'\n');
+        body.extend_from_slice(content.as_bytes());
+        body
+    };
+    let checksum = |content: &str| {
+        vault::Checksum::of(content.as_bytes())
+            .unwrap()
+            .0
+            .to_string()
+    };
+    let header = json!({
+        "checksum": checksum("p"),
+        "configurations": {"Short": {"Material": "S355"}}, "active_configuration": "Short",
+    });
+    let (status, reply) = s.send(&key, "POST", "/files/P.SLDPRT/add", &upload(header, "p"));
+    assert_eq!(status, 200, "{reply}");
+    let header = json!({
+        "checksum": checksum("a"),
+        "references": [{"name": "P.SLDPRT", "quantity": 2, "configuration": "Short"}],
+    });
+    let (status, reply) = s.send(&key, "POST", "/files/A.SLDASM/add", &upload(header, "a"));
+    assert_eq!(status, 200, "{reply}");
+    let (_, card) = s.send(&key, "GET", "/files/P.SLDPRT/versions/1/card", b"");
+    assert_eq!(card["configurations"]["Short"]["Material"], "S355");
+    assert_eq!(card["active_configuration"], "Short");
+    let (_, used) = s.send(&key, "GET", "/files/A.SLDASM/versions/1/references", b"");
+    assert_eq!(used[0]["configuration"], "Short");
+    let header = json!({
+        "moves": [{"name": "P.SLDPRT", "new_name": "Q.SLDPRT", "folder": ""}],
+        "updates": [{
+            "name": "A.SLDASM", "version": 1, "checksum": checksum("b"), "size": 1,
+            "configurations": {"Default": {}},
+        }],
+    });
+    let (status, reply) = s.send(&key, "POST", "/relocate", &upload(header, "b"));
+    assert_eq!(status, 200, "{reply}");
+    let (_, card) = s.send(&key, "GET", "/files/A.SLDASM/versions/2/card", b"");
+    assert_eq!(card["configurations"], json!({"Default": {}}));
+}
