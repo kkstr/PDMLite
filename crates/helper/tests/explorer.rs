@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+use cloud_filter::placeholder::{OpenOptions, UpdateOptions};
 use serde_json::json;
 use vault::{Action, Actor, CheckIn, Vault};
 
@@ -246,6 +247,78 @@ fn a_rename_in_the_vault_renames_the_file_here() {
     assert!(online_only(&listed) && !online_only(&had));
     assert_eq!(fs::read(&listed).unwrap(), b"listed only");
     assert!(read_only(&listed) && read_only(&had));
+}
+
+#[test]
+fn a_listed_file_that_was_moved_still_gets_new_versions() {
+    let s = Setup::new("moved");
+    s.add("P.SLDPRT", "", b"one");
+    s.wait("the listing", || s.path("P.SLDPRT").exists());
+    // Renaming it here, as the program now does, makes Windows drop its in-sync mark.
+    s.vault()
+        .move_to(&s.actor("PC"), "P.SLDPRT", "Jigs")
+        .unwrap();
+    let moved = s.path(r"Jigs\P.SLDPRT");
+    s.wait("the move", || moved.exists());
+    s.change("P.SLDPRT", b"version two");
+    s.wait("the new size", || {
+        fs::metadata(&moved).is_ok_and(|m| m.len() == 11)
+    });
+    assert!(online_only(&moved) && read_only(&moved));
+    assert_eq!(fs::read(&moved).unwrap(), b"version two");
+}
+
+#[test]
+fn a_changed_file_is_not_replaced_after_a_move() {
+    let s = Setup::new("changed");
+    s.add("P.SLDPRT", "", b"one");
+    let p = s.path("P.SLDPRT");
+    s.wait("the listing", || p.exists());
+    // Emptied without ever being downloaded, which is as little as a change can leave behind.
+    working::set_writable(&p, true).unwrap();
+    fs::File::options()
+        .write(true)
+        .truncate(true)
+        .open(&p)
+        .unwrap();
+    s.vault()
+        .move_to(&s.actor("PC"), "P.SLDPRT", "Jigs")
+        .unwrap();
+    s.change("P.SLDPRT", b"version two");
+    s.a_while();
+    assert_eq!(fs::read(&p).unwrap(), b"");
+    assert!(!s.path(r"Jigs\P.SLDPRT").exists());
+}
+
+#[test]
+fn a_file_partly_here_and_not_in_sync_is_left_alone() {
+    let mut s = Setup::new("partly");
+    let content = vec![7; 100_000];
+    s.add("P.SLDPRT", "", &content);
+    let p = s.path("P.SLDPRT");
+    s.wait("the listing", || p.exists());
+    assert!(fs::read(&p).unwrap() == content);
+    s.stop();
+    // As after a download that was cut short, on a file that was also renamed.
+    let mut details = OpenOptions::new().exclusive().open(&p).unwrap();
+    details
+        .update(
+            UpdateOptions::default()
+                .dehydrate_ranges(std::iter::once(0..4096))
+                .mark_not_in_sync(),
+            None,
+        )
+        .unwrap();
+    drop(details);
+    assert!(online_only(&p));
+    s.change("P.SLDPRT", b"version two");
+    s.start();
+    s.wait("the report", || {
+        let log = fs::read_to_string(s.dir.join("helper.log")).unwrap_or_default();
+        log.contains("P.SLDPRT: ") && log.contains("left alone")
+    });
+    assert!(online_only(&p));
+    assert_eq!(fs::metadata(&p).unwrap().len(), content.len() as u64);
 }
 
 #[test]
