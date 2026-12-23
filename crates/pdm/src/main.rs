@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use jiff::Timestamp;
 use vault::{
-    Action, Actor, CARD_FIELDS, Card, CheckIn, Health, Move, Reference, Relocation, UsedVersion,
+    Action, Actor, Card, CheckIn, Health, Move, Reference, Relocation, UsedVersion, Variable,
     Vault, Version,
 };
 
@@ -132,9 +132,21 @@ enum Command {
     },
     /// Show the change log
     Log,
-    /// Set the username and password to sign in to pdm-server with. Whoever signed in before has
-    /// to do it again. Asks twice, or reads one line if the password is piped in
+    /// Set a user's password for signing in to pdm-server, adding an administrator of that name
+    /// if there is no such user. Whoever signed in as them before has to do it again. Asks
+    /// twice, or reads one line if the password is piped in
     PasswordSet { username: String },
+    /// For when nobody can get in: enable a user and make them an administrator. Set a password
+    /// with password-set if it is forgotten too
+    AdminRestore { username: String },
+    /// List the users, and which of them are administrators or disabled
+    UserList,
+    /// What administrators have changed, newest first
+    AdminLog {
+        /// How many entries to show
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+    },
     /// Make a key that lets a computer use the vault through pdm-server
     KeyAdd {
         /// The computer's name, which will hold its check-outs
@@ -215,6 +227,7 @@ fn parse_reference(text: &str) -> Result<Reference, String> {
         name: name.to_owned(),
         version,
         quantity,
+        configuration: None,
     })
 }
 
@@ -340,7 +353,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Reinstate { name } => {
             change_state(&vault, &actor()?, &name, Action::Reinstate)?;
         }
-        Command::Card { name, version } => print_card(&vault.card(&name, version)?),
+        Command::Card { name, version } => {
+            print_card(&vault.card(&name, version)?, &vault.variables()?);
+        }
         Command::Revisions { name } => {
             for r in vault.revisions(&name)? {
                 println!(
@@ -386,7 +401,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 });
                 let state = match file.revision {
                     None => String::new(),
-                    Some(revision) => format!("  {} rev {revision}", file.state),
+                    Some(revision) => format!("  {} rev {revision}", file.state_name),
                 };
                 let folder = if file.folder.is_empty() {
                     String::new()
@@ -416,8 +431,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     "move" => format!("  was in /{was}"),
                     _ => format!("  was {was}"),
                 });
+                let said = entry
+                    .comment
+                    .map_or(String::new(), |c| format!("  \"{c}\""));
                 println!(
-                    "{}  {}  {} on {}  {}  {}{version}{was}",
+                    "{}  {}  {} on {}  {}  {}{version}{was}{said}",
                     entry.seq, entry.at, entry.user, entry.computer, entry.action, entry.file_name
                 );
             }
@@ -425,6 +443,30 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::PasswordSet { username } => {
             vault.set_password(&username, &new_password()?)?;
             println!("{username} can now sign in with that password");
+        }
+        Command::AdminRestore { username } => {
+            vault.restore_administrator(&actor()?, &username)?;
+            println!("{username} is enabled and an administrator");
+        }
+        Command::UserList => {
+            let groups = vault.groups()?;
+            for user in vault.accounts()? {
+                let names: Vec<&str> = groups
+                    .iter()
+                    .filter(|g| user.groups.contains(&g.id))
+                    .map(|g| g.name.as_str())
+                    .collect();
+                let disabled = if user.enabled { "" } else { "  disabled" };
+                println!("{}  {}{disabled}", user.username, names.join(", "));
+            }
+        }
+        Command::AdminLog { limit } => {
+            for entry in vault.admin_log(None, limit)? {
+                println!(
+                    "{}  {}  {} on {}  {}",
+                    entry.id, entry.at, entry.user, entry.computer, entry.what
+                );
+            }
         }
         Command::KeyAdd { name, read_only } => {
             let actor = Actor {
@@ -566,6 +608,8 @@ fn check_in_details(vault: &Vault, file: &Path, details: Details) -> Result<Chec
         expected: Some(working::checksum(file)?),
         references: (details.uses_nothing || !uses.is_empty()).then_some(uses),
         card: details.fields.into_iter().collect(),
+        // Kept as they were: there is no model here to read them from.
+        configurations: Default::default(),
     })
 }
 
@@ -583,11 +627,11 @@ fn change_state(vault: &Vault, actor: &Actor, name: &str, action: Action) -> Res
     let revision = file
         .revision
         .map_or(String::new(), |r| format!(", revision {r}"));
-    println!("{} is now {}{revision}", file.name, file.state);
+    println!("{} is now {}{revision}", file.name, file.state_name);
     Ok(())
 }
 
-fn print_card(card: &Card) {
+fn print_card(card: &Card, variables: &[Variable]) {
     let released = card.released.as_ref();
     let line = |field: &str, value: &str| println!("{field:<18} {value}");
     line("File", &format!("{} v{}", card.name, card.version));
@@ -595,15 +639,18 @@ fn print_card(card: &Card) {
         "Part Number",
         card.part_number.as_deref().unwrap_or_default(),
     );
-    line("State", &card.state.to_string());
+    line("State", &card.state_name);
     line(
         "Revision",
         &released.map_or(String::new(), |r| r.revision.to_string()),
     );
     line("Checked By", released.map_or("", |r| &r.user));
     line("Release Date", released.map_or("", |r| &r.at));
-    for field in CARD_FIELDS {
-        line(field, card.fields.get(field).map_or("", String::as_str));
+    for variable in variables {
+        let value = card.fields.get(&variable.name);
+        if !variable.retired || value.is_some() {
+            line(&variable.name, value.map_or("", String::as_str));
+        }
     }
 }
 

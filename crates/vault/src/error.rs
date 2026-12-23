@@ -1,7 +1,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::{Action, Checksum, State};
+use crate::Checksum;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -52,12 +52,12 @@ pub enum Error {
     NotCheckedOut(String),
 
     #[error("\"{name}\" is {state}, so it can't be checked out")]
-    NotEditable { name: String, state: State },
+    NotEditable { name: String, state: String },
     #[error("\"{name}\" is {state}, so \"{action}\" isn't possible")]
     NotAllowed {
         name: String,
-        state: State,
-        action: Action,
+        state: String,
+        action: String,
     },
     #[error("\"{name}\" can't be released until these are sorted out: {}", problems.join("; "))]
     NotReady { name: String, problems: Vec<String> },
@@ -98,6 +98,22 @@ pub enum Error {
     KeyExists(String),
     #[error("\"{0}\" has no key")]
     NoSuchKey(String),
+
+    /// A request that can't be right, in a plain sentence.
+    #[error("{0}")]
+    Invalid(String),
+    /// A request that clashes with what is there.
+    #[error("{0}")]
+    Conflict(String),
+    #[error("{0}")]
+    NotFound(String),
+    /// The user doesn't have the right.
+    #[error("{0}")]
+    Forbidden(String),
+    #[error("someone else changed it meanwhile; read it again")]
+    Changed,
+    #[error("there has to be at least one enabled administrator who can sign in")]
+    LastAdministrator,
 
     #[error("the content received (checksum {actual}) is not what was sent (checksum {expected})")]
     ChecksumMismatch {

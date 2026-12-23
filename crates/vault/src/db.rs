@@ -5,14 +5,19 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
+mod accounts;
+mod configurations;
+mod variables;
+mod workflow;
+
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
 };
 
 use crate::{
-    Actor, Checkout, Checksum, Error, FileInfo, KeyInfo, LogEntry, Result, Revision, State,
-    UsedVersion, Version,
+    Actor, Checkout, Checksum, ConfiguredUse, Error, FileInfo, KeyInfo, LogEntry, Result, Revision,
+    UsedVersion, Version, Workflow,
 };
 
 /// Marks the database file as a PDMLite vault ("PDML").
@@ -25,7 +30,17 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_4.sql"),
     include_str!("schema_5.sql"),
     include_str!("schema_6.sql"),
+    include_str!("schema_7.sql"),
+    include_str!("schema_8.sql"),
+    include_str!("schema_9.sql"),
+    include_str!("schema_10.sql"),
+    include_str!("schema_11.sql"),
 ];
+
+/// The migration after which the owner of older vaults becomes a user.
+const USERS: usize = 6;
+/// The migration after which the folders that files are in are recorded.
+const FOLDERS: usize = 7;
 
 pub(crate) struct Db(Connection);
 
@@ -93,8 +108,13 @@ impl Db {
         self.write(|tx| {
             // Read again now that no other program can be migrating at the same time.
             let from = self.schema_version()? as usize;
-            for migration in &MIGRATIONS[from..] {
+            for (step, migration) in MIGRATIONS.iter().enumerate().skip(from) {
                 tx.0.execute_batch(migration)?;
+                match step {
+                    USERS => tx.migrate_owner()?,
+                    FOLDERS => tx.migrate_folders()?,
+                    _ => {}
+                }
             }
             tx.0.pragma_update(None, "user_version", MIGRATIONS.len() as u32)?;
             Ok(())
@@ -162,24 +182,34 @@ const FILES: &str = "
            f.state, (SELECT max(revision) FROM revisions WHERE file_id = f.id),
            f.part_number, f.folder,
            (SELECT group_concat(n.name, '/') FROM former_names n
-            WHERE n.file_id = f.id AND n.name_key <> f.name_key)
-    FROM files f LEFT JOIN checkouts c ON c.file_id = f.id";
+            WHERE n.file_id = f.id AND n.name_key <> f.name_key),
+           s.name, s.kind
+    FROM files f JOIN states s ON s.key = f.state
+    LEFT JOIN checkouts c ON c.file_id = f.id";
+
+/// A renamed user's keys show the new name.
+const KEYS: &str = "
+    SELECT coalesce(u.username, k.user), k.computer, k.can_write, k.created_at, k.signed_in,
+        k.user_id, k.used,
+        k.last_used IS NULL OR k.last_used < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-60 seconds')
+    FROM keys k LEFT JOIN users u ON u.id = k.user_id";
 
 impl Tx<'_> {
     /// Finds a file by its name key, deleted or not, returning its row ID.
     pub fn file(&self, key: &str) -> Result<Option<(i64, FileInfo)>> {
+        let workflow = self.workflow()?;
         Ok(self
             .0
             .query_row(&format!("{FILES} WHERE f.name_key = ?1"), [key], |row| {
-                Ok((row.get(7)?, file_info(row)?))
+                Ok((row.get(7)?, file_info(row, &workflow)?))
             })
             .optional()?)
     }
 
-    pub fn insert_file(&self, uid: &str, name: &str, key: &str) -> Result<i64> {
+    pub fn insert_file(&self, uid: &str, name: &str, key: &str, state: &str) -> Result<i64> {
         self.0.execute(
-            "INSERT INTO files (uid, name, name_key) VALUES (?1, ?2, ?3)",
-            [uid, name, key],
+            "INSERT INTO files (uid, name, name_key, state) VALUES (?1, ?2, ?3, ?4)",
+            [uid, name, key, state],
         )?;
         Ok(self.0.last_insert_rowid())
     }
@@ -216,7 +246,8 @@ impl Tx<'_> {
         let mut query = self.0.prepare(&format!(
             "{FILES} WHERE (f.deleted_at IS NOT NULL) = ?1 ORDER BY f.name_key"
         ))?;
-        let rows = query.query_map([deleted], file_info)?;
+        let workflow = self.workflow()?;
+        let rows = query.query_map([deleted], |row| file_info(row, &workflow))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -243,7 +274,7 @@ impl Tx<'_> {
         Ok(())
     }
 
-    pub fn set_state(&self, file: i64, state: State) -> Result<()> {
+    pub fn set_state(&self, file: i64, state: &str) -> Result<()> {
         self.0.execute(
             "UPDATE files SET state = ?2 WHERE id = ?1",
             params![file, state],
@@ -256,6 +287,56 @@ impl Tx<'_> {
             "UPDATE files SET folder = ?2 WHERE id = ?1",
             params![file, folder],
         )?;
+        self.keep_folder(folder)
+    }
+
+    /// Records a folder and those above it. One that is there keeps its spelling.
+    pub fn keep_folder(&self, folder: &str) -> Result<()> {
+        let ends = folder.match_indices('/').map(|(end, _)| end);
+        for end in ends.chain([folder.len()]).filter(|&end| end > 0) {
+            let path = &folder[..end];
+            self.0.execute(
+                "INSERT INTO folders (name_key, path) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+                [&path.to_lowercase(), path],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// A folder's path as it is spelt.
+    pub fn folder(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT path FROM folders WHERE name_key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn folders(&self) -> Result<Vec<String>> {
+        let mut query = self
+            .0
+            .prepare("SELECT path FROM folders ORDER BY name_key")?;
+        let rows = query.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn delete_folder(&self, key: &str) -> Result<()> {
+        self.0
+            .execute("DELETE FROM folders WHERE name_key = ?1", [key])?;
+        Ok(())
+    }
+
+    fn migrate_folders(&self) -> Result<()> {
+        let mut query = self
+            .0
+            .prepare("SELECT DISTINCT folder FROM files WHERE folder <> '' ORDER BY id")?;
+        let folders = query.query_map([], |row| row.get::<_, String>(0))?;
+        for folder in folders.collect::<rusqlite::Result<Vec<_>>>()? {
+            self.keep_folder(&folder)?;
+        }
         Ok(())
     }
 
@@ -267,9 +348,16 @@ impl Tx<'_> {
         actor: &Actor,
     ) -> Result<()> {
         self.0.execute(
-            "INSERT INTO revisions (file_id, revision, version_id, user, computer)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![file, revision, version, actor.user, actor.computer],
+            "INSERT INTO revisions (file_id, revision, version_id, user, computer, user_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                file,
+                revision,
+                version,
+                actor.user,
+                actor.computer,
+                self.user_id(&actor.user)?
+            ],
         )?;
         Ok(())
     }
@@ -308,7 +396,9 @@ impl Tx<'_> {
             .0
             .prepare("SELECT field, value FROM card_values WHERE version_id = ?1")?;
         let rows = query.query_map([version], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let card = rows.collect::<rusqlite::Result<_>>()?;
+        // Under the names the variables have now, whatever they were called then.
+        Ok(crate::variables::renamed(&self.variable_names()?, card))
     }
 
     pub fn set_deleted(&self, file: i64, deleted: bool) -> Result<()> {
@@ -333,7 +423,8 @@ impl Tx<'_> {
                      AND p.number = (SELECT max(number) FROM versions WHERE file_id = p.file_id))
              ORDER BY f.name_key"
         ))?;
-        let rows = query.query_map([file], file_info)?;
+        let workflow = self.workflow()?;
+        let rows = query.query_map([file], |row| file_info(row, &workflow))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -346,8 +437,9 @@ impl Tx<'_> {
         actor: &Actor,
     ) -> Result<i64> {
         self.0.execute(
-            "INSERT INTO versions (file_id, number, checksum, size, comment, user, computer)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO versions
+                 (file_id, number, checksum, size, comment, user, computer, user_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 file,
                 number,
@@ -355,7 +447,8 @@ impl Tx<'_> {
                 size as i64,
                 comment,
                 actor.user,
-                actor.computer
+                actor.computer,
+                self.user_id(&actor.user)?
             ],
         )?;
         Ok(self.0.last_insert_rowid())
@@ -386,24 +479,33 @@ impl Tx<'_> {
             .optional()?)
     }
 
-    pub fn insert_reference(&self, parent: i64, child: i64, quantity: u32) -> Result<()> {
+    pub fn insert_reference(
+        &self,
+        parent: i64,
+        child: i64,
+        quantity: u32,
+        configuration: &str,
+    ) -> Result<()> {
         self.0.execute(
-            "INSERT INTO version_references (parent_id, child_id, quantity, child_name)
-             SELECT ?1, v.id, ?3, f.name FROM versions v JOIN files f ON f.id = v.file_id
+            "INSERT INTO version_references
+                 (parent_id, child_id, quantity, child_name, configuration)
+             SELECT ?1, v.id, ?3, f.name, ?4 FROM versions v JOIN files f ON f.id = v.file_id
              WHERE v.id = ?2",
-            params![parent, child, quantity],
+            params![parent, child, quantity, configuration],
         )?;
         Ok(())
     }
 
-    /// The version rows that a version was built from, each with the name its content uses for it
-    /// and the quantity.
-    pub fn reference_rows(&self, parent: i64) -> Result<Vec<(i64, String, u32)>> {
+    /// The version rows that a version was built from, each with the name its content uses for it,
+    /// the quantity and the configuration, one row for each configuration.
+    pub fn reference_rows(&self, parent: i64) -> Result<Vec<(i64, String, u32, String)>> {
         let mut query = self.0.prepare(
-            "SELECT child_id, child_name, quantity FROM version_references
-             WHERE parent_id = ?1 ORDER BY child_name",
+            "SELECT child_id, child_name, quantity, configuration FROM version_references
+             WHERE parent_id = ?1 ORDER BY child_name, configuration",
         )?;
-        let rows = query.query_map([parent], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        let rows = query.query_map([parent], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -416,13 +518,35 @@ impl Tx<'_> {
         )?)
     }
 
+    /// What a version was built from, one row for each configuration of each child.
+    pub fn configured_references(&self, parent: i64) -> Result<Vec<ConfiguredUse>> {
+        let mut query = self.0.prepare(
+            "SELECT f.name, v.number, r.quantity, r.configuration
+             FROM version_references r
+             JOIN versions v ON v.id = r.child_id JOIN files f ON f.id = v.file_id
+             WHERE r.parent_id = ?1 ORDER BY f.name_key, r.configuration",
+        )?;
+        let rows = query.query_map([parent], |row| {
+            let configuration: String = row.get(3)?;
+            Ok(ConfiguredUse {
+                used: UsedVersion {
+                    name: row.get(0)?,
+                    version: row.get(1)?,
+                    quantity: row.get(2)?,
+                },
+                configuration: Some(configuration).filter(|c| !c.is_empty()),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// What a version was built from.
     pub fn references(&self, parent: i64) -> Result<Vec<UsedVersion>> {
         self.used(
-            "SELECT f.name, v.number, r.quantity
+            "SELECT f.name, v.number, sum(r.quantity)
              FROM version_references r
              JOIN versions v ON v.id = r.child_id JOIN files f ON f.id = v.file_id
-             WHERE r.parent_id = ?1 ORDER BY f.name_key",
+             WHERE r.parent_id = ?1 GROUP BY v.id ORDER BY f.name_key",
             parent,
         )
     }
@@ -430,10 +554,10 @@ impl Tx<'_> {
     /// Every assembly or drawing version that used this version.
     pub fn referenced_by(&self, child: i64) -> Result<Vec<UsedVersion>> {
         self.used(
-            "SELECT f.name, v.number, r.quantity
+            "SELECT f.name, v.number, sum(r.quantity)
              FROM version_references r
              JOIN versions v ON v.id = r.parent_id JOIN files f ON f.id = v.file_id
-             WHERE r.child_id = ?1 ORDER BY f.name_key, v.number",
+             WHERE r.child_id = ?1 GROUP BY v.id ORDER BY f.name_key, v.number",
             child,
         )
     }
@@ -469,8 +593,8 @@ impl Tx<'_> {
 
     pub fn insert_checkout(&self, file: i64, actor: &Actor) -> Result<()> {
         self.0.execute(
-            "INSERT INTO checkouts (file_id, user, computer) VALUES (?1, ?2, ?3)",
-            params![file, actor.user, actor.computer],
+            "INSERT INTO checkouts (file_id, user, computer, user_id) VALUES (?1, ?2, ?3, ?4)",
+            params![file, actor.user, actor.computer, self.user_id(&actor.user)?],
         )?;
         Ok(())
     }
@@ -489,9 +613,47 @@ impl Tx<'_> {
         version: Option<i64>,
     ) -> Result<()> {
         self.0.execute(
-            "INSERT INTO log (user, computer, action, file_id, version_id)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![actor.user, actor.computer, action, file, version],
+            "INSERT INTO log (user, computer, action, file_id, version_id, user_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                actor.user,
+                actor.computer,
+                action,
+                file,
+                version,
+                self.user_id(&actor.user)?
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Logs a change of state, with what things were called at the time.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_log_state(
+        &self,
+        actor: &Actor,
+        action: &str,
+        file: i64,
+        version: i64,
+        [transition, from, to]: [&str; 3],
+        comment: Option<&str>,
+    ) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO log (user, computer, action, file_id, version_id, user_id, transition,
+                 from_state, to_state, comment)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                actor.user,
+                actor.computer,
+                action,
+                file,
+                version,
+                self.user_id(&actor.user)?,
+                transition,
+                from,
+                to,
+                comment
+            ],
         )?;
         Ok(())
     }
@@ -499,8 +661,16 @@ impl Tx<'_> {
     /// Logs a rename or a move. `was` is the name or folder that the file had before.
     pub fn insert_log_was(&self, actor: &Actor, action: &str, file: i64, was: &str) -> Result<()> {
         self.0.execute(
-            "INSERT INTO log (user, computer, action, file_id, was) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![actor.user, actor.computer, action, file, was],
+            "INSERT INTO log (user, computer, action, file_id, was, user_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                actor.user,
+                actor.computer,
+                action,
+                file,
+                was,
+                self.user_id(&actor.user)?
+            ],
         )?;
         Ok(())
     }
@@ -508,7 +678,8 @@ impl Tx<'_> {
     /// The change log after entry `after`, oldest first.
     pub fn log(&self, after: i64) -> Result<Vec<LogEntry>> {
         let mut query = self.0.prepare(
-            "SELECT l.seq, l.at, l.user, l.computer, l.action, f.uid, f.name, v.number, l.was
+            "SELECT l.seq, l.at, l.user, l.computer, l.action, f.uid, f.name, v.number, l.was,
+                 l.transition, l.from_state, l.to_state, l.comment
              FROM log l JOIN files f ON f.id = l.file_id LEFT JOIN versions v ON v.id = l.version_id
              WHERE l.seq > ?1 ORDER BY l.seq",
         )?;
@@ -523,6 +694,10 @@ impl Tx<'_> {
                 file_name: row.get(6)?,
                 version: row.get(7)?,
                 was: row.get(8)?,
+                transition: row.get(9)?,
+                from: row.get(10)?,
+                to: row.get(11)?,
+                comment: row.get(12)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -538,31 +713,38 @@ impl Tx<'_> {
 
     /// Keys that still work.
     pub fn keys(&self) -> Result<Vec<KeyInfo>> {
-        let mut query = self.0.prepare(
-            "SELECT user, computer, can_write, created_at, signed_in FROM keys
-             WHERE revoked_at IS NULL ORDER BY computer, id",
-        )?;
+        let mut query = self.0.prepare(&format!(
+            "{KEYS} WHERE k.revoked_at IS NULL ORDER BY k.computer, k.id"
+        ))?;
         let rows = query.query_map([], key_info)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// A working key, and whether it has been used before.
-    pub fn key(&self, hash: &Checksum) -> Result<Option<(KeyInfo, bool)>> {
+    /// A working key, whether it has been used before, and whether it is time to note its use.
+    pub fn key(&self, hash: &Checksum) -> Result<Option<(KeyInfo, bool, bool)>> {
         Ok(self
             .0
             .query_row(
-                "SELECT user, computer, can_write, created_at, signed_in, used FROM keys
-                 WHERE key_hash = ?1 AND revoked_at IS NULL",
+                &format!("{KEYS} WHERE k.key_hash = ?1 AND k.revoked_at IS NULL"),
                 [hash],
-                |row| Ok((key_info(row)?, row.get(5)?)),
+                |row| Ok((key_info(row)?, row.get(6)?, row.get(7)?)),
             )
             .optional()?)
+    }
+
+    /// To the minute, so that not every request has to write.
+    pub fn note_key_use(&self, hash: &Checksum) -> Result<()> {
+        self.0.execute(
+            "UPDATE keys SET last_used = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE key_hash = ?1",
+            [hash],
+        )?;
+        Ok(())
     }
 
     /// Notes the first use of a sign-in key, and revokes the sign-in key it takes over from.
     pub fn use_key(&self, hash: &Checksum, computer: &str) -> Result<()> {
         // Looked at again, because it may have been revoked meanwhile.
-        if self.key(hash)?.is_none_or(|(_, used)| used) {
+        if self.key(hash)?.is_none_or(|(_, used, _)| used) {
             return Ok(());
         }
         self.0.execute(
@@ -579,6 +761,7 @@ impl Tx<'_> {
         &self,
         hash: &Checksum,
         actor: &Actor,
+        user: i64,
         can_write: bool,
     ) -> Result<()> {
         let by_hand: bool = self.0.query_row(
@@ -597,38 +780,10 @@ impl Tx<'_> {
             [&actor.computer],
         )?;
         self.0.execute(
-            "INSERT INTO keys (key_hash, user, computer, can_write, signed_in, used)
+            "INSERT INTO keys (key_hash, user, computer, can_write, signed_in, used, user_id)
              VALUES (?1, ?2, ?3, ?4, 1,
-                 NOT EXISTS (SELECT 1 FROM keys WHERE computer = ?3 AND revoked_at IS NULL))",
-            params![hash, actor.user, actor.computer, can_write],
-        )?;
-        Ok(())
-    }
-
-    /// The owner's username and password hash, if a password has been set.
-    pub fn owner(&self) -> Result<Option<(String, String)>> {
-        Ok(self
-            .0
-            .query_row("SELECT username, password_hash FROM owner", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
-            .optional()?)
-    }
-
-    pub fn set_owner(&self, username: &str, password_hash: &str) -> Result<()> {
-        self.0.execute(
-            "INSERT INTO owner (id, username, password_hash) VALUES (1, ?1, ?2)
-             ON CONFLICT (id) DO UPDATE SET username = ?1, password_hash = ?2",
-            [username, password_hash],
-        )?;
-        Ok(())
-    }
-
-    pub fn revoke_signed_in(&self) -> Result<()> {
-        self.0.execute(
-            "UPDATE keys SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-             WHERE signed_in = 1 AND revoked_at IS NULL",
-            [],
+                 NOT EXISTS (SELECT 1 FROM keys WHERE computer = ?3 AND revoked_at IS NULL), ?5)",
+            params![hash, actor.user, actor.computer, can_write, user],
         )?;
         Ok(())
     }
@@ -663,6 +818,25 @@ impl Tx<'_> {
     }
 }
 
+/// The word that an enum is stored as, which is the one it has in JSON.
+fn name_of<T: serde::Serialize>(value: &T) -> String {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(name)) => name,
+        _ => unreachable!("only used for enums without data"),
+    }
+}
+
+fn from_name<T: serde::de::DeserializeOwned>(name: &str) -> Option<T> {
+    serde_json::from_value(name.into()).ok()
+}
+
+fn stored<T: serde::de::DeserializeOwned>(row: &Row, column: usize) -> rusqlite::Result<T> {
+    from_name(&row.get::<_, String>(column)?).ok_or_else(|| {
+        let kind = rusqlite::types::Type::Text;
+        rusqlite::Error::FromSqlConversionFailure(column, kind, "not a known word".into())
+    })
+}
+
 fn key_info(row: &Row) -> rusqlite::Result<KeyInfo> {
     Ok(KeyInfo {
         actor: Actor {
@@ -672,19 +846,29 @@ fn key_info(row: &Row) -> rusqlite::Result<KeyInfo> {
         can_write: row.get(2)?,
         created_at: row.get(3)?,
         signed_in: row.get(4)?,
+        user_id: row.get(5)?,
     })
 }
 
 /// Reads a row selected with `FILES`.
-fn file_info(row: &Row) -> rusqlite::Result<FileInfo> {
+fn file_info(row: &Row, workflow: &Workflow) -> rusqlite::Result<FileInfo> {
     let user: Option<String> = row.get(4)?;
+    let state_key: String = row.get(8)?;
+    let state_kind = stored(row, 14)?;
+    let revision = row.get(9)?;
     Ok(FileInfo {
         uid: row.get(0)?,
         name: row.get(1)?,
         latest_version: row.get(2)?,
         deleted: row.get(3)?,
-        state: row.get(8)?,
-        revision: row.get(9)?,
+        state: crate::workflow::nearest(workflow, &state_key, state_kind),
+        next_revision: Some(crate::workflow::next_revision(
+            workflow, &state_key, revision,
+        )),
+        state_name: row.get(13)?,
+        state_kind,
+        state_key,
+        revision,
         part_number: row
             .get::<_, Option<u32>>(10)?
             .map(|number| format!("P-{number:05}")),
@@ -718,20 +902,6 @@ fn version(row: &Row) -> rusqlite::Result<(i64, Version)> {
             computer: row.get(7)?,
         },
     ))
-}
-
-impl ToSql for State {
-    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
-        self.id().to_sql(a)
-    }
-}
-
-impl FromSql for State {
-    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
-        let id = value.as_str()?;
-        let known = Self::ALL.into_iter().find(|state| state.id() == id);
-        known.ok_or(FromSqlError::InvalidType)
-    }
 }
 
 impl ToSql for Checksum {

@@ -7,12 +7,15 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::account::new_key;
+use crate::admin::rights;
+use crate::configuration::{self, Recorded};
 use crate::db::{Db, Tx};
 use crate::error::{Error, IoContext, Result};
 use crate::store::{Store, sync_dir};
 use crate::{
-    Action, Actor, Card, CheckIn, Checksum, FileInfo, KeyInfo, LogEntry, Reference, Relocation,
-    Revision, State, UsedVersion, Version, card, name,
+    Action, Actor, Card, CheckIn, Checksum, Configurations, ConfiguredUse, Effect, FileInfo,
+    FileKind, KeyInfo, LogEntry, MAX_COMMENT, Reference, Relocation, Revision, Right, StateKind,
+    UsedVersion, Version, Which, card, name, workflow,
 };
 
 const DATABASE: &str = "vault.db";
@@ -79,9 +82,14 @@ impl Vault {
         let allowed = |tx: &Tx| {
             require_unused(tx, name)?;
             let mut card = BTreeMap::new();
-            card::apply(&mut card, &details.card)?;
+            card::apply(&mut card, &details.card, &tx.variable_names()?)?;
             let references = details.references.as_deref().unwrap_or_default();
-            Ok((resolve(tx, None, references)?, card))
+            let configurations = configuration::next(
+                Recorded::default(),
+                &details.configurations,
+                &tx.variable_names()?,
+            )?;
+            Ok((resolve(tx, None, references)?, card, configurations))
         };
 
         // Checked before the copy so a refusal is quick, and again after it because things may have
@@ -89,12 +97,15 @@ impl Vault {
         self.db.read(allowed)?;
         let stored = self.store.insert(content, details.expected.as_ref())?;
         self.db.write(|tx| {
-            let (references, card) = allowed(tx)?;
-            let file = tx.insert_file(&uuid::Uuid::new_v4().to_string(), name, &key)?;
+            let (references, card, configurations) = allowed(tx)?;
+            let workflow = tx.workflow()?;
+            let uid = uuid::Uuid::new_v4().to_string();
+            let file = tx.insert_file(&uid, name, &key, &workflow::start(&workflow)?.key)?;
             if card::is_numbered(&key) {
                 tx.number_part(file)?;
             }
             let id = tx.insert_version(file, 1, stored, &details.comment, actor)?;
+            tx.insert_configurations(id, &configurations)?;
             record(tx, actor, "add", file, id, &references, &card)
         })
     }
@@ -104,8 +115,9 @@ impl Vault {
         self.db.write(|tx| {
             let (file, name) = find_live(tx, name)?;
             require_free(tx, file, &name)?;
-            let state = info(tx, &name)?.state;
-            if !state.is_editable() {
+            let file_info = info(tx, &name)?;
+            if file_info.state_kind != StateKind::Editable {
+                let state = file_info.state_name;
                 return Err(Error::NotEditable { name, state });
             }
             let (id, version) = find_version(tx, file, &name, None)?;
@@ -133,64 +145,76 @@ impl Vault {
                 None => return Err(Error::ReferencesNotStated(name)),
             };
             let mut card = tx.card(latest_id)?;
-            card::apply(&mut card, &details.card)?;
-            Ok((file, latest.number, references, card))
+            card::apply(&mut card, &details.card, &tx.variable_names()?)?;
+            let configurations = configuration::next(
+                tx.configurations(latest_id)?,
+                &details.configurations,
+                &tx.variable_names()?,
+            )?;
+            Ok((file, latest.number, references, card, configurations))
         };
 
         // Checked twice for the same reason as in `add`.
         self.db.read(allowed)?;
         let stored = self.store.insert(content, details.expected.as_ref())?;
         self.db.write(|tx| {
-            let (file, latest, references, card) = allowed(tx)?;
+            let (file, latest, references, card, configurations) = allowed(tx)?;
             tx.delete_checkout(file)?;
             let id = tx.insert_version(file, latest + 1, stored, &details.comment, actor)?;
+            tx.insert_configurations(id, &configurations)?;
             record(tx, actor, "check_in", file, id, &references, &card)
         })
     }
 
     /// Lets go of a file without a new version. `force` also releases another computer's hold.
     pub fn undo_check_out(&self, actor: &Actor, name: &str, force: bool) -> Result<()> {
+        self.db.write(|tx| undo(tx, actor, name, force))
+    }
+
+    /// The same for someone who came in with a key. Forcing another user's check-out needs the
+    /// right to administer. A key made by hand may do it, as it always could.
+    pub fn undo_check_out_for(&self, key: &KeyInfo, name: &str, force: bool) -> Result<()> {
         self.db.write(|tx| {
-            let (file, name) = find(tx, name)?;
-            let action = match require_checkout(tx, actor, file, &name) {
-                Ok(()) => "undo_check_out",
-                Err(Error::CheckedOut { .. }) if force => "force_undo_check_out",
-                Err(e) => return Err(e),
-            };
-            tx.delete_checkout(file)?;
-            tx.insert_log(actor, action, file, None)
+            if force && key.user_id.is_some() {
+                let (file, _) = find(tx, name)?;
+                let others = tx
+                    .checkout(file)?
+                    .is_some_and(|held| held.user.to_lowercase() != key.actor.user.to_lowercase());
+                if others && !rights(tx, key)?.contains(&Right::Admin) {
+                    return Err(Error::Forbidden(
+                        "only an administrator can undo someone else's check-out".into(),
+                    ));
+                }
+            }
+            undo(tx, &key.actor, name, force)
         })
     }
 
-    /// Moves a file through the workflow, returning its new state and revision.
+    /// Moves a file through one of the first six transitions, returning its new state and
+    /// revision. This is for the server's own command line, which may use any of them.
     pub fn change_state(&self, actor: &Actor, name: &str, action: Action) -> Result<FileInfo> {
-        self.db.write(|tx| {
-            let (file, name) = find_live(tx, name)?;
-            require_free(tx, file, &name)?;
-            let FileInfo {
-                state, revision, ..
-            } = info(tx, &name)?;
-            let Some(new_state) = state.after(action) else {
-                return Err(Error::NotAllowed {
-                    name,
-                    state,
-                    action,
-                });
-            };
-            let (version, _) = find_version(tx, file, &name, None)?;
-            let revision = match action {
-                Action::Release => Some(revision.map_or(0, |last| last + 1)),
-                Action::FinishMinorEdit => revision,
-                _ => None,
-            };
-            if let Some(revision) = revision {
-                require_released_references(tx, &name, version)?;
-                tx.insert_revision(file, revision, version, actor)?;
-            }
-            tx.set_state(file, new_state)?;
-            tx.insert_log(actor, action.id(), file, Some(version))?;
-            info(tx, &name)
-        })
+        self.db
+            .write(|tx| transition(tx, actor, None, name, Which::Action(action), None))
+    }
+
+    /// Moves a file through a transition for someone who came in with a key.
+    pub fn transition_for(
+        &self,
+        key: &KeyInfo,
+        name: &str,
+        which: Which,
+        comment: Option<&str>,
+    ) -> Result<FileInfo> {
+        self.db
+            .write(|tx| transition(tx, &key.actor, Some(key), name, which, comment))
+    }
+
+    /// The changes of state of a file, each with the version it was made on, oldest first.
+    pub fn state_changes(&self, name: &str) -> Result<Vec<LogEntry>> {
+        let uid = self.file(name)?.uid;
+        let mut log = self.log(0)?;
+        log.retain(|entry| entry.file_uid == uid && entry.transition.is_some());
+        Ok(log)
     }
 
     /// Every release of a file, newest first. A minor edit repeats the revision it belongs to.
@@ -203,25 +227,22 @@ impl Vault {
         self.db.read(|tx| {
             let (file, name) = find(tx, name)?;
             let (id, version) = find_version(tx, file, &name, number)?;
-            let mut fields = tx.card(id)?;
             let file_info = info(tx, &name)?;
-            let mut part_number = file_info.part_number;
-            // A drawing fills its blanks from what it draws. With several references there is no
-            // telling which one that is, so then it only shows its own fields.
-            if card::is_drawing(&name)
-                && let [drawn] = tx.references(id)?.as_slice()
-            {
-                let (drawn_file, _) = find(tx, &drawn.name)?;
-                let (drawn_id, _) = find_version(tx, drawn_file, &drawn.name, Some(drawn.version))?;
-                for (field, value) in tx.card(drawn_id)? {
-                    fields.entry(field).or_insert(value);
-                }
-                part_number = info(tx, &drawn.name)?.part_number;
-            }
+            let (fields, drawn) = full_card(tx, &name, id)?;
+            let part_number = match drawn {
+                Some(drawn) => info(tx, &drawn)?.part_number,
+                None => file_info.part_number,
+            };
             let released = tx.revisions(file)?;
+            let configurations = tx.configurations(id)?;
             Ok(Card {
+                configurations: configurations.values,
+                active_configuration: configurations.active,
                 version: version.number,
                 state: file_info.state,
+                state_key: file_info.state_key,
+                state_name: file_info.state_name,
+                state_kind: file_info.state_kind,
                 part_number,
                 released: released.into_iter().find(|r| r.version == version.number),
                 fields,
@@ -230,7 +251,55 @@ impl Vault {
         })
     }
 
-    /// Moves a file that nothing uses to another folder. Folders exist while something is in them.
+    /// Every folder, including empty ones.
+    pub fn folders(&self) -> Result<Vec<String>> {
+        self.db.read(|tx| tx.folders())
+    }
+
+    /// Makes a folder and those above it, and returns it as stored. One that is there is fine.
+    pub fn make_folder(&self, folder: &str) -> Result<String> {
+        self.db.write(|tx| {
+            let folder = folder_as_stored(tx, folder)?;
+            if folder.is_empty() {
+                return Err(Error::Invalid("give the folder a name".into()));
+            }
+            // How the names of lock files start.
+            if folder.split('/').any(|part| part.starts_with("~$")) {
+                return Err(Error::Invalid("a folder name can't start with ~$".into()));
+            }
+            tx.keep_folder(&folder)?;
+            Ok(folder)
+        })
+    }
+
+    /// Removes an empty folder. Deleted files don't count, and bring it back if recovered.
+    pub fn remove_folder(&self, folder: &str) -> Result<()> {
+        self.db.write(|tx| {
+            let folder = folder_as_stored(tx, folder)?;
+            let key = name::key(&folder);
+            if tx.folder(&key)?.is_none() {
+                return Err(Error::NotFound(format!(
+                    "there is no folder called {folder}"
+                )));
+            }
+            let below = format!("{key}/");
+            let inside = |other: &str| {
+                let other = name::key(other);
+                other == key || other.starts_with(&below)
+            };
+            if tx.files(false)?.iter().any(|file| inside(&file.folder))
+                || tx
+                    .folders()?
+                    .iter()
+                    .any(|other| name::key(other).starts_with(&below))
+            {
+                return Err(Error::Conflict(format!("{folder} is not empty")));
+            }
+            tx.delete_folder(&key)
+        })
+    }
+
+    /// Moves a file that nothing uses to another folder, which is made if it isn't there.
     /// Returns the folder as stored.
     pub fn move_to(&self, actor: &Actor, name: &str, folder: &str) -> Result<String> {
         self.db.write(|tx| {
@@ -266,6 +335,18 @@ impl Vault {
         &self,
         actor: &Actor,
         change: &Relocation,
+        content: impl Read,
+    ) -> Result<Vec<FileInfo>> {
+        self.relocate_configured(actor, change, &[], content)
+    }
+
+    /// `relocate` with what the configurations of the new content hold, one entry for each
+    /// update in the same order. Updates without one keep what their file had.
+    pub fn relocate_configured(
+        &self,
+        actor: &Actor,
+        change: &Relocation,
+        configurations: &[Configurations],
         mut content: impl Read,
     ) -> Result<Vec<FileInfo>> {
         // Checked twice for the same reason as in `add`.
@@ -301,10 +382,18 @@ impl Vault {
                 let id = tx.insert_version(update.file, number, stored, &comment, actor)?;
                 replaced.insert(update.version, id);
             }
-            for update in &plan.updates {
+            let not_stated = Configurations::default();
+            for (at, update) in plan.updates.iter().enumerate() {
                 let id = replaced[&update.version];
-                for (child, _, quantity) in tx.reference_rows(update.version)? {
-                    tx.insert_reference(id, *replaced.get(&child).unwrap_or(&child), quantity)?;
+                let recorded = configuration::next(
+                    tx.configurations(update.version)?,
+                    configurations.get(at).unwrap_or(&not_stated),
+                    &tx.variable_names()?,
+                )?;
+                tx.insert_configurations(id, &recorded)?;
+                for (child, _, quantity, used) in tx.reference_rows(update.version)? {
+                    let child = *replaced.get(&child).unwrap_or(&child);
+                    tx.insert_reference(id, child, quantity, &used)?;
                 }
                 tx.insert_card(id, &tx.card(update.version)?)?;
                 let released = tx.revisions(update.file)?;
@@ -349,6 +438,9 @@ impl Vault {
                 find_live(tx, &used.name)?;
             }
             tx.set_deleted(file, false)?;
+            // Its folder may have been removed, or made again with another spelling, meanwhile.
+            let folder = folder_as_stored(tx, &info(tx, &name)?.folder)?;
+            tx.set_folder(file, &folder)?;
             tx.insert_log(actor, "recover", file, None)
         })
     }
@@ -405,7 +497,7 @@ impl Vault {
             let mut found = vec![(name, version)];
             let mut next = 0;
             while next < rows.len() {
-                for (id, name, _) in tx.reference_rows(rows[next].0)? {
+                for (id, name, ..) in tx.reference_rows(rows[next].0)? {
                     let (file, version) = tx.version_row(id)?;
                     let known = rows.iter().position(|&(_, known)| known == file);
                     if let Some(at) = known
@@ -461,6 +553,18 @@ impl Vault {
         })
     }
 
+    /// The same, with a row for each configuration of each file that is used.
+    pub fn configured_references(
+        &self,
+        name: &str,
+        number: Option<u32>,
+    ) -> Result<Vec<ConfiguredUse>> {
+        self.db.read(|tx| {
+            let (file, name) = find(tx, name)?;
+            tx.configured_references(find_version(tx, file, &name, number)?.0)
+        })
+    }
+
     /// Every version of another file that was built from this version.
     pub fn where_used(&self, name: &str, number: Option<u32>) -> Result<Vec<UsedVersion>> {
         self.db.read(|tx| {
@@ -505,9 +609,13 @@ impl Vault {
     /// Who a key belongs to, or `None` if it is wrong or revoked.
     pub fn authenticate(&self, key: &str) -> Result<Option<KeyInfo>> {
         let hash = Self::key_hash(key);
-        let Some((found, used)) = self.db.read(|tx| tx.key(&hash))? else {
+        let Some((found, used, note)) = self.db.read(|tx| tx.key(&hash))? else {
             return Ok(None);
         };
+        if note {
+            // Only for the list of signed-in computers, so a full disk mustn't stop downloads.
+            let _ = self.db.write(|tx| tx.note_key_use(&hash));
+        }
         if !used {
             // The new key of a sign-in has arrived, so the one it replaces can go.
             self.db
@@ -541,6 +649,17 @@ impl Vault {
         let db = Db::open_read_only(&database)?;
         copy(&db, &Store::at(backup), to, DATABASE)
     }
+}
+
+fn undo(tx: &Tx, actor: &Actor, name: &str, force: bool) -> Result<()> {
+    let (file, name) = find(tx, name)?;
+    let action = match require_checkout(tx, actor, file, &name) {
+        Ok(()) => "undo_check_out",
+        Err(Error::CheckedOut { .. }) if force => "force_undo_check_out",
+        Err(e) => return Err(e),
+    };
+    tx.delete_checkout(file)?;
+    tx.insert_log(actor, action, file, None)
 }
 
 /// Finds a file by its name, or by a name it had before. Returns the name it has now.
@@ -592,14 +711,11 @@ fn folder_as_stored(tx: &Tx, folder: &str) -> Result<String> {
     for part in &parts {
         name::check(part)?;
     }
-    let key = |parts: &[String]| name::key(&parts.join("/"));
-    for other in tx.files(false)?.into_iter().chain(tx.files(true)?) {
-        let other: Vec<String> = other.folder.split('/').map(str::to_owned).collect();
-        for depth in (1..=parts.len().min(other.len())).rev() {
-            if key(&parts[..depth]) == key(&other[..depth]) {
-                parts[..depth].clone_from_slice(&other[..depth]);
-                break;
-            }
+    for depth in (1..=parts.len()).rev() {
+        if let Some(known) = tx.folder(&name::key(&parts[..depth].join("/")))? {
+            let known = known.split('/').map(str::to_owned);
+            parts.splice(..depth, known);
+            break;
         }
     }
     Ok(parts.join("/"))
@@ -697,16 +813,138 @@ fn plan(tx: &Tx, change: &Relocation) -> Result<Plan> {
     Ok(Plan { moves, updates })
 }
 
+fn transition(
+    tx: &Tx,
+    actor: &Actor,
+    key: Option<&KeyInfo>,
+    name: &str,
+    which: Which,
+    comment: Option<&str>,
+) -> Result<FileInfo> {
+    let comment = comment.map(str::trim).filter(|c| !c.is_empty());
+    if comment.is_some_and(|c| c.chars().count() > MAX_COMMENT) {
+        return Err(Error::Invalid(format!(
+            "a comment can't be longer than {MAX_COMMENT} characters"
+        )));
+    }
+    let workflow = tx.workflow()?;
+    let wanted = workflow
+        .transitions
+        .iter()
+        .find(|t| match which {
+            Which::Action(action) => t.key == action.key(),
+            Which::Id(id) => t.id == id,
+        })
+        .ok_or_else(|| Error::NotFound("there is no such transition".into()))?;
+    let (file, name) = find_live(tx, name)?;
+    // Before anything about the file, so that nothing is told to someone who may not.
+    if let Some(key) = key
+        && !workflow::permitted(tx, key, wanted)?
+    {
+        return Err(Error::Forbidden(format!(
+            "you don't have the right to use \"{}\"",
+            wanted.name
+        )));
+    }
+    if wanted.retired {
+        return Err(Error::Conflict(format!(
+            "the transition \"{}\" has been retired",
+            wanted.name
+        )));
+    }
+    require_free(tx, file, &name)?;
+    let FileInfo {
+        state_key,
+        state_name,
+        revision,
+        ..
+    } = info(tx, &name)?;
+    let state = |id: i64| workflow.states.iter().find(|s| s.id == id);
+    let (Some(from), Some(to)) = (state(wanted.from), state(wanted.to)) else {
+        return Err(Error::NotFound("that transition leads to nowhere".into()));
+    };
+    let action = wanted.key.replace('-', "_");
+    if from.key != state_key {
+        return Err(Error::NotAllowed {
+            name,
+            state: state_name,
+            action: wanted.key.replace('-', " "),
+        });
+    }
+    let (version, _) = find_version(tx, file, &name, None)?;
+    let revision = match wanted.effect {
+        Effect::None => None,
+        Effect::Release => Some(revision.map_or(0, |last| last + 1)),
+        Effect::KeepRevision => Some(revision.ok_or_else(|| {
+            Error::Conflict(format!(
+                "\"{name}\" was never released, so there is no revision to keep"
+            ))
+        })?),
+    };
+    if let Some(revision) = revision {
+        require_released_references(tx, &name, version)?;
+        require_values(tx, &name, version)?;
+        tx.insert_revision(file, revision, version, actor)?;
+    }
+    tx.set_state(file, &to.key)?;
+    let names = [wanted.name.as_str(), &from.name, &to.name];
+    tx.insert_log_state(actor, &action, file, version, names, comment)?;
+    info(tx, &name)
+}
+
+/// The values of a version's card, and the file that a drawing takes its blanks from.
+fn full_card(
+    tx: &Tx,
+    name: &str,
+    version: i64,
+) -> Result<(BTreeMap<String, String>, Option<String>)> {
+    let mut fields = tx.card(version)?;
+    // A drawing fills its blanks from what it draws. With several references there is no
+    // telling which one that is, so then it only shows its own fields.
+    if card::is_drawing(name)
+        && let [drawn] = tx.references(version)?.as_slice()
+    {
+        let (file, _) = find(tx, &drawn.name)?;
+        let (id, _) = find_version(tx, file, &drawn.name, Some(drawn.version))?;
+        for (field, value) in tx.card(id)? {
+            fields.entry(field).or_insert(value);
+        }
+        return Ok((fields, Some(drawn.name.clone())));
+    }
+    Ok((fields, None))
+}
+
+/// Refuses a release while a variable that must be filled in is empty.
+fn require_values(tx: &Tx, name: &str, version: i64) -> Result<()> {
+    let kind = FileKind::of(name);
+    let (fields, _) = full_card(tx, name, version)?;
+    let problems: Vec<String> = tx
+        .variables()?
+        .into_iter()
+        .filter(|v| v.required_for_release && !v.retired && v.applies_to.contains(&kind))
+        .filter(|v| !fields.contains_key(&v.name))
+        .map(|v| format!("{} is empty", v.name))
+        .collect();
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::NotReady {
+            name: name.to_owned(),
+            problems,
+        })
+    }
+}
+
 /// A release must only rest on released parts, in the very versions that were released.
 /// Looking one level down is enough, because each part was checked in the same way.
 fn require_released_references(tx: &Tx, name: &str, version: i64) -> Result<()> {
     let mut problems = Vec::new();
     for used in tx.references(version)? {
         let (file, _) = find(tx, &used.name)?;
-        let state = info(tx, &used.name)?.state;
+        let used_info = info(tx, &used.name)?;
         let revisions = tx.revisions(file)?;
-        if state != State::Released {
-            problems.push(format!("{} is {state}", used.name));
+        if used_info.state_kind != StateKind::Released {
+            problems.push(format!("{} is {}", used.name, used_info.state_name));
         } else if !revisions.iter().any(|r| r.version == used.version) {
             problems.push(format!(
                 "it uses version {} of {}, which was never released",
@@ -756,33 +994,64 @@ fn find_version(tx: &Tx, file: i64, name: &str, number: Option<u32>) -> Result<(
 fn require_checkout(tx: &Tx, actor: &Actor, file: i64, name: &str) -> Result<()> {
     match tx.checkout(file)? {
         None => Err(Error::NotCheckedOut(name.to_owned())),
-        Some(held) if held.computer != actor.computer => Err(Error::CheckedOut {
-            name: name.to_owned(),
-            user: held.user,
-            computer: held.computer,
-        }),
+        Some(held)
+            if held.computer != actor.computer || other_user(tx, &held.user, &actor.user)? =>
+        {
+            Err(Error::CheckedOut {
+                name: name.to_owned(),
+                user: held.user,
+                computer: held.computer,
+            })
+        }
         Some(_) => Ok(()),
     }
 }
 
-/// Turns reference names into (version row, quantity), refusing anything not in the vault.
-fn resolve(tx: &Tx, parent: Option<i64>, references: &[Reference]) -> Result<Vec<(i64, u32)>> {
-    let mut seen = Vec::new();
+/// Whether two names are two different users. Names that aren't users, such as those of keys made
+/// by hand, don't count, so for them the computer alone decides.
+fn other_user(tx: &Tx, holder: &str, actor: &str) -> Result<bool> {
+    Ok(holder.to_lowercase() != actor.to_lowercase()
+        && tx.login(holder)?.is_some()
+        && tx.login(actor)?.is_some())
+}
+
+/// Turns reference names into (version row, quantity, configuration), refusing anything not in
+/// the vault.
+fn resolve(
+    tx: &Tx,
+    parent: Option<i64>,
+    references: &[Reference],
+) -> Result<Vec<(i64, u32, String)>> {
+    // The file, its configuration without regard to case, and the version.
+    let mut seen: Vec<(i64, String, i64)> = Vec::new();
     let mut resolved = Vec::new();
     for reference in references {
         let (file, name) = find_live(tx, &reference.name)?;
         if Some(file) == parent {
             return Err(Error::SelfReference(name));
         }
-        if seen.contains(&file) {
+        let used = reference.configuration.clone().unwrap_or_default();
+        if !used.is_empty() {
+            configuration::check_name(&used)?;
+        }
+        let key = used.to_lowercase();
+        if seen.iter().any(|(other, c, _)| *other == file && *c == key) {
             return Err(Error::DuplicateReference(name));
         }
         if reference.quantity == 0 {
             return Err(Error::ZeroQuantity(name));
         }
-        seen.push(file);
         let (version, _) = find_version(tx, file, &name, reference.version)?;
-        resolved.push((version, reference.quantity));
+        if seen
+            .iter()
+            .any(|&(other, _, v)| other == file && v != version)
+        {
+            return Err(Error::Invalid(format!(
+                "\"{name}\" is listed at two different versions"
+            )));
+        }
+        seen.push((file, key, version));
+        resolved.push((version, reference.quantity, used));
     }
     Ok(resolved)
 }
@@ -794,11 +1063,11 @@ fn record(
     action: &str,
     file: i64,
     version: i64,
-    references: &[(i64, u32)],
+    references: &[(i64, u32, String)],
     card: &BTreeMap<String, String>,
 ) -> Result<Version> {
-    for &(child, quantity) in references {
-        tx.insert_reference(version, child, quantity)?;
+    for (child, quantity, configuration) in references {
+        tx.insert_reference(version, *child, *quantity, configuration)?;
     }
     tx.insert_card(version, card)?;
     tx.insert_log(actor, action, file, Some(version))?;

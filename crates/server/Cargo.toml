@@ -22,5 +22,6 @@ tokio-util = { version = "0.7.20", features = ["io", "io-util"] }
 vault = { path = "../vault" }
 
 [dev-dependencies]
+uuid = { version = "1.29.3", features = ["v4"] }
 tempfile = "3.27.0"
 ureq = "3.6.0"

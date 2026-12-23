@@ -19,8 +19,8 @@ These are guesses for a one-person vault. Change any that don’t suit.
 
 | Topic | Proposed |
 | --- | --- |
-| Workflow | 4 states, no second approver |
-| Accounts | One owner, with a username and password; every record still stores who did it |
+| Workflow | 4 states, no second approver. An administrator can change it |
+| Accounts | Users in groups, the first an administrator; every record stores who did it |
 | Check-in comment | Prompted for, can be left blank |
 | Revisions | 0, 1, 2, set by the system |
 | File names | No duplicates in the vault, enforced by the server |
@@ -30,7 +30,9 @@ These are guesses for a one-person vault. Change any that don’t suit.
 
 ### Workflow and revisions
 
-Only a full release moves the revision on. A released file can't be checked out.
+Only a full release moves the revision on. A released file can't be checked out. This is the workflow a vault starts with.
+An administrator can change it: add states, among them locked ones such as "For Approval", and say which groups may use a
+transition. A change of state can carry a comment.
 
 ```mermaid
 stateDiagram-v2
@@ -65,6 +67,8 @@ The starting fields are Document Number, Part Number, CAD Number, Part Name, Des
 - Drawing cards fill themselves from the part card.
 - Revision and state are controlled by the vault and can’t be typed in.
 - Parts and assemblies get a running part number, such as `P-00001`, from the vault.
+- An administrator can add variables, retire them, and require some before release.
+- Each version also records the values of each of its configurations.
 
 ### File Explorer
 
@@ -98,8 +102,8 @@ SQLite suits one user. If the vault later serves a team, moving to PostgreSQL wo
 - **Backup:** one command makes a consistent copy of the database and files. A restore is only trusted once an automated test has performed one.
 - **Server unreachable:** checked-out files stay editable locally and are checked in later.
 - **Access:** a separate key per computer. A computer or browser gets its key by signing in with
-  the owner's username and password, or has one made for it with `pdm key-add`. The password is never stored, only a hash of
-  it on the server. The server speaks plain HTTP, so another computer reaches it only over a VPN that encrypts the connection, never through an open router port. k's notes name Tailscale.
+  a user's username and password, or has one made for it with `pdm key-add`. The password is never stored, only a hash of
+  it on the server. The server checks what the user's groups allow on every request. The server speaks plain HTTP, so another computer reaches it only over a VPN that encrypts the connection, never through an open router port. k's notes name Tailscale.
 
 ### Where it runs
 
