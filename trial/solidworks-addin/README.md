@@ -27,7 +27,7 @@ Reports and test files are kept in `Documents\PDMLite trial`, in a new folder fo
 Open a part, assembly or drawing and choose **Tools > PDMLite trial > Read the open file (changes nothing)**. It lists
 the properties and references. Don't save a commercial file from the student version, because
 [the watermark is permanent](https://www.javelin-tech.com/blog/2026/07/guide-to-educational-watermarks-in-solidworks-models/).
-That report contains the file's names and properties, so don't share one from an employer's file.
+That report contains the file's names and properties, so don't share one from a file that isn't yours.
 
 ## If something goes wrong
 

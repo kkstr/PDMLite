@@ -68,6 +68,6 @@ it is the `CLAUDE.md` in the folder above this one.
 
 ## Keep out of the repository
 
-- Any employer's or other company's documents, CAD files, or company, server and vault names. The PDM manuals and guideline
-  used as background stay in the claude.ai project.
+- Anyone else's documents, CAD files, or server and vault names. The PDM manuals used as background stay out too. Describe
+  an idea on its own merits, not where it came from.
 - Licence keys (including the SOLIDWORKS Document Manager key), passwords, access keys and vault data.
