@@ -140,7 +140,7 @@ namespace PdmLite
                 if (round != _round) return;
                 if (e.Older) Older();
                 else if (e.SignedOut || e.Status == 401) Waiting("You are not signed in", "Sign in from the PDMLite icon by the clock, then try again.", true);
-                else if (e.Status == 0) Waiting("The server can't be reached", Sentence(e.Message) + " Check that the server is on and that this computer is connected to it.", true);
+                else if (e.Status == 0) Waiting("The server can't be reached", Sentence(Plain(e.Message)) + " Check that the server is on and that this computer is connected to it.", true);
                 else Waiting("PDM Admin can't start", Sentence(e.Message), true);
                 return;
             }
@@ -163,6 +163,14 @@ namespace PdmLite
         void Older()
         {
             Waiting("The server is older", "It has no users, groups or variables to manage. Upgrade the server, then try again.", true);
+        }
+
+        /// <summary>Without what the network library adds, which says nothing to whoever reads it.</summary>
+        static string Plain(string message)
+        {
+            const string away = "can't be reached";
+            int at = message.IndexOf(away + ":", StringComparison.Ordinal);
+            return at < 0 ? message : message.Substring(0, at + away.Length);
         }
 
         /// <summary>The server's words as a sentence. Names at the start are left as they are.</summary>

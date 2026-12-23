@@ -245,10 +245,13 @@ namespace PdmLite
             if (View != View.Details || Items.Count == 0) return;
             foreach (ListViewItem item in SelectedItems)
             {
+                // Windows can ask for a repaint while the rows are still going in, when one is not there yet.
+                if (item == null) continue;
                 Rectangle row = item.Bounds;
                 if (row.Bottom <= 0 || row.Top >= ClientSize.Height) continue;
                 // Under the header nothing is drawn, so that a row scrolled half out of sight leaves it alone.
-                if (TopItem != null && row.Top < TopItem.Bounds.Top) continue;
+                ListViewItem top = TopItem;
+                if (top != null && row.Top < top.Bounds.Top) continue;
                 using (Brush back = new SolidBrush(_theme.Selected)) g.FillRectangle(back, row);
                 int x = row.X;
                 for (int i = 0; i < Columns.Count && i < item.SubItems.Count; i++)
@@ -259,7 +262,9 @@ namespace PdmLite
                     x += Columns[i].Width;
                 }
             }
-            int end = Items[Items.Count - 1].Bounds.Bottom;
+            ListViewItem last = Items[Items.Count - 1];
+            if (last == null) return;
+            int end = last.Bounds.Bottom;
             if (end < ClientSize.Height) using (Brush back = new SolidBrush(_theme.Back)) g.FillRectangle(back, 0, end, ClientSize.Width, ClientSize.Height - end);
         }
     }

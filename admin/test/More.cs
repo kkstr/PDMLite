@@ -28,9 +28,15 @@ namespace PdmLite.Test
             Pick(window, "Surface Treatment");
             Picture(window, "variables" + tail);
             next("import");
-            window.PickFiles = delegate { return new[] { PropertyFile(_out, "Example.prtprp") }; };
-            Press(window, "Import from property file...");
-            File.Delete(Path.Combine(_out, "Example.prtprp"));
+            // A folder of its own: the scales are drawn side by side.
+            string folder = Path.Combine(Path.GetTempPath(), "pdmlite-admin-draw-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            try
+            {
+                window.PickFiles = delegate { return new[] { PropertyFile(folder, "Example.prtprp") }; };
+                Press(window, "Import from property file...");
+            }
+            finally { Directory.Delete(folder, true); }
 
             window.Open("Workflow");
             Pump(200);
