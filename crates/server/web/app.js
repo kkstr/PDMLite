@@ -1,7 +1,6 @@
 // The vault's web page. It only reads. All text from the vault is added as text, never as HTML.
 "use strict";
 
-const STATES = { in_work: "In Work", released: "Released", minor_edit: "Minor Edit", obsolete: "Obsolete" };
 
 const $ = (selector) => document.querySelector(selector);
 const main = $("main");
@@ -56,7 +55,7 @@ const row = (...cells) => el("tr", {}, ...cells.map((cell) => cell instanceof HT
 const fixed = (content) => el("td", { className: "fixed" }, content ?? "");
 
 function stateText(file) {
-  return STATES[file.state] + (file.revision === null ? "" : ", rev " + file.revision);
+  return file.state_name + (file.revision === null ? "" : ", rev " + file.revision);
 }
 function heldBy(file) {
   return file.checkout ? el("span", { className: "held" }, `${file.checkout.user} on ${file.checkout.computer}`) : "";
@@ -109,7 +108,9 @@ async function showDeleted() {
 
 async function showLog() {
   const log = await load("/log");
-  const rows = log.reverse().slice(0, 500).map((entry) => row(fixed(time(entry.at)), entry.action.replaceAll("_", " ")
+  const rows = log.reverse().slice(0, 500).map((entry) => row(fixed(time(entry.at)),
+    (entry.transition ? `${entry.transition}: ${entry.from} to ${entry.to}` : entry.action.replaceAll("_", " "))
+      + (entry.comment ? `, "${entry.comment}"` : "")
       + (entry.was == null ? "" : entry.action === "rename" ? " from " + entry.was : " from /" + entry.was),
     fileLink(entry.file_name, entry.version), fixed(entry.version ? "v" + entry.version : ""),
     `${entry.user} on ${entry.computer}`));

@@ -31,7 +31,10 @@ pub use name::check as check_name;
 pub use rights::{Right, Rights};
 pub use variables::{FileKind, Source, Variable, VariableInput, VariableType};
 pub use vault::{Health, Vault};
-pub use workflow::{Action, State};
+pub use workflow::{
+    Action, Effect, MAX_COMMENT, State, StateInput, StateKind, StateRef, Transition,
+    TransitionInput, Which, Workflow, WorkflowInput, WorkflowState,
+};
 
 /// Who is doing something, and from which computer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,13 +94,21 @@ pub struct Checkout {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "FileAnswer", into = "FileAnswer")]
 pub struct FileInfo {
     /// Permanent ID that survives renaming.
     pub uid: String,
     pub name: String,
     pub latest_version: u32,
     pub deleted: bool,
+    /// The state, or for one added later the first state that behaves the most like it.
     pub state: State,
+    /// The state as it is: what it is stored as, what it is called and what can be done in it.
+    pub state_key: String,
+    pub state_name: String,
+    pub state_kind: StateKind,
+    /// The revision the file gets when it is next released. `None` from an older server.
+    pub next_revision: Option<u32>,
     /// The latest revision released, if any.
     pub revision: Option<u32>,
     pub part_number: Option<String>,
@@ -105,8 +116,98 @@ pub struct FileInfo {
     pub folder: String,
     pub checkout: Option<Checkout>,
     /// Names it had before, which no other file can get.
-    #[serde(default)]
     pub former_names: Vec<String>,
+}
+
+/// The state of a file as answers carry it. "state" is the key, as it was before states could be
+/// added. A server from then sends nothing else about it.
+#[derive(Serialize, Deserialize)]
+struct StateAnswer {
+    state: String,
+    /// For a state added later, the first one that behaves the most like it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    state_base: Option<State>,
+    #[serde(default)]
+    state_name: Option<String>,
+    #[serde(default)]
+    state_kind: Option<StateKind>,
+}
+
+impl StateAnswer {
+    fn new(state: State, key: String, name: String, kind: StateKind) -> Self {
+        Self {
+            state_base: (key != state.id()).then_some(state),
+            state: key,
+            state_name: Some(name),
+            state_kind: Some(kind),
+        }
+    }
+
+    fn read(self) -> (State, String, String, StateKind) {
+        let known = State::ALL.into_iter().find(|s| s.id() == self.state);
+        let state = self.state_base.or(known).unwrap_or(State::Released);
+        let name = self.state_name.unwrap_or_else(|| state.to_string());
+        let kind = self.state_kind.unwrap_or(state.kind());
+        (state, self.state, name, kind)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct FileAnswer {
+    uid: String,
+    name: String,
+    latest_version: u32,
+    deleted: bool,
+    #[serde(flatten)]
+    state: StateAnswer,
+    revision: Option<u32>,
+    #[serde(default)]
+    next_revision: Option<u32>,
+    part_number: Option<String>,
+    folder: String,
+    checkout: Option<Checkout>,
+    #[serde(default)]
+    former_names: Vec<String>,
+}
+
+impl From<FileAnswer> for FileInfo {
+    fn from(f: FileAnswer) -> Self {
+        let (state, state_key, state_name, state_kind) = f.state.read();
+        Self {
+            uid: f.uid,
+            name: f.name,
+            latest_version: f.latest_version,
+            deleted: f.deleted,
+            state,
+            state_key,
+            state_name,
+            state_kind,
+            next_revision: f.next_revision,
+            revision: f.revision,
+            part_number: f.part_number,
+            folder: f.folder,
+            checkout: f.checkout,
+            former_names: f.former_names,
+        }
+    }
+}
+
+impl From<FileInfo> for FileAnswer {
+    fn from(f: FileInfo) -> Self {
+        Self {
+            uid: f.uid,
+            name: f.name,
+            latest_version: f.latest_version,
+            deleted: f.deleted,
+            state: StateAnswer::new(f.state, f.state_key, f.state_name, f.state_kind),
+            revision: f.revision,
+            next_revision: f.next_revision,
+            part_number: f.part_number,
+            folder: f.folder,
+            checkout: f.checkout,
+            former_names: f.former_names,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +224,16 @@ pub struct LogEntry {
     /// The name before a rename, or the folder before a move.
     #[serde(default)]
     pub was: Option<String>,
+    /// For a change of state: the transition and the two states, as they were called then, and
+    /// what was said about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
 }
 
 /// Renames and moves that happen together, with new content for the files that use what moves.
@@ -182,14 +293,59 @@ pub struct Revision {
 
 /// The data card of one version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "CardAnswer", into = "CardAnswer")]
 pub struct Card {
     pub name: String,
     pub version: u32,
-    /// The state of the file now, not at the time of the version.
+    /// The state of the file now, not at the time of the version. As in `FileInfo`.
     pub state: State,
+    pub state_key: String,
+    pub state_name: String,
+    pub state_kind: StateKind,
     pub part_number: Option<String>,
     /// How this version was released, if it was.
     pub released: Option<Revision>,
-    /// Filled-in fields only. `CARD_FIELDS` lists them all, in order.
+    /// Filled-in fields only. `Vault::variables` lists them all, in order.
     pub fields: BTreeMap<String, String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CardAnswer {
+    name: String,
+    version: u32,
+    #[serde(flatten)]
+    state: StateAnswer,
+    part_number: Option<String>,
+    released: Option<Revision>,
+    fields: BTreeMap<String, String>,
+}
+
+impl From<CardAnswer> for Card {
+    fn from(c: CardAnswer) -> Self {
+        let (state, state_key, state_name, state_kind) = c.state.read();
+        Self {
+            name: c.name,
+            version: c.version,
+            state,
+            state_key,
+            state_name,
+            state_kind,
+            part_number: c.part_number,
+            released: c.released,
+            fields: c.fields,
+        }
+    }
+}
+
+impl From<Card> for CardAnswer {
+    fn from(c: Card) -> Self {
+        Self {
+            name: c.name,
+            version: c.version,
+            state: StateAnswer::new(c.state, c.state_key, c.state_name, c.state_kind),
+            part_number: c.part_number,
+            released: c.released,
+            fields: c.fields,
+        }
+    }
 }

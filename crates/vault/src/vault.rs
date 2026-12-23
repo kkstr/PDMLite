@@ -12,8 +12,9 @@ use crate::db::{Db, Tx};
 use crate::error::{Error, IoContext, Result};
 use crate::store::{Store, sync_dir};
 use crate::{
-    Action, Actor, Card, CheckIn, Checksum, FileInfo, FileKind, KeyInfo, LogEntry, Reference,
-    Relocation, Revision, Right, State, UsedVersion, Version, card, name,
+    Action, Actor, Card, CheckIn, Checksum, Effect, FileInfo, FileKind, KeyInfo, LogEntry,
+    MAX_COMMENT, Reference, Relocation, Revision, Right, StateKind, UsedVersion, Version, Which,
+    card, name, workflow,
 };
 
 const DATABASE: &str = "vault.db";
@@ -91,7 +92,9 @@ impl Vault {
         let stored = self.store.insert(content, details.expected.as_ref())?;
         self.db.write(|tx| {
             let (references, card) = allowed(tx)?;
-            let file = tx.insert_file(&uuid::Uuid::new_v4().to_string(), name, &key)?;
+            let workflow = tx.workflow()?;
+            let uid = uuid::Uuid::new_v4().to_string();
+            let file = tx.insert_file(&uid, name, &key, &workflow::start(&workflow)?.key)?;
             if card::is_numbered(&key) {
                 tx.number_part(file)?;
             }
@@ -105,8 +108,9 @@ impl Vault {
         self.db.write(|tx| {
             let (file, name) = find_live(tx, name)?;
             require_free(tx, file, &name)?;
-            let state = info(tx, &name)?.state;
-            if !state.is_editable() {
+            let file_info = info(tx, &name)?;
+            if file_info.state_kind != StateKind::Editable {
+                let state = file_info.state_name;
                 return Err(Error::NotEditable { name, state });
             }
             let (id, version) = find_version(tx, file, &name, None)?;
@@ -173,36 +177,31 @@ impl Vault {
         })
     }
 
-    /// Moves a file through the workflow, returning its new state and revision.
+    /// Moves a file through one of the first six transitions, returning its new state and
+    /// revision. This is for the server's own command line, which may use any of them.
     pub fn change_state(&self, actor: &Actor, name: &str, action: Action) -> Result<FileInfo> {
-        self.db.write(|tx| {
-            let (file, name) = find_live(tx, name)?;
-            require_free(tx, file, &name)?;
-            let FileInfo {
-                state, revision, ..
-            } = info(tx, &name)?;
-            let Some(new_state) = state.after(action) else {
-                return Err(Error::NotAllowed {
-                    name,
-                    state,
-                    action,
-                });
-            };
-            let (version, _) = find_version(tx, file, &name, None)?;
-            let revision = match action {
-                Action::Release => Some(revision.map_or(0, |last| last + 1)),
-                Action::FinishMinorEdit => revision,
-                _ => None,
-            };
-            if let Some(revision) = revision {
-                require_released_references(tx, &name, version)?;
-                require_values(tx, &name, version)?;
-                tx.insert_revision(file, revision, version, actor)?;
-            }
-            tx.set_state(file, new_state)?;
-            tx.insert_log(actor, action.id(), file, Some(version))?;
-            info(tx, &name)
-        })
+        self.db
+            .write(|tx| transition(tx, actor, None, name, Which::Action(action), None))
+    }
+
+    /// Moves a file through a transition for someone who came in with a key.
+    pub fn transition_for(
+        &self,
+        key: &KeyInfo,
+        name: &str,
+        which: Which,
+        comment: Option<&str>,
+    ) -> Result<FileInfo> {
+        self.db
+            .write(|tx| transition(tx, &key.actor, Some(key), name, which, comment))
+    }
+
+    /// The changes of state of a file, each with the version it was made on, oldest first.
+    pub fn state_changes(&self, name: &str) -> Result<Vec<LogEntry>> {
+        let uid = self.file(name)?.uid;
+        let mut log = self.log(0)?;
+        log.retain(|entry| entry.file_uid == uid && entry.transition.is_some());
+        Ok(log)
     }
 
     /// Every release of a file, newest first. A minor edit repeats the revision it belongs to.
@@ -225,6 +224,9 @@ impl Vault {
             Ok(Card {
                 version: version.number,
                 state: file_info.state,
+                state_key: file_info.state_key,
+                state_name: file_info.state_name,
+                state_kind: file_info.state_kind,
                 part_number,
                 released: released.into_iter().find(|r| r.version == version.number),
                 fields,
@@ -763,6 +765,85 @@ fn plan(tx: &Tx, change: &Relocation) -> Result<Plan> {
     Ok(Plan { moves, updates })
 }
 
+fn transition(
+    tx: &Tx,
+    actor: &Actor,
+    key: Option<&KeyInfo>,
+    name: &str,
+    which: Which,
+    comment: Option<&str>,
+) -> Result<FileInfo> {
+    let comment = comment.map(str::trim).filter(|c| !c.is_empty());
+    if comment.is_some_and(|c| c.chars().count() > MAX_COMMENT) {
+        return Err(Error::Invalid(format!(
+            "a comment can't be longer than {MAX_COMMENT} characters"
+        )));
+    }
+    let workflow = tx.workflow()?;
+    let wanted = workflow
+        .transitions
+        .iter()
+        .find(|t| match which {
+            Which::Action(action) => t.key == action.key(),
+            Which::Id(id) => t.id == id,
+        })
+        .ok_or_else(|| Error::NotFound("there is no such transition".into()))?;
+    let (file, name) = find_live(tx, name)?;
+    // Before anything about the file, so that nothing is told to someone who may not.
+    if let Some(key) = key
+        && !workflow::permitted(tx, key, wanted)?
+    {
+        return Err(Error::Forbidden(format!(
+            "you don't have the right to use \"{}\"",
+            wanted.name
+        )));
+    }
+    if wanted.retired {
+        return Err(Error::Conflict(format!(
+            "the transition \"{}\" has been retired",
+            wanted.name
+        )));
+    }
+    require_free(tx, file, &name)?;
+    let FileInfo {
+        state_key,
+        state_name,
+        revision,
+        ..
+    } = info(tx, &name)?;
+    let state = |id: i64| workflow.states.iter().find(|s| s.id == id);
+    let (Some(from), Some(to)) = (state(wanted.from), state(wanted.to)) else {
+        return Err(Error::NotFound("that transition leads to nowhere".into()));
+    };
+    let action = wanted.key.replace('-', "_");
+    if from.key != state_key {
+        return Err(Error::NotAllowed {
+            name,
+            state: state_name,
+            action: wanted.key.replace('-', " "),
+        });
+    }
+    let (version, _) = find_version(tx, file, &name, None)?;
+    let revision = match wanted.effect {
+        Effect::None => None,
+        Effect::Release => Some(revision.map_or(0, |last| last + 1)),
+        Effect::KeepRevision => Some(revision.ok_or_else(|| {
+            Error::Conflict(format!(
+                "\"{name}\" was never released, so there is no revision to keep"
+            ))
+        })?),
+    };
+    if let Some(revision) = revision {
+        require_released_references(tx, &name, version)?;
+        require_values(tx, &name, version)?;
+        tx.insert_revision(file, revision, version, actor)?;
+    }
+    tx.set_state(file, &to.key)?;
+    let names = [wanted.name.as_str(), &from.name, &to.name];
+    tx.insert_log_state(actor, &action, file, version, names, comment)?;
+    info(tx, &name)
+}
+
 /// The values of a version's card, and the file that a drawing takes its blanks from.
 fn full_card(
     tx: &Tx,
@@ -812,10 +893,10 @@ fn require_released_references(tx: &Tx, name: &str, version: i64) -> Result<()> 
     let mut problems = Vec::new();
     for used in tx.references(version)? {
         let (file, _) = find(tx, &used.name)?;
-        let state = info(tx, &used.name)?.state;
+        let used_info = info(tx, &used.name)?;
         let revisions = tx.revisions(file)?;
-        if state != State::Released {
-            problems.push(format!("{} is {state}", used.name));
+        if used_info.state_kind != StateKind::Released {
+            problems.push(format!("{} is {}", used.name, used_info.state_name));
         } else if !revisions.iter().any(|r| r.version == used.version) {
             problems.push(format!(
                 "it uses version {} of {}, which was never released",

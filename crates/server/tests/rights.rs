@@ -34,12 +34,16 @@ const ROUTES: &[(&str, &str, Needs)] = &[
     ("POST", "/files/{name}/recover", R(Delete)),
     ("POST", "/files/{name}/move", R(Rename)),
     ("POST", "/relocate", R(Rename)),
-    ("POST", "/files/{name}/release", R(Edit)),
-    ("POST", "/files/{name}/new-revision", R(Edit)),
-    ("POST", "/files/{name}/minor-edit", R(Edit)),
-    ("POST", "/files/{name}/finish-minor-edit", R(Edit)),
-    ("POST", "/files/{name}/retire", R(Edit)),
-    ("POST", "/files/{name}/reinstate", R(Edit)),
+    ("POST", "/files/{name}/release", R(View)),
+    ("POST", "/files/{name}/new-revision", R(View)),
+    ("POST", "/files/{name}/minor-edit", R(View)),
+    ("POST", "/files/{name}/finish-minor-edit", R(View)),
+    ("POST", "/files/{name}/retire", R(View)),
+    ("POST", "/files/{name}/reinstate", R(View)),
+    ("POST", "/files/{name}/transition", R(View)),
+    ("GET", "/files/{name}/transitions", R(View)),
+    ("GET", "/workflow", R(View)),
+    ("PUT", "/admin/workflow", R(Admin)),
     ("GET", "/folders", R(View)),
     ("POST", "/folders", R(Folders)),
     ("POST", "/folders/delete", R(Folders)),
@@ -335,4 +339,72 @@ fn only_an_administrator_undoes_someone_elses_check_out() {
     let (status, reply) = s.send(&theirs, "POST", force, b"");
     assert_eq!(status, 403, "{reply}");
     assert_eq!(s.send(&boss, "POST", force, b"").0, 200);
+}
+
+#[test]
+fn a_change_of_state_can_carry_a_comment() {
+    let s = start();
+    let key = s.user("u", &[View, Edit], true);
+    s.vault()
+        .add(&admin(), "P.txt", &b"one"[..], &Default::default())
+        .unwrap();
+    let (status, file) = s.send(
+        &key,
+        "POST",
+        "/files/P.txt/release",
+        br#"{"comment":"first"}"#,
+    );
+    assert_eq!(status, 200, "{file}");
+    assert_eq!(
+        (
+            &file["state"],
+            &file["state_name"],
+            &file["state_kind"],
+            &file["next_revision"]
+        ),
+        (
+            &json!("released"),
+            &json!("Released"),
+            &json!("released"),
+            &json!(1)
+        )
+    );
+    let (_, usable) = s.send(&key, "GET", "/files/P.txt/transitions", b"");
+    let id = usable
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["key"] == "retire")
+        .unwrap()["id"]
+        .clone();
+    let body = json!({"transition": id, "comment": "old"}).to_string();
+    let (status, file) = s.send(&key, "POST", "/files/P.txt/transition", body.as_bytes());
+    assert_eq!(
+        (status, &file["state"]),
+        (200, &json!("obsolete")),
+        "{file}"
+    );
+    let (_, log) = s.send(&key, "GET", "/log", b"");
+    assert_eq!(log[1]["comment"], "first");
+    assert_eq!(
+        (&log[2]["from"], &log[2]["to"]),
+        (&json!("Released"), &json!("Obsolete"))
+    );
+    let (_, versions) = s.send(&key, "GET", "/files/P.txt/versions", b"");
+    assert_eq!(versions[0]["state_changes"][1]["comment"], "old");
+
+    // The workflow goes back as it was read, and nothing a newer program adds is swallowed.
+    let boss = s.user("boss", &[View, Admin], true);
+    let (_, mut workflow) = s.send(&boss, "GET", "/workflow", b"");
+    let body = workflow.to_string();
+    assert_eq!(
+        s.send(&boss, "PUT", "/admin/workflow", body.as_bytes()).0,
+        200
+    );
+    workflow["changed"] = json!(2);
+    workflow["transitions"][0]["actions"] = json!([]);
+    let body = workflow.to_string();
+    let (status, reply) = s.send(&boss, "PUT", "/admin/workflow", body.as_bytes());
+    assert_eq!(status, 400, "{reply}");
+    assert!(reply["error"].as_str().unwrap().contains("actions"));
 }

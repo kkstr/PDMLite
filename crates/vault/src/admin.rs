@@ -357,6 +357,10 @@ impl Vault {
                 let message = format!("{} still has members", group.name);
                 return Err(Error::Conflict(message));
             }
+            if tx.group_in_workflow(id)? {
+                let message = format!("{} is named by a workflow transition", group.name);
+                return Err(Error::Conflict(message));
+            }
             tx.delete_group(id)?;
             tx.insert_admin_log(actor, &format!("deleted group {}", group.name))
         })

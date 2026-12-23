@@ -25,7 +25,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::io::{StreamReader, SyncIoBridge};
 use vault::{
     Action, Actor, Card, CheckIn, Checksum, Error, FileInfo, KeyInfo, Reference, Relocation, Right,
-    Vault, Version,
+    Vault, Version, Which,
 };
 
 mod admin;
@@ -81,10 +81,11 @@ fn table(guessing: Arc<Mutex<Guessing>>) -> Vec<Route> {
     let remove = Needs::Right(Right::Delete);
     let admin = Needs::Right(Right::Admin);
     let folder = Needs::Right(Right::Folders);
+    // Who may use a transition is up to the workflow, so the route only asks to see.
     let state = |path, action| Route {
         method: "POST",
         path,
-        needs: edit,
+        needs: view,
         handler: change_state(action),
     };
     vec![
@@ -126,6 +127,10 @@ fn table(guessing: Arc<Mutex<Guessing>>) -> Vec<Route> {
         state("/files/{name}/finish-minor-edit", Action::FinishMinorEdit),
         state("/files/{name}/retire", Action::Retire),
         state("/files/{name}/reinstate", Action::Reinstate),
+        post("/files/{name}/transition", view, transition),
+        get("/files/{name}/transitions", view, admin::transitions),
+        get("/workflow", view, admin::workflow),
+        put("/admin/workflow", admin, admin::set_workflow),
         get("/folders", view, folders),
         post("/folders", folder, make_folder),
         post("/folders/delete", folder, remove_folder),
@@ -599,12 +604,36 @@ async fn file(_: Caller, State(root): State<Root>, Path(name): Path<String>) -> 
     with_vault(root, move |vault| Ok(Json(vault.file(&name)?))).await
 }
 
+/// A version with the changes of state that were made on it.
+#[derive(Serialize)]
+struct VersionAnswer {
+    #[serde(flatten)]
+    version: Version,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    state_changes: Vec<vault::LogEntry>,
+}
+
 async fn versions(
     _: Caller,
     State(root): State<Root>,
     Path(name): Path<String>,
-) -> Reply<Vec<Version>> {
-    with_vault(root, move |vault| Ok(Json(vault.history(&name)?))).await
+) -> Reply<Vec<VersionAnswer>> {
+    with_vault(root, move |vault| {
+        let changes = vault.state_changes(&name)?;
+        let versions = vault.history(&name)?.into_iter().map(|version| {
+            let state_changes = changes
+                .iter()
+                .filter(|change| change.version == Some(version.number))
+                .cloned()
+                .collect();
+            VersionAnswer {
+                version,
+                state_changes,
+            }
+        });
+        Ok(Json(versions.collect()))
+    })
+    .await
 }
 
 async fn references(
@@ -887,15 +916,49 @@ async fn revisions(
     with_vault(root, move |vault| Ok(Json(vault.revisions(&name)?))).await
 }
 
+#[derive(Default, Deserialize)]
+struct Said {
+    comment: Option<String>,
+}
+
 fn change_state(action: Action) -> MethodRouter<Root> {
     axum::routing::post(
-        move |Caller(actor): Caller, State(root): State<Root>, Path(name): Path<String>| async move {
+        move |Key(key): Key, State(root): State<Root>, Path(name): Path<String>, body: Bytes| async move {
+            // These took nothing before there were comments, so nothing is still fine.
+            let said: Said = if body.is_empty() {
+                Said::default()
+            } else {
+                from_json(&body)?
+            };
             with_vault(root, move |vault| {
-                Ok(Json(vault.change_state(&actor, &name, action)?))
+                let which = Which::Action(action);
+                let comment = said.comment.as_deref();
+                Ok(Json(vault.transition_for(&key, &name, which, comment)?))
             })
             .await
         },
     )
+}
+
+#[derive(Deserialize)]
+struct TransitionRequest {
+    transition: i64,
+    comment: Option<String>,
+}
+
+async fn transition(
+    Key(key): Key,
+    State(root): State<Root>,
+    Path(name): Path<String>,
+    body: Bytes,
+) -> Reply<FileInfo> {
+    let request: TransitionRequest = from_json(&body)?;
+    with_vault(root, move |vault| {
+        let which = Which::Id(request.transition);
+        let comment = request.comment.as_deref();
+        Ok(Json(vault.transition_for(&key, &name, which, comment)?))
+    })
+    .await
 }
 
 #[derive(Deserialize, Serialize)]

@@ -1,7 +1,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::{Action, Checksum, State};
+use crate::Checksum;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -52,12 +52,12 @@ pub enum Error {
     NotCheckedOut(String),
 
     #[error("\"{name}\" is {state}, so it can't be checked out")]
-    NotEditable { name: String, state: State },
+    NotEditable { name: String, state: String },
     #[error("\"{name}\" is {state}, so \"{action}\" isn't possible")]
     NotAllowed {
         name: String,
-        state: State,
-        action: Action,
+        state: String,
+        action: String,
     },
     #[error("\"{name}\" can't be released until these are sorted out: {}", problems.join("; "))]
     NotReady { name: String, problems: Vec<String> },

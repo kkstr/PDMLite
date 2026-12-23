@@ -5,9 +5,12 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
-use vault::{Group, GroupInput, NewUser, SignIn, User, UserInput, Variable, VariableInput, Vault};
+use vault::{
+    Group, GroupInput, NewUser, SignIn, Transition, User, UserInput, Variable, VariableInput,
+    Vault, Workflow, WorkflowInput,
+};
 
-use crate::{Caller, Done, Failure, Reply, Root, from_json, with_vault};
+use crate::{Caller, Done, Failure, Key, Reply, Root, from_json, with_vault};
 
 /// An ID in a path. Anything that isn't a number names nothing.
 fn id(text: &str) -> Result<i64, Failure> {
@@ -173,4 +176,29 @@ pub(crate) async fn order_variables(
 ) -> Reply<Vec<Variable>> {
     let order: Order = from_json(&body)?;
     answer(root, move |vault| vault.order_variables(&actor, &order.ids)).await
+}
+
+pub(crate) async fn workflow(State(root): State<Root>) -> Reply<Workflow> {
+    answer(root, |vault| vault.workflow()).await
+}
+
+pub(crate) async fn transitions(
+    Key(key): Key,
+    State(root): State<Root>,
+    Path(name): Path<String>,
+) -> Reply<Vec<Transition>> {
+    answer(root, move |vault| vault.transitions_for(&key, &name)).await
+}
+
+pub(crate) async fn set_workflow(
+    Caller(actor): Caller,
+    State(root): State<Root>,
+    body: Bytes,
+) -> Reply<Workflow> {
+    // Said in full, because an unknown field here means a newer program, and it holds no secret.
+    let workflow: WorkflowInput = serde_json::from_slice(&body).map_err(|e| {
+        let message = format!("the workflow is not right: {e}");
+        Failure(StatusCode::BAD_REQUEST, message)
+    })?;
+    answer(root, move |vault| vault.set_workflow(&actor, &workflow)).await
 }

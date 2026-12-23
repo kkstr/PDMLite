@@ -7,6 +7,7 @@ use std::time::Duration;
 
 mod accounts;
 mod variables;
+mod workflow;
 
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
 use rusqlite::{
@@ -14,8 +15,8 @@ use rusqlite::{
 };
 
 use crate::{
-    Actor, Checkout, Checksum, Error, FileInfo, KeyInfo, LogEntry, Result, Revision, State,
-    UsedVersion, Version,
+    Actor, Checkout, Checksum, Error, FileInfo, KeyInfo, LogEntry, Result, Revision, UsedVersion,
+    Version, Workflow,
 };
 
 /// Marks the database file as a PDMLite vault ("PDML").
@@ -31,6 +32,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_7.sql"),
     include_str!("schema_8.sql"),
     include_str!("schema_9.sql"),
+    include_str!("schema_10.sql"),
 ];
 
 /// The migration after which the owner of older vaults becomes a user.
@@ -178,8 +180,10 @@ const FILES: &str = "
            f.state, (SELECT max(revision) FROM revisions WHERE file_id = f.id),
            f.part_number, f.folder,
            (SELECT group_concat(n.name, '/') FROM former_names n
-            WHERE n.file_id = f.id AND n.name_key <> f.name_key)
-    FROM files f LEFT JOIN checkouts c ON c.file_id = f.id";
+            WHERE n.file_id = f.id AND n.name_key <> f.name_key),
+           s.name, s.kind
+    FROM files f JOIN states s ON s.key = f.state
+    LEFT JOIN checkouts c ON c.file_id = f.id";
 
 /// A renamed user's keys show the new name.
 const KEYS: &str = "
@@ -191,18 +195,19 @@ const KEYS: &str = "
 impl Tx<'_> {
     /// Finds a file by its name key, deleted or not, returning its row ID.
     pub fn file(&self, key: &str) -> Result<Option<(i64, FileInfo)>> {
+        let workflow = self.workflow()?;
         Ok(self
             .0
             .query_row(&format!("{FILES} WHERE f.name_key = ?1"), [key], |row| {
-                Ok((row.get(7)?, file_info(row)?))
+                Ok((row.get(7)?, file_info(row, &workflow)?))
             })
             .optional()?)
     }
 
-    pub fn insert_file(&self, uid: &str, name: &str, key: &str) -> Result<i64> {
+    pub fn insert_file(&self, uid: &str, name: &str, key: &str, state: &str) -> Result<i64> {
         self.0.execute(
-            "INSERT INTO files (uid, name, name_key) VALUES (?1, ?2, ?3)",
-            [uid, name, key],
+            "INSERT INTO files (uid, name, name_key, state) VALUES (?1, ?2, ?3, ?4)",
+            [uid, name, key, state],
         )?;
         Ok(self.0.last_insert_rowid())
     }
@@ -239,7 +244,8 @@ impl Tx<'_> {
         let mut query = self.0.prepare(&format!(
             "{FILES} WHERE (f.deleted_at IS NOT NULL) = ?1 ORDER BY f.name_key"
         ))?;
-        let rows = query.query_map([deleted], file_info)?;
+        let workflow = self.workflow()?;
+        let rows = query.query_map([deleted], |row| file_info(row, &workflow))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -266,7 +272,7 @@ impl Tx<'_> {
         Ok(())
     }
 
-    pub fn set_state(&self, file: i64, state: State) -> Result<()> {
+    pub fn set_state(&self, file: i64, state: &str) -> Result<()> {
         self.0.execute(
             "UPDATE files SET state = ?2 WHERE id = ?1",
             params![file, state],
@@ -415,7 +421,8 @@ impl Tx<'_> {
                      AND p.number = (SELECT max(number) FROM versions WHERE file_id = p.file_id))
              ORDER BY f.name_key"
         ))?;
-        let rows = query.query_map([file], file_info)?;
+        let workflow = self.workflow()?;
+        let rows = query.query_map([file], |row| file_info(row, &workflow))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -587,6 +594,37 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// Logs a change of state, with what things were called at the time.
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_log_state(
+        &self,
+        actor: &Actor,
+        action: &str,
+        file: i64,
+        version: i64,
+        [transition, from, to]: [&str; 3],
+        comment: Option<&str>,
+    ) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO log (user, computer, action, file_id, version_id, user_id, transition,
+                 from_state, to_state, comment)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                actor.user,
+                actor.computer,
+                action,
+                file,
+                version,
+                self.user_id(&actor.user)?,
+                transition,
+                from,
+                to,
+                comment
+            ],
+        )?;
+        Ok(())
+    }
+
     /// Logs a rename or a move. `was` is the name or folder that the file had before.
     pub fn insert_log_was(&self, actor: &Actor, action: &str, file: i64, was: &str) -> Result<()> {
         self.0.execute(
@@ -607,7 +645,8 @@ impl Tx<'_> {
     /// The change log after entry `after`, oldest first.
     pub fn log(&self, after: i64) -> Result<Vec<LogEntry>> {
         let mut query = self.0.prepare(
-            "SELECT l.seq, l.at, l.user, l.computer, l.action, f.uid, f.name, v.number, l.was
+            "SELECT l.seq, l.at, l.user, l.computer, l.action, f.uid, f.name, v.number, l.was,
+                 l.transition, l.from_state, l.to_state, l.comment
              FROM log l JOIN files f ON f.id = l.file_id LEFT JOIN versions v ON v.id = l.version_id
              WHERE l.seq > ?1 ORDER BY l.seq",
         )?;
@@ -622,6 +661,10 @@ impl Tx<'_> {
                 file_name: row.get(6)?,
                 version: row.get(7)?,
                 was: row.get(8)?,
+                transition: row.get(9)?,
+                from: row.get(10)?,
+                to: row.get(11)?,
+                comment: row.get(12)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -775,15 +818,24 @@ fn key_info(row: &Row) -> rusqlite::Result<KeyInfo> {
 }
 
 /// Reads a row selected with `FILES`.
-fn file_info(row: &Row) -> rusqlite::Result<FileInfo> {
+fn file_info(row: &Row, workflow: &Workflow) -> rusqlite::Result<FileInfo> {
     let user: Option<String> = row.get(4)?;
+    let state_key: String = row.get(8)?;
+    let state_kind = stored(row, 14)?;
+    let revision = row.get(9)?;
     Ok(FileInfo {
         uid: row.get(0)?,
         name: row.get(1)?,
         latest_version: row.get(2)?,
         deleted: row.get(3)?,
-        state: row.get(8)?,
-        revision: row.get(9)?,
+        state: crate::workflow::nearest(workflow, &state_key, state_kind),
+        next_revision: Some(crate::workflow::next_revision(
+            workflow, &state_key, revision,
+        )),
+        state_name: row.get(13)?,
+        state_kind,
+        state_key,
+        revision,
         part_number: row
             .get::<_, Option<u32>>(10)?
             .map(|number| format!("P-{number:05}")),
@@ -817,20 +869,6 @@ fn version(row: &Row) -> rusqlite::Result<(i64, Version)> {
             computer: row.get(7)?,
         },
     ))
-}
-
-impl ToSql for State {
-    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
-        self.id().to_sql(a)
-    }
-}
-
-impl FromSql for State {
-    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
-        let id = value.as_str()?;
-        let known = Self::ALL.into_iter().find(|state| state.id() == id);
-        known.ok_or(FromSqlError::InvalidType)
-    }
 }
 
 impl ToSql for Checksum {

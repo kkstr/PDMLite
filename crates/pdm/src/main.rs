@@ -388,7 +388,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 });
                 let state = match file.revision {
                     None => String::new(),
-                    Some(revision) => format!("  {} rev {revision}", file.state),
+                    Some(revision) => format!("  {} rev {revision}", file.state_name),
                 };
                 let folder = if file.folder.is_empty() {
                     String::new()
@@ -418,8 +418,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     "move" => format!("  was in /{was}"),
                     _ => format!("  was {was}"),
                 });
+                let said = entry
+                    .comment
+                    .map_or(String::new(), |c| format!("  \"{c}\""));
                 println!(
-                    "{}  {}  {} on {}  {}  {}{version}{was}",
+                    "{}  {}  {} on {}  {}  {}{version}{was}{said}",
                     entry.seq, entry.at, entry.user, entry.computer, entry.action, entry.file_name
                 );
             }
@@ -585,7 +588,7 @@ fn change_state(vault: &Vault, actor: &Actor, name: &str, action: Action) -> Res
     let revision = file
         .revision
         .map_or(String::new(), |r| format!(", revision {r}"));
-    println!("{} is now {}{revision}", file.name, file.state);
+    println!("{} is now {}{revision}", file.name, file.state_name);
     Ok(())
 }
 
@@ -597,7 +600,7 @@ fn print_card(card: &Card, variables: &[Variable]) {
         "Part Number",
         card.part_number.as_deref().unwrap_or_default(),
     );
-    line("State", &card.state.to_string());
+    line("State", &card.state_name);
     line(
         "Revision",
         &released.map_or(String::new(), |r| r.revision.to_string()),

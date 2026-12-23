@@ -288,6 +288,9 @@ impl Tx<'_> {
     }
 
     pub fn delete_group(&self, id: i64) -> Result<()> {
+        // Only retired transitions can still name it.
+        self.0
+            .execute("DELETE FROM transition_groups WHERE group_id = ?1", [id])?;
         self.0
             .execute("DELETE FROM group_rights WHERE group_id = ?1", [id])?;
         self.0.execute("DELETE FROM groups WHERE id = ?1", [id])?;
