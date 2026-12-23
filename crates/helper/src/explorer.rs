@@ -34,6 +34,10 @@ use crate::settings::Settings;
 const READ_ONLY: u32 = 0x1;
 /// The right to change a file's sync details. Unlike the right to write, a read-only file gives it.
 const WRITE_DAC: u32 = 0x0004_0000;
+const DELETE: u32 = 0x0001_0000;
+/// Shared like this by a handle that may delete, a file can't be written, renamed or removed by
+/// anyone else.
+const SHARE_ONLY_READING: u32 = 0x1;
 /// Needed to open folders, and does no harm for files.
 const BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
@@ -206,6 +210,45 @@ fn local(path: &Path) -> Result<Local> {
     })
 }
 
+/// Windows takes the in-sync mark from a file that is renamed or moved, also from one that is only
+/// listed, and from then on refuses to update it. Gives the mark back, but only to a listed file that
+/// holds nothing of its own. An error means that it was left as it is.
+fn mend(path: &Path, versions: &[Version]) -> Result<()> {
+    // Nearly every file is fine, and is not worth holding up.
+    let state = open_details(path, 0)?.state()?;
+    if !state.is_some_and(|s| s.partial_on_disk() && !s.in_sync()) {
+        return Ok(());
+    }
+    // Held until the mark is set, so that what is looked at can't change in between. It must not
+    // ask to read, because Windows downloads a listed file as soon as it is opened for that.
+    let file = OpenOptions::new()
+        .access_mode(DELETE | WRITE_DAC)
+        .share_mode(SHARE_ONLY_READING)
+        .custom_flags(OPEN_REPARSE_POINT)
+        .open(path)?;
+    let size = file.metadata()?.len();
+    let mut details = Placeholder::from(file);
+    let (state, info) = (details.state()?, details.info()?);
+    // Anything written to a listed file makes it a whole local one, and a download cut short leaves
+    // some of it behind. Neither gets past this.
+    let empty = state.is_some_and(|s| s.partial_on_disk())
+        && info
+            .as_ref()
+            .is_some_and(|i| i.on_disk_data_size() == 0 && i.modified_data_size() == 0);
+    let identity = info.and_then(|i| serde_json::from_slice::<Identity>(i.blob()).ok());
+    let as_listed = identity.is_some_and(|i| {
+        versions
+            .iter()
+            .any(|v| (v.number, v.checksum, v.size) == (i.version, i.checksum, size))
+    });
+    ensure!(
+        empty && as_listed,
+        "Windows no longer counts it as in sync, and it may differ from the vault, so it was left alone"
+    );
+    details.mark_in_sync(true, None)?;
+    Ok(())
+}
+
 /// Which version a local file is, if Windows keeps track of it. Reads no content, so it is quick.
 pub fn tracked_version(path: &Path) -> Option<u32> {
     Some(local(path).ok()?.identity?.version)
@@ -351,6 +394,10 @@ impl Folder {
         let same = |path: &&PathBuf| {
             path.to_string_lossy().to_lowercase() == wanted.to_string_lossy().to_lowercase()
         };
+        // Before anything reads it, because reading a listed file downloads it.
+        if let Some(found) = here.iter().find(same).or(here.first()) {
+            mend(found, versions)?;
+        }
         let path = match (here.iter().find(same), here.first().cloned()) {
             (Some(path), _) => path.clone(),
             (None, None) => {
@@ -370,6 +417,8 @@ impl Folder {
             }
         };
 
+        // Again, in case it was renamed just now.
+        mend(&path, &self.known[&file.uid].versions)?;
         let now = local(&path)?;
         if now.online_only {
             if now

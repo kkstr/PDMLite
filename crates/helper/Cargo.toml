@@ -37,3 +37,7 @@ axum = "0.8"
 pdm-server = { path = "../server" }
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "net"] }
+
+# The Explorer tests put files into states that are otherwise a matter of timing.
+[target.'cfg(windows)'.dev-dependencies]
+cloud-filter = "0.1"
