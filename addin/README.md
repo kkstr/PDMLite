@@ -118,6 +118,12 @@ the parts an assembly uses. Shift+F10 on a selected file goes straight to that l
 - `CadFile.cs` reads and writes the open file, `VaultActions.cs` holds the actions, and `Helper.cs` runs `pdm-helper.exe`.
   `Addin.cs` is the menu and toolbar tab, `Panel.cs` the panel, `Windows.cs` the dialogs, and `Icons.cs` draws the
   icons. `Relocator.cs` renames and moves. `FileTree.cs` and `FileStatus.cs` work out what is listed. `Menu.cs` is the program behind the Explorer menu.
+- `Ui.cs` sizes every window for the monitor it is on, follows Windows' text size, and catches mistakes made in our own
+  windows, which are written to `%LOCALAPPDATA%\PDMLite\window-errors.log`. Window sizes are remembered under
+  `HKCU\Software\PDMLite\Windows`.
+- `test/render.ps1` draws the windows and the side panel to pictures, dark and light, at 100% to 200%, without showing
+  anything and with a made-up vault. It fails on poor contrast, cut-off text or an error in a window. Look at the pictures
+  after changing a window.
 - The folder itself is in `crates/helper/src/explorer.rs`, on the Windows Cloud Files API. Its test runs with `cargo test`, only
   on Windows.
 - `test/run.ps1` runs the actions, from the add-in and from the Explorer menu, in a hidden SOLIDWORKS against a temporary vault. Run `cargo build` first, and close

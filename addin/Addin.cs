@@ -186,7 +186,7 @@ namespace PdmLite
         }
 
         /// <summary>Waits until SOLIDWORKS is done with what it is telling us about.</summary>
-        void Later() { if (_panel != null) _panel.BeginInvoke((Action)delegate { Refresh(); }); }
+        void Later() { if (_panel != null) _panel.BeginInvoke((Action)delegate { Ui.Guard(delegate { Refresh(); }); }); }
 
         int FileClosed(string name, int reason) { Later(); return 0; } // The last file closing isn't a change of active file.
 

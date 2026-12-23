@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -21,6 +22,41 @@ namespace PdmLite
         public static float? Forced;
         /// <summary>Where window sizes are remembered. Null remembers nothing.</summary>
         public static string Store = @"Software\PDMLite\Windows";
+
+        /// <summary>Says that something went wrong in one of our windows. The test replaces it.</summary>
+        public static Action<Exception> Failed = delegate(Exception e)
+        {
+            MessageBox.Show("Something went wrong in PDMLite, so what you were doing may not have been done.\n\n" + e.Message +
+                "\n\nThe details are in " + ErrorLog + ".", "PDMLite", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        };
+        public static readonly string ErrorLog = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"PDMLite\window-errors.log");
+        static readonly HashSet<string> _said = new HashSet<string>();
+
+        /// <summary>
+        /// Runs what a window does when something happens to it. A mistake there is said in our own words. Without this,
+        /// .NET shows a box of its own, which tells nothing and offers to quit SOLIDWORKS.
+        /// </summary>
+        public static void Guard(Action action)
+        {
+            try { action(); }
+            catch (Exception e) { Report(e); }
+        }
+
+        /// <summary>Each mistake is said once, so that one made while drawing can't bring up box after box.</summary>
+        public static void Report(Exception error)
+        {
+            if (!_said.Add(error.GetType().FullName + error.StackTrace)) return;
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(ErrorLog));
+                // Started anew when it has grown large.
+                if (File.Exists(ErrorLog) && new FileInfo(ErrorLog).Length > 200000) File.Delete(ErrorLog);
+                File.AppendAllText(ErrorLog, DateTime.Now.ToString("s") + " " + error + Environment.NewLine);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            Failed(error);
+        }
 
         /// <summary>Windows' "Text size" setting, from 1 to 2.25.</summary>
         public static float TextSize
@@ -107,11 +143,11 @@ namespace PdmLite
         public static void Native(Control control, string look)
         {
             if (control.IsHandleCreated) SetWindowTheme(control.Handle, look, null);
-            else control.HandleCreated += delegate { SetWindowTheme(control.Handle, look, null); };
+            else control.HandleCreated += delegate { Ui.Guard(delegate { SetWindowTheme(control.Handle, look, null); }); };
         }
 
         /// <summary>Makes each column as wide as what is in it, within reason.</summary>
-        public static void FitColumns(ListView list, float scale)
+        public static void FitColumns(ListView list, float scale, int first = 0)
         {
             if (list.Columns.Count == 0) return;
             int[] widths = new int[list.Columns.Count];
@@ -123,7 +159,8 @@ namespace PdmLite
                 {
                     int width = TextRenderer.MeasureText(item.SubItems[i].Text, list.Font, Size.Empty, TextFormatFlags.NoPrefix).Width + Px(scale, 14);
                     if (i == 0) width += icon * (item.IndentCount + 1) + box + Px(scale, 6);
-                    widths[i] = Math.Max(widths[i], Math.Min(width, Px(scale, 420)));
+                    int most = i == 0 && first > 0 ? first : Px(scale, 420);
+                    widths[i] = Math.Max(widths[i], Math.Min(width, most));
                 }
             // The last column also fills what is left, and this is the least it may be.
             list.Columns[widths.Length - 1].Tag = widths[widths.Length - 1];
@@ -202,7 +239,7 @@ namespace PdmLite
             SuspendLayout();
             Font = Ui.Font(scale);
             Padding = new Padding(Ui.Px(scale, 12));
-            foreach (Action<float> size in Sizes) size(scale);
+            foreach (Action<float> size in Sizes) Ui.Guard(delegate { size(scale); });
             ResumeLayout(true);
         }
 
@@ -221,7 +258,7 @@ namespace PdmLite
             if (ContentHeight != null) ClientSize = new Size(width, Math.Min(ContentHeight(), work.Height - frame.Height));
             Limit(scale, work);
             Location = new Point(work.X + (work.Width - Width) / 2, work.Y + (work.Height - Height) / 2);
-            foreach (Action<float> size in Sizes) size(scale);
+            foreach (Action<float> size in Sizes) Ui.Guard(delegate { size(scale); });
         }
 
         void Limit(float scale, Rectangle work)
@@ -233,13 +270,16 @@ namespace PdmLite
 
         protected override void OnLoad(EventArgs e)
         {
-            if (!_ready)
+            Ui.Guard(delegate
             {
-                Screen screen = Near != IntPtr.Zero ? Screen.FromHandle(Near) : Screen.FromPoint(Cursor.Position);
-                // Moved there first, so that the window has that monitor's scale.
-                Location = new Point(screen.WorkingArea.X + screen.WorkingArea.Width / 4, screen.WorkingArea.Y + screen.WorkingArea.Height / 4);
-                Prepare(Ui.ScaleOf(Handle), screen.WorkingArea);
-            }
+                if (!_ready)
+                {
+                    Screen screen = Near != IntPtr.Zero ? Screen.FromHandle(Near) : Screen.FromPoint(Cursor.Position);
+                    // Moved there first, so that the window has that monitor's scale.
+                    Location = new Point(screen.WorkingArea.X + screen.WorkingArea.Width / 4, screen.WorkingArea.Y + screen.WorkingArea.Height / 4);
+                    Prepare(Ui.ScaleOf(Handle), screen.WorkingArea);
+                }
+            });
             base.OnLoad(e);
         }
 
@@ -297,14 +337,17 @@ namespace PdmLite
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            Rectangle all = ClientRectangle;
-            using (Brush back = new SolidBrush(!Enabled ? _theme.Back : _down ? _theme.Selected : _over ? _theme.Hover : _theme.Field))
-                e.Graphics.FillRectangle(back, all);
-            using (Pen edge = new Pen(IsDefault && Enabled ? _theme.Accent : _theme.Edge, IsDefault ? 2 : 1))
-                e.Graphics.DrawRectangle(edge, 1, 1, all.Width - 3, all.Height - 3);
-            TextRenderer.DrawText(e.Graphics, Text, Font, all, !Enabled ? _theme.Disabled : _down ? _theme.SelectedText : _theme.Text,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | (ShowKeyboardCues ? 0 : TextFormatFlags.HidePrefix));
-            if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(all, -4, -4), _theme.Text, _theme.Field);
+            Ui.Guard(delegate
+            {
+                Rectangle all = ClientRectangle;
+                using (Brush back = new SolidBrush(!Enabled ? _theme.Back : _down ? _theme.Selected : _over ? _theme.Hover : _theme.Field))
+                    e.Graphics.FillRectangle(back, all);
+                using (Pen edge = new Pen(IsDefault && Enabled ? _theme.Accent : _theme.Edge, IsDefault ? 2 : 1))
+                    e.Graphics.DrawRectangle(edge, 1, 1, all.Width - 3, all.Height - 3);
+                TextRenderer.DrawText(e.Graphics, Text, Font, all, !Enabled ? _theme.Disabled : _down ? _theme.SelectedText : _theme.Text,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | (ShowKeyboardCues ? 0 : TextFormatFlags.HidePrefix));
+                if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(all, -4, -4), _theme.Text, _theme.Field);
+            });
         }
     }
 }

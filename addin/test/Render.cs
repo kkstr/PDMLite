@@ -51,6 +51,11 @@ namespace PdmLite.Test
             Ui.PerMonitorProgram();
             Application.EnableVisualStyles();
             Ui.Store = null;
+            Ui.Failed = delegate(Exception e)
+            {
+                _failures++;
+                Console.WriteLine("FAIL " + e);
+            };
             // Windows of this thread can't be activated, so none can take the focus from what is being done.
             Hook never = delegate(int code, IntPtr w, IntPtr l) { return code == 5 ? (IntPtr)1 : CallNextHookEx(IntPtr.Zero, code, w, l); };
             SetWindowsHookEx(5, never, IntPtr.Zero, GetCurrentThreadId());
@@ -115,7 +120,10 @@ namespace PdmLite.Test
                         g.DrawImage(inside, client, client, GraphicsUnit.Pixel);
                     }
                 }
-                picture.Save(Path.Combine(_out, name + ".png"), ImageFormat.Png);
+                int edge = Math.Max(0, (form.Width - form.ClientSize.Width) / 2 - 1);
+                Rectangle seen = new Rectangle(edge, 0, form.Width - 2 * edge, form.Height - edge);
+                using (Bitmap window = picture.Clone(seen, picture.PixelFormat))
+                    window.Save(Path.Combine(_out, name + ".png"), ImageFormat.Png);
             }
         }
 

@@ -32,6 +32,7 @@ namespace PdmLite
             using (Ui.PerMonitor())
             using (PdmForm form = NewForm("message", Title, 460, 200, 320, 140))
             {
+                form.MaximizeBox = false;
                 Label text = new Label { Text = message, AutoSize = true, UseMnemonic = false };
                 Panel room = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
                 room.Controls.Add(text);
@@ -40,7 +41,7 @@ namespace PdmLite
                 form.AcceptButton = ok;
                 if (!asks) form.CancelButton = ok;
                 Action wrap = delegate { text.MaximumSize = new Size(Math.Max(100, room.ClientSize.Width - SystemInformation.VerticalScrollBarWidth), 0); };
-                room.SizeChanged += delegate { wrap(); };
+                room.SizeChanged += delegate { Ui.Guard(delegate { wrap(); }); };
                 form.Sizes.Add(delegate { wrap(); });
                 form.ContentHeight = delegate
                 {
@@ -57,7 +58,7 @@ namespace PdmLite
             bool many = question.Files.Count > 1;
             using (Ui.PerMonitor())
             using (PdmForm form = NewForm("files", question.Title + (many ? "" : " " + question.Files[0].Status.Name),
-                700, question.AsksComment ? 470 : 360, 460, question.AsksComment ? 380 : 260))
+                820, question.AsksComment ? 470 : 360, 460, question.AsksComment ? 380 : 260))
             {
                 FileIcons icons = new FileIcons(16);
                 ListView list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, CheckBoxes = true, SmallImageList = icons.List };
@@ -78,7 +79,7 @@ namespace PdmLite
                     below.Controls.Add(new Label { Text = "&Comment (can be left blank)", Dock = DockStyle.Top, AutoSize = true });
                     below.Controls.Add(keep);
                     form.Controls.Add(below);
-                    form.Shown += delegate { comment.Focus(); };
+                    form.Shown += delegate { Ui.Guard(delegate { comment.Focus(); }); };
                 }
                 Label hint = null;
                 if (question.Hint != "")
@@ -124,8 +125,8 @@ namespace PdmLite
                     count();
                     Ui.FitColumns(list, s);
                 });
-                form.SizeChanged += delegate { wrap(); };
-                list.ItemChecked += delegate { count(); };
+                form.SizeChanged += delegate { Ui.Guard(delegate { wrap(); }); };
+                list.ItemChecked += delegate { Ui.Guard(delegate { count(); }); };
                 if (ShowForm(form) != DialogResult.OK) return false;
                 for (int i = 0; i < question.Files.Count; i++) question.Files[i].Ticked = list.Items[i].Checked;
                 question.Comment = comment.Text.Trim();
@@ -202,12 +203,12 @@ namespace PdmLite
                     icons.Resize(Ui.Px(s, 18));
                     update();
                 });
-                form.SizeChanged += delegate { wrap(); };
-                name.TextChanged += delegate { update(); };
-                folder.TextChanged += delegate { update(); };
-                drawing.CheckedChanged += delegate { update(); };
+                form.SizeChanged += delegate { Ui.Guard(delegate { wrap(); }); };
+                name.TextChanged += delegate { Ui.Guard(delegate { update(); }); };
+                folder.TextChanged += delegate { Ui.Guard(delegate { update(); }); };
+                drawing.CheckedChanged += delegate { Ui.Guard(delegate { update(); }); };
                 form.AcceptButton = ok;
-                form.Shown += delegate { name.Focus(); name.SelectAll(); };
+                form.Shown += delegate { Ui.Guard(delegate { name.Focus(); name.SelectAll(); }); };
                 return ShowForm(form) == DialogResult.OK;
             }
         }
@@ -270,10 +271,10 @@ namespace PdmLite
                 };
                 search.Click += find;
                 // Enter searches while typing, and opens once the list has the focus.
-                text.Enter += delegate { form.AcceptButton = search; };
-                list.Enter += delegate { form.AcceptButton = open; };
-                list.DoubleClick += delegate { if (list.SelectedItems.Count > 0) form.DialogResult = DialogResult.OK; };
-                form.Shown += delegate { text.Focus(); find(null, null); };
+                text.Enter += delegate { Ui.Guard(delegate { form.AcceptButton = search; }); };
+                list.Enter += delegate { Ui.Guard(delegate { form.AcceptButton = open; }); };
+                list.DoubleClick += delegate { Ui.Guard(delegate { if (list.SelectedItems.Count > 0) form.DialogResult = DialogResult.OK; }); };
+                form.Shown += delegate { Ui.Guard(delegate { text.Focus(); find(null, null); }); };
                 bool chosen = ShowForm(form) == DialogResult.OK && list.SelectedItems.Count > 0;
                 return chosen ? list.SelectedItems[0].Text : null;
             }
@@ -339,7 +340,7 @@ namespace PdmLite
                     usable(username, !byKey.Checked);
                     usable(password, !byKey.Checked);
                 };
-                byKey.CheckedChanged += delegate { choose(); };
+                byKey.CheckedChanged += delegate { Ui.Guard(delegate { choose(); }); };
                 choose();
                 form.Controls.Add(rows);
                 Button connect = AddButtons(form, "Connect", true);
@@ -351,7 +352,7 @@ namespace PdmLite
                     byKey.MaximumSize = sameVault.MaximumSize = most;
                 };
                 form.Sizes.Add(delegate { wrap(); });
-                form.SizeChanged += delegate { wrap(); };
+                form.SizeChanged += delegate { Ui.Guard(delegate { wrap(); }); };
                 form.ContentHeight = delegate
                 {
                     wrap();

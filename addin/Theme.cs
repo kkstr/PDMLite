@@ -43,65 +43,80 @@ namespace PdmLite
             list.ForeColor = Text;
             list.BorderStyle = BorderStyle.None;
             if (list.IsHandleCreated) SetWindowTheme(list.Handle, Dark ? "DarkMode_Explorer" : "Explorer", null);
-            else list.HandleCreated += delegate { SetWindowTheme(list.Handle, Dark ? "DarkMode_Explorer" : "Explorer", null); };
+            else list.HandleCreated += delegate { Ui.Guard(delegate { SetWindowTheme(list.Handle, Dark ? "DarkMode_Explorer" : "Explorer", null); }); };
             // The last column takes what is left, so the header has no empty end.
             bool sizing = false;
             EventHandler fill = delegate
             {
-                if (sizing || list.Columns.Count == 0) return;
-                sizing = true;
-                int others = 0;
-                for (int i = 0; i < list.Columns.Count - 1; i++) others += list.Columns[i].Width;
-                ColumnHeader last = list.Columns[list.Columns.Count - 1];
-                if (last.Tag == null) last.Tag = last.Width;
-                last.Width = Math.Max((int)last.Tag, list.ClientSize.Width - others);
-                sizing = false;
+                Ui.Guard(delegate
+                {
+                    if (sizing || list.Columns.Count == 0) return;
+                    sizing = true;
+                    int others = 0;
+                    for (int i = 0; i < list.Columns.Count - 1; i++) others += list.Columns[i].Width;
+                    ColumnHeader last = list.Columns[list.Columns.Count - 1];
+                    if (last.Tag == null) last.Tag = last.Width;
+                    last.Width = Math.Max((int)last.Tag, list.ClientSize.Width - others);
+                    sizing = false;
+                });
             };
             list.SizeChanged += fill;
             list.HandleCreated += fill;
             list.ColumnWidthChanged += delegate(object sender, ColumnWidthChangedEventArgs e)
             {
-                if (e.ColumnIndex < list.Columns.Count - 1) fill(sender, e);
+                Ui.Guard(delegate
+                {
+                    if (e.ColumnIndex < list.Columns.Count - 1) fill(sender, e);
+                });
             };
             list.OwnerDraw = true;
             // Drawn here: Windows would draw the selected row with black text in a dark list.
             list.DrawItem += delegate(object sender, DrawListViewItemEventArgs e)
             {
-                using (Brush back = new SolidBrush(e.Item.Selected ? Selected : Back)) e.Graphics.FillRectangle(back, e.Bounds);
+                Ui.Guard(delegate
+                {
+                    using (Brush back = new SolidBrush(e.Item.Selected ? Selected : Back)) e.Graphics.FillRectangle(back, e.Bounds);
+                });
             };
             list.DrawSubItem += delegate(object sender, DrawListViewSubItemEventArgs e)
             {
-                Rectangle room = e.ColumnIndex == 0 ? new Rectangle(e.Bounds.X, e.Bounds.Y, list.Columns[0].Width, e.Bounds.Height) : e.Bounds;
-                if (e.ColumnIndex == 0 && list.SmallImageList != null)
+                Ui.Guard(delegate
                 {
-                    int x = room.X + e.Item.IndentCount * list.SmallImageList.ImageSize.Width;
-                    if (list.StateImageList != null)
+                    Rectangle room = e.ColumnIndex == 0 ? new Rectangle(e.Bounds.X, e.Bounds.Y, list.Columns[0].Width, e.Bounds.Height) : e.Bounds;
+                    if (e.ColumnIndex == 0 && list.SmallImageList != null)
                     {
-                        Size box = list.StateImageList.ImageSize;
-                        // With check boxes, the two images are the empty and the ticked box.
-                        int state = list.CheckBoxes ? (e.Item.Checked ? 1 : 0) : e.Item.StateImageIndex > 0 ? e.Item.StateImageIndex : -1;
-                        if (state >= 0) list.StateImageList.Draw(e.Graphics, x, room.Y + (room.Height - box.Height) / 2, state);
-                        x += box.Width;
+                        int x = room.X + e.Item.IndentCount * list.SmallImageList.ImageSize.Width;
+                        if (list.StateImageList != null)
+                        {
+                            Size box = list.StateImageList.ImageSize;
+                            // With check boxes, the two images are the empty and the ticked box.
+                            int state = list.CheckBoxes ? (e.Item.Checked ? 1 : 0) : e.Item.StateImageIndex > 0 ? e.Item.StateImageIndex : -1;
+                            if (state >= 0) list.StateImageList.Draw(e.Graphics, x, room.Y + (room.Height - box.Height) / 2, state);
+                            x += box.Width;
+                        }
+                        Size icon = list.SmallImageList.ImageSize;
+                        if (e.Item.ImageKey != "")
+                            e.Graphics.DrawImage(list.SmallImageList.Images[e.Item.ImageKey], x + 3, room.Y + (room.Height - icon.Height) / 2, icon.Width, icon.Height);
+                        room = Rectangle.FromLTRB(x + icon.Width + 3, room.Top, room.Right, room.Bottom);
                     }
-                    Size icon = list.SmallImageList.ImageSize;
-                    if (e.Item.ImageKey != "")
-                        e.Graphics.DrawImage(list.SmallImageList.Images[e.Item.ImageKey], x + 3, room.Y + (room.Height - icon.Height) / 2, icon.Width, icon.Height);
-                    room = Rectangle.FromLTRB(x + icon.Width + 3, room.Top, room.Right, room.Bottom);
-                }
-                TextRenderer.DrawText(e.Graphics, e.SubItem.Text, list.Font, Rectangle.Inflate(room, -3, 0),
-                    e.Item.Selected && e.Item.ForeColor == list.ForeColor ? SelectedText : e.Item.ForeColor,
-                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                    TextRenderer.DrawText(e.Graphics, e.SubItem.Text, list.Font, Rectangle.Inflate(room, -3, 0),
+                        e.Item.Selected && e.Item.ForeColor == list.ForeColor ? SelectedText : e.Item.ForeColor,
+                        TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                });
             };
             list.DrawColumnHeader += delegate(object sender, DrawListViewColumnHeaderEventArgs e)
             {
-                using (Brush back = new SolidBrush(Back)) e.Graphics.FillRectangle(back, e.Bounds);
-                using (Pen line = new Pen(Line))
+                Ui.Guard(delegate
                 {
-                    e.Graphics.DrawLine(line, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
-                    e.Graphics.DrawLine(line, e.Bounds.Right - 1, e.Bounds.Top + 4, e.Bounds.Right - 1, e.Bounds.Bottom - 5);
-                }
-                TextRenderer.DrawText(e.Graphics, e.Header.Text, list.Font, Rectangle.Inflate(e.Bounds, -5, 0), Faint,
-                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+                    using (Brush back = new SolidBrush(Back)) e.Graphics.FillRectangle(back, e.Bounds);
+                    using (Pen line = new Pen(Line))
+                    {
+                        e.Graphics.DrawLine(line, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+                        e.Graphics.DrawLine(line, e.Bounds.Right - 1, e.Bounds.Top + 4, e.Bounds.Right - 1, e.Bounds.Bottom - 5);
+                    }
+                    TextRenderer.DrawText(e.Graphics, e.Header.Text, list.Font, Rectangle.Inflate(e.Bounds, -5, 0), Faint,
+                        TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+                });
             };
         }
 
