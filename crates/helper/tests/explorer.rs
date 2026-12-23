@@ -628,6 +628,42 @@ fn work_in_the_folder_is_never_lost() {
     kept(r"Mine\New.SLDPRT", b"new");
 }
 
+/// New > Folder, as the shell does it. The folder is k's, so it stays, also while it is empty.
+#[test]
+fn a_folder_made_in_explorer_stays_also_when_empty() {
+    let mut s = Setup::new("folders");
+    s.add("P.SLDPRT", "Parts", b"one");
+    let inside = s.path("Parts");
+    s.wait("the listing", || s.path(r"Parts\P.SLDPRT").exists());
+    let script = r#"
+        $shell = New-Object -ComObject Shell.Application
+        foreach ($at in $env:TOP, $env:INSIDE) {
+            $shell.Namespace($at).NewFolder('New folder')
+            for ($i = 0; $i -lt 100 -and !(Test-Path "$at\New folder"); $i++) { Start-Sleep -m 50 }
+        }
+        # The name is typed after the folder is made.
+        $shell.Namespace($env:TOP).ParseName('New folder').Name = 'Jigs'"#;
+    let done = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("TOP", s.path(""))
+        .env("INSIDE", &inside)
+        .status()
+        .unwrap();
+    assert!(done.success());
+    let made = [s.path("Jigs"), inside.join("New folder")];
+    s.wait("the folders", || made.iter().all(|f| f.is_dir()));
+    s.a_while();
+    s.stop();
+    s.start();
+    // Once the vault file has moved, the program has looked at every folder again.
+    s.vault()
+        .move_to(&s.actor("PC"), "P.SLDPRT", "Done")
+        .unwrap();
+    s.wait("the move", || s.path(r"Done\P.SLDPRT").exists());
+    s.a_while();
+    assert!(made.iter().all(|f| f.is_dir()));
+}
+
 #[test]
 fn checking_in_a_new_file_puts_it_in_the_same_folder() {
     let mut s = Setup::new("new");
