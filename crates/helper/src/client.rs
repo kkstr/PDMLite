@@ -365,7 +365,9 @@ pub trait Trusted: Sized {
 /// The vault's own rules for names, which keep a path inside the folder it is joined to. The server
 /// applies them too, and is not taken at its word.
 fn safe(mut file: FileInfo) -> Result<FileInfo> {
-    let parts = file.folder.split('/').filter(|part| !part.is_empty());
+    // The top folder is an empty text. Otherwise no part is empty, so none starts with a slash.
+    let parts = (!file.folder.is_empty()).then(|| file.folder.split('/'));
+    let parts = parts.into_iter().flatten();
     std::iter::once(file.name.as_str())
         .chain(parts)
         .try_for_each(vault::check_name)
