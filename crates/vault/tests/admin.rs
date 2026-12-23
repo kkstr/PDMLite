@@ -269,3 +269,50 @@ fn the_admin_log_names_no_password() {
     let all = format!("{log:?}");
     assert!(!all.contains(&password) && !all.contains("argon2"));
 }
+
+#[test]
+fn folders_exist_also_when_empty() {
+    let (_dir, v, _) = vault();
+    assert_eq!(v.make_folder("Parts/Brackets").unwrap(), "Parts/Brackets");
+    // The same folder, whatever the case, and it keeps its spelling.
+    assert_eq!(
+        v.make_folder(r"parts\brackets\Welded").unwrap(),
+        "Parts/Brackets/Welded"
+    );
+    assert_eq!(v.make_folder("PARTS").unwrap(), "Parts");
+    assert_eq!(
+        v.folders().unwrap(),
+        ["Parts", "Parts/Brackets", "Parts/Brackets/Welded"]
+    );
+    for bad in ["", "/", "a/../b", "CON", "a/~$x", "a:b"] {
+        assert!(v.make_folder(bad).is_err(), "{bad}");
+    }
+    let refused = v.remove_folder("parts/brackets");
+    assert!(conflict(refused).contains("not empty"));
+    assert!(matches!(
+        v.remove_folder("Nowhere"),
+        Err(Error::NotFound(_))
+    ));
+
+    v.add(&admin(), "P.txt", &b"one"[..], &Default::default())
+        .unwrap();
+    v.move_to(&admin(), "P.txt", "parts/brackets/welded/Jig")
+        .unwrap();
+    assert_eq!(v.file("P.txt").unwrap().folder, "Parts/Brackets/Welded/Jig");
+    assert!(conflict(v.remove_folder("Parts/Brackets/Welded/Jig")).contains("not empty"));
+    // A folder stays when the last file leaves it.
+    v.move_to(&admin(), "P.txt", "").unwrap();
+    v.remove_folder("Parts/Brackets/Welded/Jig").unwrap();
+    v.remove_folder("Parts/Brackets/Welded").unwrap();
+    assert_eq!(v.folders().unwrap(), ["Parts", "Parts/Brackets"]);
+
+    // A deleted file doesn't hold its folder, and brings it back.
+    v.move_to(&admin(), "P.txt", "Parts/Brackets").unwrap();
+    v.delete(&admin(), "P.txt").unwrap();
+    v.remove_folder("Parts/Brackets").unwrap();
+    v.remove_folder("Parts").unwrap();
+    v.make_folder("PARTS").unwrap();
+    v.recover(&admin(), "P.txt").unwrap();
+    assert_eq!(v.file("P.txt").unwrap().folder, "PARTS/Brackets");
+    assert_eq!(v.folders().unwrap(), ["PARTS", "PARTS/Brackets"]);
+}

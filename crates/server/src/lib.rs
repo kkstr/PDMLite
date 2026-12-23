@@ -80,6 +80,7 @@ fn table(guessing: Arc<Mutex<Guessing>>) -> Vec<Route> {
     let rename = Needs::Right(Right::Rename);
     let remove = Needs::Right(Right::Delete);
     let admin = Needs::Right(Right::Admin);
+    let folder = Needs::Right(Right::Folders);
     let state = |path, action| Route {
         method: "POST",
         path,
@@ -125,6 +126,9 @@ fn table(guessing: Arc<Mutex<Guessing>>) -> Vec<Route> {
         state("/files/{name}/finish-minor-edit", Action::FinishMinorEdit),
         state("/files/{name}/retire", Action::Retire),
         state("/files/{name}/reinstate", Action::Reinstate),
+        get("/folders", view, folders),
+        post("/folders", folder, make_folder),
+        post("/folders/delete", folder, remove_folder),
         get("/admin/users", admin, admin::users),
         post("/admin/users", admin, admin::add_user),
         put("/admin/users/{id}", admin, admin::change_user),
@@ -893,6 +897,33 @@ fn change_state(action: Action) -> MethodRouter<Root> {
 #[derive(Deserialize, Serialize)]
 struct Folder {
     folder: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct FolderPath {
+    path: String,
+}
+
+async fn folders(State(root): State<Root>) -> Reply<Vec<String>> {
+    with_vault(root, move |vault| Ok(Json(vault.folders()?))).await
+}
+
+async fn make_folder(State(root): State<Root>, body: Bytes) -> Reply<FolderPath> {
+    let FolderPath { path } = from_json(&body)?;
+    with_vault(root, move |vault| {
+        let path = vault.make_folder(&path)?;
+        Ok(Json(FolderPath { path }))
+    })
+    .await
+}
+
+async fn remove_folder(State(root): State<Root>, body: Bytes) -> Reply<Done> {
+    let FolderPath { path } = from_json(&body)?;
+    with_vault(root, move |vault| {
+        vault.remove_folder(&path)?;
+        Ok(Json(Done {}))
+    })
+    .await
 }
 
 async fn move_to(

@@ -241,7 +241,55 @@ impl Vault {
         })
     }
 
-    /// Moves a file that nothing uses to another folder. Folders exist while something is in them.
+    /// Every folder, including empty ones.
+    pub fn folders(&self) -> Result<Vec<String>> {
+        self.db.read(|tx| tx.folders())
+    }
+
+    /// Makes a folder and those above it, and returns it as stored. One that is there is fine.
+    pub fn make_folder(&self, folder: &str) -> Result<String> {
+        self.db.write(|tx| {
+            let folder = folder_as_stored(tx, folder)?;
+            if folder.is_empty() {
+                return Err(Error::Invalid("give the folder a name".into()));
+            }
+            // The names that Office and SOLIDWORKS give their lock files.
+            if folder.split('/').any(|part| part.starts_with("~$")) {
+                return Err(Error::Invalid("a folder name can't start with ~$".into()));
+            }
+            tx.keep_folder(&folder)?;
+            Ok(folder)
+        })
+    }
+
+    /// Removes an empty folder. Deleted files don't count, and bring it back if recovered.
+    pub fn remove_folder(&self, folder: &str) -> Result<()> {
+        self.db.write(|tx| {
+            let folder = folder_as_stored(tx, folder)?;
+            let key = name::key(&folder);
+            if tx.folder(&key)?.is_none() {
+                return Err(Error::NotFound(format!(
+                    "there is no folder called {folder}"
+                )));
+            }
+            let below = format!("{key}/");
+            let inside = |other: &str| {
+                let other = name::key(other);
+                other == key || other.starts_with(&below)
+            };
+            if tx.files(false)?.iter().any(|file| inside(&file.folder))
+                || tx
+                    .folders()?
+                    .iter()
+                    .any(|other| name::key(other).starts_with(&below))
+            {
+                return Err(Error::Conflict(format!("{folder} is not empty")));
+            }
+            tx.delete_folder(&key)
+        })
+    }
+
+    /// Moves a file that nothing uses to another folder, which is made if it isn't there.
     /// Returns the folder as stored.
     pub fn move_to(&self, actor: &Actor, name: &str, folder: &str) -> Result<String> {
         self.db.write(|tx| {
@@ -360,6 +408,9 @@ impl Vault {
                 find_live(tx, &used.name)?;
             }
             tx.set_deleted(file, false)?;
+            // Its folder may have been removed, or made again with another spelling, meanwhile.
+            let folder = folder_as_stored(tx, &info(tx, &name)?.folder)?;
+            tx.set_folder(file, &folder)?;
             tx.insert_log(actor, "recover", file, None)
         })
     }
@@ -618,14 +669,11 @@ fn folder_as_stored(tx: &Tx, folder: &str) -> Result<String> {
     for part in &parts {
         name::check(part)?;
     }
-    let key = |parts: &[String]| name::key(&parts.join("/"));
-    for other in tx.files(false)?.into_iter().chain(tx.files(true)?) {
-        let other: Vec<String> = other.folder.split('/').map(str::to_owned).collect();
-        for depth in (1..=parts.len().min(other.len())).rev() {
-            if key(&parts[..depth]) == key(&other[..depth]) {
-                parts[..depth].clone_from_slice(&other[..depth]);
-                break;
-            }
+    for depth in (1..=parts.len()).rev() {
+        if let Some(known) = tx.folder(&name::key(&parts[..depth].join("/")))? {
+            let known = known.split('/').map(str::to_owned);
+            parts.splice(..depth, known);
+            break;
         }
     }
     Ok(parts.join("/"))

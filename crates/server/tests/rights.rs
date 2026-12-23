@@ -8,7 +8,7 @@ use pdm_server::Needs;
 use pdm_server::Needs::{Key, Right as R, Writer};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use vault::Right::{Admin, Delete, Edit, Rename, View};
+use vault::Right::{Admin, Delete, Edit, Folders, Rename, View};
 use vault::{Actor, GroupInput, NewUser, Right, Vault};
 
 const ROUTES: &[(&str, &str, Needs)] = &[
@@ -40,6 +40,9 @@ const ROUTES: &[(&str, &str, Needs)] = &[
     ("POST", "/files/{name}/finish-minor-edit", R(Edit)),
     ("POST", "/files/{name}/retire", R(Edit)),
     ("POST", "/files/{name}/reinstate", R(Edit)),
+    ("GET", "/folders", R(View)),
+    ("POST", "/folders", R(Folders)),
+    ("POST", "/folders/delete", R(Folders)),
     ("GET", "/admin/users", R(Admin)),
     ("POST", "/admin/users", R(Admin)),
     ("PUT", "/admin/users/{id}", R(Admin)),

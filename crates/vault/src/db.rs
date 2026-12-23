@@ -28,10 +28,13 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_5.sql"),
     include_str!("schema_6.sql"),
     include_str!("schema_7.sql"),
+    include_str!("schema_8.sql"),
 ];
 
 /// The migration after which the owner of older vaults becomes a user.
 const USERS: usize = 6;
+/// The migration after which the folders that files are in are recorded.
+const FOLDERS: usize = 7;
 
 pub(crate) struct Db(Connection);
 
@@ -101,8 +104,10 @@ impl Db {
             let from = self.schema_version()? as usize;
             for (step, migration) in MIGRATIONS.iter().enumerate().skip(from) {
                 tx.0.execute_batch(migration)?;
-                if step == USERS {
-                    tx.migrate_owner()?;
+                match step {
+                    USERS => tx.migrate_owner()?,
+                    FOLDERS => tx.migrate_folders()?,
+                    _ => {}
                 }
             }
             tx.0.pragma_update(None, "user_version", MIGRATIONS.len() as u32)?;
@@ -272,6 +277,56 @@ impl Tx<'_> {
             "UPDATE files SET folder = ?2 WHERE id = ?1",
             params![file, folder],
         )?;
+        self.keep_folder(folder)
+    }
+
+    /// Records a folder and those above it. One that is there keeps its spelling.
+    pub fn keep_folder(&self, folder: &str) -> Result<()> {
+        let ends = folder.match_indices('/').map(|(end, _)| end);
+        for end in ends.chain([folder.len()]).filter(|&end| end > 0) {
+            let path = &folder[..end];
+            self.0.execute(
+                "INSERT INTO folders (name_key, path) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+                [&path.to_lowercase(), path],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// A folder's path as it is spelt.
+    pub fn folder(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT path FROM folders WHERE name_key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn folders(&self) -> Result<Vec<String>> {
+        let mut query = self
+            .0
+            .prepare("SELECT path FROM folders ORDER BY name_key")?;
+        let rows = query.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn delete_folder(&self, key: &str) -> Result<()> {
+        self.0
+            .execute("DELETE FROM folders WHERE name_key = ?1", [key])?;
+        Ok(())
+    }
+
+    fn migrate_folders(&self) -> Result<()> {
+        let mut query = self
+            .0
+            .prepare("SELECT DISTINCT folder FROM files WHERE folder <> '' ORDER BY id")?;
+        let folders = query.query_map([], |row| row.get::<_, String>(0))?;
+        for folder in folders.collect::<rusqlite::Result<Vec<_>>>()? {
+            self.keep_folder(&folder)?;
+        }
         Ok(())
     }
 

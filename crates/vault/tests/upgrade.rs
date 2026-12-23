@@ -153,6 +153,7 @@ fn a_vault_from_9db09de_opens_with_nothing_lost() {
         assert_eq!(rows(&database, &table, &columns), old, "{table}");
     }
     assert!(v.verify().unwrap().problems.is_empty());
+    assert_eq!(v.folders().unwrap(), ["Notes", "Parts", "Parts/Brackets"]);
 
     // The owner is the first administrator, with the same username and password.
     let users = v.accounts().unwrap();
