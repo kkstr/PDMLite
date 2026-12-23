@@ -49,7 +49,12 @@ enum Command {
     /// Find files. The text comes on standard input
     Search,
     /// Reserve a file and make the local copy editable
-    CheckOut { file: PathBuf },
+    CheckOut {
+        file: PathBuf,
+        /// The file was added from there a moment ago, though its place is in the vault folder
+        #[arg(long)]
+        just_added: bool,
+    },
     /// Store a local file, given as JSON on standard input. New files are added
     CheckIn,
     /// Let go of a file. The local copy keeps its content
@@ -112,6 +117,9 @@ struct CheckInRequest {
     comment: String,
     card: BTreeMap<String, String>,
     references: Vec<LocalReference>,
+    /// This is the second version of a file added from there a moment ago.
+    #[serde(default)]
+    just_added: bool,
 }
 
 #[derive(Deserialize)]
@@ -142,13 +150,21 @@ fn run(cli: Cli) -> Result<Value> {
         Command::Setup => unreachable!("handled above"),
         // Never the key: nothing needs it back.
         Command::Settings => Ok(json!({ "server": settings.server, "folder": settings.folder })),
-        Command::Status { file } => status(&client, &file),
-        Command::Overview => overview(&client, &from_input::<Vec<PathBuf>>()?),
+        Command::Status { file } => status(&client, &settings, &file),
+        Command::Overview => overview(&client, &settings, &from_input::<Vec<PathBuf>>()?),
         Command::Details { name } => details(&client, &name),
         Command::Search => Ok(json!(client.search(&input()?)?)),
-        Command::CheckOut { file } => check_out(&client, &file),
+        Command::CheckOut { file, just_added } => {
+            if !just_added {
+                in_its_place(&client, &settings, &file)?;
+            }
+            check_out(&client, &file)
+        }
         Command::CheckIn => check_in(&client, &settings, &from_input()?),
-        Command::UndoCheckOut { file } => undo_check_out(&client, &file),
+        Command::UndoCheckOut { file } => {
+            in_its_place(&client, &settings, &file)?;
+            undo_check_out(&client, &file)
+        }
         Command::ChangeState { file, action } => {
             let known = [
                 "release",
@@ -161,6 +177,7 @@ fn run(cli: Cli) -> Result<Value> {
             if !known.contains(&action.as_str()) {
                 bail!("\"{action}\" is not something a file can go through");
             }
+            in_its_place(&client, &settings, &file)?;
             // Otherwise the file on screen would not be what gets released.
             let name = file_name(&file)?;
             if action.contains("release") || action.starts_with("finish") {
@@ -307,7 +324,7 @@ fn held_here(client: &Client, file: &FileInfo) -> Result<bool> {
     })
 }
 
-fn status(client: &Client, path: &Path) -> Result<Value> {
+fn status(client: &Client, settings: &Settings, path: &Path) -> Result<Value> {
     let name = file_name(path)?;
     let Some(file) = client.file(name)? else {
         return Ok(json!({ "in_vault": false, "working_revision": 0 }));
@@ -325,12 +342,50 @@ fn status(client: &Client, path: &Path) -> Result<Value> {
         "local_version": local,
         "working_revision": working_revision,
         "card": client.card(name, file.latest_version)?,
+        // Where the vault's copy belongs, if that is not this one.
+        "expected": elsewhere(settings, &file, path),
         "file": file,
     }))
 }
 
+/// A path as Windows knows it, so that short names, links and capitals don't make one file look
+/// like two. Whatever of it doesn't exist is taken as written.
+fn real(path: &Path) -> PathBuf {
+    if let Ok(found) = fs::canonicalize(path) {
+        return found;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => real(parent).join(name),
+        _ => path.to_owned(),
+    }
+}
+
+/// Where this computer's copy of a vault file belongs, if `path` is some other file.
+fn elsewhere(settings: &Settings, file: &FileInfo, path: &Path) -> Option<PathBuf> {
+    let expected = local_path(settings, file);
+    let text = |path: &Path| real(path).to_string_lossy().to_lowercase();
+    (!file.deleted && text(&expected) != text(path)).then_some(expected)
+}
+
+/// Another file that only has the same name must not be taken for the vault's.
+fn in_its_place(client: &Client, settings: &Settings, path: &Path) -> Result<()> {
+    let name = file_name(path)?;
+    // Under a name it had before, the server says what it is called now.
+    if let Some(file) = client.file(name)?
+        && file.name.to_lowercase() == name.to_lowercase()
+        && let Some(expected) = elsewhere(settings, &file, path)
+    {
+        bail!(
+            "{} is not the vault's copy of {name}, which belongs at {}. Nothing was done. If this one holds your work, move it there first",
+            path.display(),
+            expected.display()
+        );
+    }
+    Ok(())
+}
+
 /// One row for each path, in the same order.
-fn overview(client: &Client, paths: &[PathBuf]) -> Result<Value> {
+fn overview(client: &Client, settings: &Settings, paths: &[PathBuf]) -> Result<Value> {
     let me = client.me()?.computer;
     // One request for all, because an assembly can use hundreds of files.
     let files: HashMap<String, FileInfo> = client
@@ -361,6 +416,7 @@ fn overview(client: &Client, paths: &[PathBuf]) -> Result<Value> {
             "missing": missing,
             "held_here": file.checkout.as_ref().is_some_and(|c| c.computer == me),
             "local_version": local,
+            "expected": elsewhere(settings, file, path),
             "file": file,
         }));
     }
@@ -444,6 +500,10 @@ fn change_check_out(client: &Client, name: &str, action: &str) -> Result<()> {
 fn check_in(client: &Client, settings: &Settings, request: &CheckInRequest) -> Result<Value> {
     let name = file_name(&request.file)?;
     let is_new = client.file(name)?.is_none();
+    // A new file may come from anywhere.
+    if !is_new && !request.just_added {
+        in_its_place(client, settings, &request.file)?;
+    }
     let action = if is_new { "add" } else { "check-in" };
 
     let mut references = Vec::new();

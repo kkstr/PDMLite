@@ -708,3 +708,93 @@ fn the_same_vault_at_a_new_address_keeps_its_folder() {
     let reply = s.ask("LAPTOP", &["setup"], &request.to_string());
     assert_eq!(reply["ok"]["computer"], "NEW", "{reply}");
 }
+
+/// A file elsewhere that only has the same name is not the vault's.
+#[test]
+fn only_the_vaults_own_copy_is_acted_on() {
+    let s = with_a_part();
+    s.on("PC", &["check-out"], "P.SLDPRT");
+    s.write("PC", "P.SLDPRT", "my work");
+    let downloads = s.dir.path().join("downloads");
+    fs::create_dir(&downloads).unwrap();
+    let other = downloads.join("p.sldprt");
+    fs::write(&other, "another part").unwrap();
+
+    let check_in = |file: &Path| {
+        let request = json!({"file": file, "comment": "", "card": {}, "references": []});
+        s.ask("PC", &["check-in"], &request.to_string())
+    };
+    let expected = s.folder("PC").join("P.SLDPRT");
+    let at = expected.to_str().unwrap();
+    let elsewhere = other.to_str().unwrap();
+    for refusal in [
+        check_in(&other),
+        s.ask("PC", &["undo-check-out", elsewhere], ""),
+        s.ask("PC", &["check-out", elsewhere], ""),
+        s.ask("PC", &["change-state", elsewhere, "retire"], ""),
+    ] {
+        refused(&refusal, "not the vault's copy");
+        refused(&refusal, at);
+    }
+    assert_eq!(s.holder("P.SLDPRT").as_deref(), Some("PC"));
+    assert_eq!(fs::read_to_string(&other).unwrap(), "another part");
+    let rows = s.ask("PC", &["overview"], &json!([other, expected]).to_string());
+    assert_eq!(rows["ok"][0]["expected"], json!(expected), "{rows}");
+    assert_eq!(rows["ok"][1]["expected"], Value::Null, "{rows}");
+
+    // A longer way round is the same file, and on Windows so are other capitals.
+    let name = if cfg!(windows) {
+        "p.SLDPRT"
+    } else {
+        "P.SLDPRT"
+    };
+    let round = s.folder("PC").join("..").join("PC").join(name);
+    let reply = check_in(&round);
+    assert_eq!(reply["ok"]["version"], 2, "{reply}");
+}
+
+#[test]
+fn a_file_moved_in_the_vault_says_where_it_belongs_now() {
+    let s = with_a_part();
+    s.on("PC", &["check-out"], "P.SLDPRT");
+    let k = vault::Actor {
+        user: "k".into(),
+        computer: "PC".into(),
+    };
+    s.vault().move_to(&k, "P.SLDPRT", "Projects").unwrap();
+    s.write("PC", "P.SLDPRT", "my work");
+    let there = s.folder("PC").join("Projects").join("P.SLDPRT");
+    refused(
+        &s.check_in("PC", "P.SLDPRT", &[], json!({})),
+        there.to_str().unwrap(),
+    );
+    fs::create_dir(there.parent().unwrap()).unwrap();
+    fs::rename(s.folder("PC").join("P.SLDPRT"), &there).unwrap();
+    let reply = s.check_in("PC", "Projects/P.SLDPRT", &[], json!({}));
+    assert_eq!(reply["ok"]["version"], 2, "{reply}");
+}
+
+/// The add-in stores a new part twice, to get its number into the file.
+#[test]
+fn a_file_added_from_elsewhere_gets_its_second_version() {
+    let s = start();
+    let downloads = s.dir.path().join("downloads");
+    fs::create_dir_all(&downloads).unwrap();
+    fs::create_dir_all(s.folder("PC")).unwrap();
+    let file = downloads.join("N.SLDPRT");
+    fs::write(&file, "one").unwrap();
+    let check_in = |just_added: bool| {
+        let request = json!({"file": file, "comment": "", "card": {}, "references": [],
+            "just_added": just_added});
+        s.ask("PC", &["check-in"], &request.to_string())
+    };
+    let check_out = ["check-out", file.to_str().unwrap(), "--just-added"];
+    assert_eq!(check_in(false)["ok"]["version"], 1);
+    refused(&s.ask("PC", &check_out[..2], ""), "not the vault's copy");
+    let reply = s.ask("PC", &check_out, "");
+    assert!(reply["ok"].is_object(), "{reply}");
+    working::set_writable(&file, true).unwrap();
+    fs::write(&file, "two").unwrap();
+    refused(&check_in(false), "not the vault's copy");
+    assert_eq!(check_in(true)["ok"]["version"], 2);
+}

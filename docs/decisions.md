@@ -97,3 +97,6 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   and checks one password at a time. The web page's key only reads, and Sign out revokes it.
 - Settings refuse to keep a folder with files in it when the server address changes, unless told that the new address leads to
   the same vault (2026-12-24).
+- Only the copy in the vault folder counts for a file that is in the vault; another file with the same name is refused. New
+  files can still be added from anywhere, so that library parts outside the folder don't stop an assembly's check-in
+  (Claude's choice, 2026-12-24).
