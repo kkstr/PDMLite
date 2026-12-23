@@ -3,7 +3,7 @@
 Build step 5 of the [spec](../docs/spec.md#build-order): check in, check out and release without leaving SOLIDWORKS. The same
 installer puts the vault in File Explorer.
 
-> **Partly tested.** The code behind the buttons passed 93 checks in SOLIDWORKS 2026 on 2026-12-23. The installer, menu,
+> **Partly tested.** The code behind the buttons passed 107 checks in SOLIDWORKS 2026 on 2026-12-23. The installer, menu,
 > panel and dialogs have not been tried yet. Use new parts or copies until you trust it.
 
 ## Install
@@ -52,8 +52,10 @@ assembly, its new and changed parts are ticked too, and a release includes the p
 - **Get latest version** also works on files that are open. SOLIDWORKS reloads them.
 - The data card is filled from the file's properties with the same names, such as `Description` and `Material`. A
   configuration's own value wins, and Material falls back to the material applied to the part.
-- At check-in the add-in writes `Revision` and `Part Number` into the file, for use in title blocks. A new part only gets
-  its number when it is added, so the number is in the file from the second check-in.
+- At check-in the add-in writes `Revision` and `Part Number` into the file, for use in title blocks. A new part or
+  assembly only gets its number when it is added, so the add-in then checks it in a second time, with the comment
+  "Part number added". The number is in version 2, and version 1 stays without it. If that second step fails, you are
+  told that version 1 is stored and whether the file is left checked out.
 - If the network goes quiet for a minute, the action gives up, so that SOLIDWORKS doesn't hang. After a check-in or
   another change it then says that it may have been stored: refresh and look before trying again.
 - Toolbox parts count as parts the assembly uses, so they have to be in the vault too.

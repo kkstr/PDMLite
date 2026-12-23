@@ -1,7 +1,9 @@
 // Drives the add-in's real code in a hidden SOLIDWORKS against a temporary vault. See run.ps1.
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
+using System.Text;
 using System.Threading;
 using Environment = System.Environment;
 using SolidWorks.Interop.sldworks;
@@ -66,9 +68,42 @@ namespace PdmLite.Test
             catch (VaultException ex) { Check(what, ex.Message.Contains(reason), ex.Message); }
         }
 
+        const string RealHelper = "PDMLITE_TEST_HELPER";
+
+        /// <summary>
+        /// Stands in for pdm-helper.exe, and passes everything on to it, except that the check-in which adds a part
+        /// number fails. That is the only way to see what the add-in makes of it.
+        /// </summary>
+        static int FailingHelper(string[] args)
+        {
+            MemoryStream input = new MemoryStream();
+            Console.OpenStandardInput().CopyTo(input);
+            Stream output = Console.OpenStandardOutput();
+            if (args[0] == "check-in" && Encoding.UTF8.GetString(input.ToArray()).Contains("Part number added"))
+            {
+                byte[] error = Encoding.UTF8.GetBytes("{\"error\":\"made to fail by the test\"}");
+                output.Write(error, 0, error.Length);
+                return 1;
+            }
+            ProcessStartInfo start = new ProcessStartInfo(Environment.GetEnvironmentVariable(RealHelper), "\"" + string.Join("\" \"", args) + "\"")
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true,
+            };
+            using (Process process = Process.Start(start))
+            {
+                input.WriteTo(process.StandardInput.BaseStream);
+                process.StandardInput.Close();
+                process.StandardOutput.BaseStream.CopyTo(output);
+                process.WaitForExit();
+                return process.ExitCode;
+            }
+        }
+
         [STAThread]
         static int Main(string[] args)
         {
+            // Given a helper and a folder, this is the test. Otherwise it was started as the helper.
+            if (Environment.GetEnvironmentVariable(RealHelper) != null) return FailingHelper(args);
             try
             {
                 _sw = (ISldWorks)Activator.CreateInstance(Type.GetTypeFromProgID("SldWorks.Application"));
@@ -77,6 +112,7 @@ namespace PdmLite.Test
                 _sw.UserControl = false;
                 Console.WriteLine("SOLIDWORKS " + _sw.RevisionNumber());
                 Test(new Helper(args[0]), args[1]);
+                NumberNotAdded(new Helper(args[0]), args[0], args[1]);
             }
             catch (Exception ex) { Check("Finished without an error", false, ex.ToString()); }
             finally { if (_sw != null) { _sw.CloseAllDocuments(true); _sw.ExitApp(); } }
@@ -101,11 +137,17 @@ namespace PdmLite.Test
             SaveAs(part, partPath);
             Refused("A file outside the vault can't be checked out", "not in the vault", delegate { actions.Do("check-out", null); });
 
+            user.Told.Clear();
             actions.Do("check-in", null);
             Answer status = helper.Run("status", partPath);
-            Equal("The part is added", 1, status.Part("file").Number("latest_version"));
+            Equal("The part is added, and stored again with its number", 2, status.Part("file").Number("latest_version"));
+            Equal("The part number is in the file from the start", "P-00001", Property(part, "Part Number"));
+            List<Answer> versions = helper.Run("details", "Test part.SLDPRT").List("versions");
+            Equal("Version 2 says why it is there", "Part number added", versions[0].Text("comment"));
+            Equal("Version 1 keeps the comment", "From the test: Ø10 ±0.05", versions[1].Text("comment"));
+            Check("Adding needs no note", user.Told.Count == 0, string.Join("; ", user.Told));
             Equal("The card is read from the part", "Bracket Ø10", status.Part("card").Part("fields").Text("Description"));
-            Equal("The local copy matches", 1, status.Number("local_version"));
+            Equal("The local copy matches", 2, status.Number("local_version"));
             Check("SOLIDWORKS now has it read-only", part.IsOpenedReadOnly(), "");
             Check("So has Windows", new FileInfo(partPath).IsReadOnly, "");
             Refused("Check-in needs a check-out", "not checked out", delegate { actions.Do("check-in", null); });
@@ -116,10 +158,10 @@ namespace PdmLite.Test
             file.WriteProperty("Material", "S355");
             actions.Do("check-in", null);
             status = helper.Run("status", partPath);
-            Equal("Checking in makes version 2", 2, status.Part("file").Number("latest_version"));
+            Equal("Checking in makes version 3", 3, status.Part("file").Number("latest_version"));
             Equal("The card follows the part", "Changed", status.Part("card").Part("fields").Text("Description"));
             Equal("The material is on the card", "S355", status.Part("card").Part("fields").Text("Material"));
-            Equal("The part number is written into the part", "P-00001", Property(part, "Part Number"));
+            Equal("The part keeps its number", "P-00001", Property(part, "Part Number"));
             Equal("So is the revision", "0", Property(part, "Revision"));
 
             IModelDoc2 assembly = New(swUserPreferenceStringValue_e.swDefaultTemplateAssembly, 0);
@@ -130,6 +172,8 @@ namespace PdmLite.Test
             Check("The assembly uses the part twice", used.Count == 1 && used.ContainsKey(partPath) && used[partPath] == 2,
                 string.Join(", ", used));
             actions.Do("check-in", null);
+            Equal("The assembly has its number too", "P-00002", Property(assembly, "Part Number"));
+            Equal("And two versions", 2, helper.Run("status", assemblyPath).Part("file").Number("latest_version"));
             user.LeaveOut = "Test part.SLDPRT";
             Refused("An assembly isn't released on parts in work", "In Work", delegate { actions.Do("release", null); });
             user.LeaveOut = "";
@@ -182,11 +226,46 @@ namespace PdmLite.Test
             used = new CadFile(_sw, opened).ReadReferences();
             Check("With its part, twice", File.Exists(partPath) && used.ContainsKey(partPath) && used[partPath] == 2, string.Join(", ", used));
             FileStatus shown = helper.Overview(new[] { assemblyPath })[0];
-            Equal("The panel's texts", "1/1 Released 0 P-00002 released", string.Join(" ", shown.Version, shown.State, shown.Revision, shown.PartNumber, shown.Badge));
+            Equal("The panel's texts", "2/2 Released 0 P-00002 released", string.Join(" ", shown.Version, shown.State, shown.Revision, shown.PartNumber, shown.Badge));
             FileNode tree = actions.ActiveTree();
             Check("The panel's tree", tree.Children.Count == 1 && tree.Children[0].Path == partPath, "");
             WhileOpen(helper, partPath);
             Renamed(helper, folder);
+        }
+
+        /// <summary>The versions of other files that use the latest version of one, as "name version".</summary>
+        static string UsedBy(Helper helper, string name)
+        {
+            List<string> users = helper.Run("details", name).List("where_used").ConvertAll(u => u.Text("name") + " " + u.Text("version"));
+            users.Sort(StringComparer.Ordinal);
+            return string.Join(", ", users);
+        }
+
+        /// <summary>The second check-in of a new part fails. The first is stored, and the user is told how things stand.</summary>
+        static void NumberNotAdded(Helper helper, string program, string folder)
+        {
+            _sw.CloseAllDocuments(true);
+            Robot user = new Robot();
+            string path = Path.Combine(folder, "Unnumbered.SLDPRT");
+            IModelDoc2 part = New(swUserPreferenceStringValue_e.swDefaultTemplatePart, 0);
+            Block(part);
+            SaveAs(part, path);
+            Environment.SetEnvironmentVariable(RealHelper, program);
+            try
+            {
+                VaultActions failing = new VaultActions(_sw, new Helper(Process.GetCurrentProcess().MainModule.FileName), user);
+                failing.Do("check-in", null);
+            }
+            finally { Environment.SetEnvironmentVariable(RealHelper, null); }
+            string told = string.Join("; ", user.Told);
+            Check("No number: a note, not an error", user.Told.Count == 1 && told.Contains("Unnumbered.SLDPRT is stored") && told.Contains("made to fail"), told);
+            Check("No number: and it says the file is checked out", told.Contains("left checked out"), told);
+            FileStatus status = helper.Overview(new[] { path })[0];
+            Check("No number: version 1 is stored and checked out", status.HeldHere && status.Latest == 1, status.Version);
+            Check("No number: and editable", !part.IsOpenedReadOnly(), "");
+            new VaultActions(_sw, helper, user).Do("check-in", null);
+            status = helper.Overview(new[] { path })[0];
+            Equal("No number: checking in again stores it", "2/2 " + status.PartNumber, status.Version + " " + Property(part, "Part Number"));
         }
 
         /// <summary>A part with a drawing, in an assembly inside another assembly, gets a new name and folder.</summary>
@@ -237,7 +316,7 @@ namespace PdmLite.Test
             Equal("Rename: the assembly in front is in front again", top, actions.ActivePath());
             Check("Rename: the old name is gone from SOLIDWORKS", _sw.GetOpenDocumentByName(part) == null && _sw.GetOpenDocumentByName(newPart) != null, "");
             foreach (FileStatus status in helper.Overview(new[] { newPart, newDrawing, sub, top }))
-                Equal("Rename: " + status.Name, status.Name == "Pedal.SLDASM" || status.Kind == "part" ? "1/1 " : "2/2 ", status.Version + " " + status.Warning);
+                Equal("Rename: " + status.Name, status.Name == "Lever.SLDASM" ? "3/3 " : "2/2 ", status.Version + " " + status.Warning);
             Equal("Rename: the assembly is still released", "Released 0", helper.Overview(new[] { sub })[0].State + " " + helper.Overview(new[] { sub })[0].Revision);
 
             // Fresh copies from the vault, with nothing left in memory.
@@ -345,7 +424,9 @@ namespace PdmLite.Test
             user.Keep = false;
             Equal("Several: new parts are offered with the assembly", "+Several assembly.SLDASM, +Several part.SLDPRT", user.Offered);
             List<FileStatus> both = helper.Overview(new[] { partPath, assemblyPath });
-            Check("Several: both are stored and kept checked out", both.TrueForAll(f => f.HeldHere && f.Latest == 1), "");
+            Check("Several: both are stored and kept checked out", both.TrueForAll(f => f.HeldHere && f.Latest == 2), "");
+            // Parts go first, so even the assembly's first version records the part with its number.
+            Equal("Several: the assembly records the numbered part", "Several assembly.SLDASM 1, Several assembly.SLDASM 2", UsedBy(helper, "Several part.SLDPRT"));
             Check("Several: and stay editable", !part.IsOpenedReadOnly() && !assembly.IsOpenedReadOnly(), "");
             Equal("Several: the assembly stays in front", assemblyPath, actions.ActivePath());
 
@@ -354,7 +435,7 @@ namespace PdmLite.Test
             part.SetSaveFlag();
             actions.Do("check-in", null);
             both = helper.Overview(new[] { partPath, assemblyPath });
-            Equal("Several: unsaved changes in a part are noticed", "2/2", both[0].Version);
+            Equal("Several: unsaved changes in a part are noticed", "3/3", both[0].Version);
             actions.Do("release", null);
             both = helper.Overview(new[] { partPath, assemblyPath });
             Check("Several: released together", both.TrueForAll(f => f.State == "Released"), both[0].State + ", " + both[1].State);

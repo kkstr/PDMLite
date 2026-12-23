@@ -234,33 +234,90 @@ namespace PdmLite
 
         string CheckIn(string path, string comment, bool keep)
         {
-            Answer stored;
+            List<string> notes = new List<string>();
             if (IsCadFile(path))
             {
                 Answer status = _helper.Run("status", path);
-                stored = WithDocument(path, delegate(CadFile file)
+                WithDocument(path, delegate(CadFile file)
                 {
                     // Written before saving, so that a title block shows what the release will make true.
                     file.WriteProperty("Revision", status.Text("working_revision"));
                     string number = status.Part("card").Text("part_number");
                     if (number != "") file.WriteProperty("Part Number", number);
-                    file.Save();
-                    List<object> references = new List<object>();
-                    foreach (KeyValuePair<string, int> used in file.ReadReferences())
-                        references.Add(new { file = used.Key, quantity = used.Value });
-                    Answer answer = _helper.Send(new { file = path, comment = comment, card = file.ReadCard(), references = references }, "check-in");
-                    if (keep) _helper.Run("check-out", path);
-                    file.SetReadOnly(!keep);
-                    return answer;
+                    Answer stored = Store(file, path, comment, notes);
+                    // A new part or assembly is only given its number as it is added, so it isn't in the file yet.
+                    string given = stored.Text("part_number");
+                    if (!status.Is("in_vault") && given != "") AddPartNumber(file, path, given, keep, notes);
+                    else Hold(file, path, keep);
+                    return stored;
                 });
             }
             else
             {
-                stored = _helper.Send(new { file = path, comment = comment, card = new Dictionary<string, string>(),
-                    references = new object[0] }, "check-in");
+                Note(notes, path, _helper.Send(new { file = path, comment = comment, card = new Dictionary<string, string>(),
+                    references = new object[0] }, "check-in"));
                 if (keep) _helper.Run("check-out", path);
             }
-            return stored.Has("warning") ? Path.GetFileName(path) + " is stored, but: " + stored.Text("warning") : null;
+            return notes.Count == 0 ? null : string.Join("\n\n", notes);
+        }
+
+        /// <summary>Saves an open file and stores it as a new version.</summary>
+        Answer Store(CadFile file, string path, string comment, List<string> notes)
+        {
+            file.Save();
+            List<object> references = new List<object>();
+            foreach (KeyValuePair<string, int> used in file.ReadReferences())
+                references.Add(new { file = used.Key, quantity = used.Value });
+            Answer stored = _helper.Send(new { file = path, comment = comment, card = file.ReadCard(), references = references }, "check-in");
+            Note(notes, path, stored);
+            return stored;
+        }
+
+        static void Note(List<string> notes, string path, Answer stored)
+        {
+            if (stored.Has("warning")) notes.Add(Path.GetFileName(path) + " is stored, but: " + stored.Text("warning"));
+        }
+
+        /// <summary>Checks the file out again if it is to be kept, and otherwise leaves it read-only.</summary>
+        void Hold(CadFile file, string path, bool keep)
+        {
+            if (keep) _helper.Run("check-out", path);
+            file.SetReadOnly(!keep);
+        }
+
+        /// <summary>
+        /// Stores a second version with the part number in the file, so that no version that can be released has a
+        /// blank title block. The first version is safe by now, so a failure here is only worth a note.
+        /// </summary>
+        void AddPartNumber(CadFile file, string path, string number, bool keep, List<string> notes)
+        {
+            bool stored = false;
+            try
+            {
+                _helper.Run("check-out", path);
+                file.SetReadOnly(false);
+                file.WriteProperty("Part Number", number);
+                Store(file, path, "Part number added", notes);
+                stored = true;
+                Hold(file, path, keep);
+            }
+            catch (Exception ex)
+            {
+                string name = Path.GetFileName(path);
+                string about = stored ? name + " is stored with its part number, but: " + ex.Message
+                    : name + " is stored, but a second version with its part number " + number + " in the file was not: " + ex.Message;
+                // Asked rather than assumed, because a reply can be lost after the vault has acted.
+                try
+                {
+                    bool held = _helper.Run("status", path).Is("held_here");
+                    file.SetReadOnly(!held);
+                    about += held ? "\n\nIt is left checked out to you." : "\n\nIt is not checked out.";
+                    if (!stored) about += held ? " Check it in again to store the number."
+                        : " Look at its history, and if the number is missing, check it out and check it in again.";
+                }
+                catch (Exception) { about += "\n\nLook whether it is still checked out."; }
+                notes.Add(about);
+            }
         }
 
         string UndoCheckOut(string path)
