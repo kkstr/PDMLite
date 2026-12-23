@@ -43,8 +43,7 @@ This is the suggested order, not k's decision.
    turns up.
 2. Install on the Dell with a throwaway vault. The steps are in [VaultServer](https://github.com/kkstr/VaultServer), and
    faults in the installer are fixed here.
-3. Connect the add-in to the Dell's new, empty vault, with a new vault folder, and switch off the server in WSL. That vault
-   holds only test data, so nothing is moved from it.
+3. Install this version of the add-in and connect it to the Dell's vault, with a new, empty vault folder.
 4. Later, when k wants it: connect the nightly backup, and pick a provider for the encrypted cloud copy.
 5. Try the add-in on nested assemblies, several configurations, virtual components and Toolbox parts.
 6. Give AI agents a read-only way in, through the API. Start with what the API already offers.

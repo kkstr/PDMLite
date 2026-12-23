@@ -26,7 +26,7 @@ treated as agreed.
 | 2026-12-23 | Renaming and moving update the assemblies that use the file, and keep references and history. | Done from SOLIDWORKS or File Explorer, because SOLIDWORKS has to change the paths inside the files. |
 | 2026-12-23 | The Dell OptiPlex 5000 SFF and the TP-Link 16-port switch are bought. | The 5000 SFF replaces the planned OptiPlex 3070 Micro. VaultServer records an i5-12500T processor, 16 GB of memory and one 256 GB drive. |
 | 2026-12-24 | Computers and the web page sign in with a username and password instead of a typed key, for testing purposes. | See [safety](spec.md#safety). The design is Claude's proposal. |
-| 2026-12-24 | The vault in WSL holds only test data, and nothing in it is worth saving. | Nothing has to be moved from it to the Dell. |
+| 2026-12-24 | The vault in WSL held only test data, and k had it and its server deleted. | The Dell's vault is the only one. Nothing is moved from WSL, which stays for building and testing. |
 
 ## Found out by testing
 
