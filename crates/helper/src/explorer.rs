@@ -275,11 +275,25 @@ struct Known {
 /// the belief that it reaches the vault.
 pub const FORMER_NOTICE: &str = "This folder is not the vault any more.txt";
 
+/// Whether two paths are the same folder to Windows: neither capitals nor a slash more or less
+/// make another one.
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    let tidy = |path: &Path| {
+        let parts: PathBuf = path.components().collect();
+        parts.to_string_lossy().to_lowercase()
+    };
+    tidy(a) == tidy(b)
+}
+
 /// Lets go of a vault folder that another one has taken the place of. What the program made there
 /// goes, if it is empty. Everything of the user's stays where it is, with a note saying so.
 pub fn retire(old: &Path, new: &Path) -> Result<()> {
     // Windows files the folder under its path, so a slash more would be another folder.
     let old: &Path = &old.components().collect::<PathBuf>();
+    // The same folder written another way is still the vault folder, and is not to be touched.
+    if same_folder(old, new) {
+        return Ok(());
+    }
     let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
     // Nothing is touched where the two overlap, and a folder that is gone needs nothing.
     let apart = !lower(old).starts_with(lower(new)) && !lower(new).starts_with(lower(old));
@@ -305,7 +319,9 @@ pub fn retire(old: &Path, new: &Path) -> Result<()> {
         "PDMLite's vault folder is now {}.\r\n\r\nWhat is in this folder is NOT in the vault, and nothing put here gets there. Move anything you want to keep into the vault folder, and then delete this one.\r\n",
         new.display()
     );
-    for folder in std::iter::once(old).chain(folders.iter().map(PathBuf::as_path)) {
+    // At the top, and in what the program made and couldn't remove because something of the user's
+    // is in it. The user's own folders are left exactly as they are.
+    for folder in std::iter::once(old).chain(made.iter().map(PathBuf::as_path)) {
         if folder.is_dir() {
             // In a folder that takes no new files there is nothing to warn about.
             let _ = fs::write(folder.join(FORMER_NOTICE), &note);

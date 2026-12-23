@@ -720,6 +720,29 @@ fn a_bad_name_from_the_server_is_left_out_and_the_rest_is_listed() {
     assert!(log.contains("can't be kept"), "{log}");
 }
 
+/// The same folder written with a doubled slash and in other capitals.
+fn respelled(folder: &Path) -> String {
+    let parent = folder.parent().unwrap().to_str().unwrap().to_uppercase();
+    let name = folder.file_name().unwrap().to_str().unwrap().to_uppercase();
+    let slash = std::path::MAIN_SEPARATOR_STR;
+    format!("{parent}{slash}{slash}{name}")
+}
+
+#[test]
+fn a_vault_folder_spelled_differently_is_left_connected() {
+    let s = Setup::new("spelled");
+    s.add("P.SLDPRT", "", b"one");
+    let p = s.path("P.SLDPRT");
+    s.wait("the listing", || p.exists());
+    let folder = s.dir.join("folder");
+    retire(Path::new(&respelled(&folder)), &folder).unwrap();
+    assert!(registered_test_folders().iter().any(|(_, f)| *f == folder));
+    assert!(!s.path(FORMER_NOTICE).exists());
+    // Still served: it is downloaded when opened.
+    assert!(online_only(&p));
+    assert_eq!(fs::read(&p).unwrap(), b"one");
+}
+
 /// File Explorer remembers where an entry under This PC led, so another folder must get another one.
 #[test]
 fn another_vault_folder_gets_another_entry_under_this_pc() {
@@ -752,6 +775,17 @@ fn another_vault_folder_gets_another_entry_under_this_pc() {
     assert_eq!(target(&first), None);
     assert_eq!(target(&second).as_deref(), b.to_str());
     assert!(entries.show(&b).unwrap().is_empty());
+    // A target saved with a doubled slash and other capitals, as an earlier version could, is the
+    // same folder, and not a former one.
+    CURRENT_USER
+        .create(format!(
+            r"Software\Classes\CLSID\{second}\Instance\InitPropertyBag"
+        ))
+        .unwrap()
+        .set_string("TargetFolderPath", respelled(&b))
+        .unwrap();
+    assert!(entries.show(&b).unwrap().is_empty());
+    assert_eq!(target(&second).as_deref(), b.to_str());
     entries.remove();
     assert_eq!(target(&second), None);
 }
@@ -765,15 +799,21 @@ fn a_former_vault_folder_says_so_and_keeps_what_is_the_users() {
     fs::create_dir(s.path("Mine")).unwrap();
     fs::write(s.path(r"Mine\notes.txt"), b"mine").unwrap();
     fs::create_dir(s.path("Empty of mine")).unwrap();
+    // Made by the program, and holding something of the user's.
+    fs::write(s.path(r"Parts\drawing notes.txt"), b"also mine").unwrap();
     s.stop();
     let new = s.dir.join("other");
     retire(&s.path(""), &new).unwrap();
 
-    // What was only listed is gone with its folder, which the program had made.
-    assert!(!s.path("Parts").exists());
+    // What was only listed is gone. The user's things stay where they were.
+    assert!(!s.path(r"Parts\P.SLDPRT").exists());
+    assert_eq!(
+        fs::read(s.path(r"Parts\drawing notes.txt")).unwrap(),
+        b"also mine"
+    );
     assert_eq!(fs::read(s.path(r"Mine\notes.txt")).unwrap(), b"mine");
     assert!(s.path("Empty of mine").is_dir());
-    for folder in ["", "Mine", "Empty of mine"] {
+    for folder in ["", "Parts"] {
         let note = s.path(folder).join(FORMER_NOTICE);
         assert!(
             fs::read_to_string(&note)
@@ -781,8 +821,12 @@ fn a_former_vault_folder_says_so_and_keeps_what_is_the_users() {
                 .contains(new.to_str().unwrap())
         );
     }
+    // Nothing is added to the user's own folders.
+    for folder in ["Mine", "Empty of mine"] {
+        assert!(!s.path(folder).join(FORMER_NOTICE).exists());
+    }
     // Taken into use again, the notes go.
     s.start();
     s.wait("the listing", || s.path(r"Parts\P.SLDPRT").exists());
-    assert!(!s.path(FORMER_NOTICE).exists() && !s.path("Mine").join(FORMER_NOTICE).exists());
+    assert!(!s.path(FORMER_NOTICE).exists() && !s.path("Parts").join(FORMER_NOTICE).exists());
 }

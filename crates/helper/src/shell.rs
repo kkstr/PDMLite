@@ -12,6 +12,8 @@ use anyhow::Result;
 use vault::Checksum;
 use windows_registry::CURRENT_USER;
 
+use crate::explorer::same_folder;
+
 pub const ICON: &str = r"%SystemRoot%\system32\imageres.dll,187";
 
 const CLASSES: &str = r"Software\Classes\CLSID";
@@ -81,8 +83,7 @@ impl Entries {
         for old in self.present() {
             let target = Self::target(&old);
             if let Some(target) = target
-                && target.to_string_lossy().to_lowercase()
-                    != folder.to_string_lossy().to_lowercase()
+                && !same_folder(&target, folder)
             {
                 former.push(target);
             }

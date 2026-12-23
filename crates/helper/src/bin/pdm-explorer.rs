@@ -111,7 +111,7 @@ mod background {
         {
             let old = old.folder.clone();
             *current = None;
-            if old != settings.folder {
+            if !explorer::same_folder(&old, &settings.folder) {
                 explorer::retire(&old, &settings.folder)?;
             }
         }
@@ -189,7 +189,10 @@ mod background {
                     .set_u32("System.IsPinnedToNameSpaceTree", 0)?;
             }
             for old in &former {
-                explorer::retire(old, folder)?;
+                // The folder itself is open already, so trouble with a former one is only logged.
+                if let Err(e) = explorer::retire(old, folder) {
+                    eprintln!("{}: {e:#}", old.display());
+                }
             }
             shell::tell(former.first().map(PathBuf::as_path), folder);
             Ok(())

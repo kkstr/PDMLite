@@ -100,6 +100,9 @@ your copy is old or has changes.
 Right-click a file and choose **Show more options > PDMLite** for the actions above and **Get latest version**, which also gets
 the parts an assembly uses. Shift+F10 on a selected file goes straight to that longer menu.
 
+- Choosing another vault folder gives it a new entry under This PC, and takes open Explorer windows there. What was the
+  old folder keeps your files and folders, with a note saying that nothing there is in the vault. If a window still shows
+  the old folder, close it and open PDMLite again.
 - Checking in a SOLIDWORKS file needs SOLIDWORKS to read its properties. It is used if it's running, and otherwise started
   in the background for the occasion. Other files, such as PDFs, go straight in.
 - Vault files can't be renamed, moved or deleted here unless they are checked out, because assemblies would lose their
