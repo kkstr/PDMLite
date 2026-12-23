@@ -95,10 +95,10 @@ namespace PdmLite
             return dpi / 96f * TextSize;
         }
 
-        /// <summary>Segoe UI, 9 points at 100%.</summary>
+        /// <summary>Segoe UI, 10 points at 100%.</summary>
         public static Font Font(float scale, bool bold = false)
         {
-            return new Font("Segoe UI", (float)Math.Round(12 * scale), bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+            return new Font("Segoe UI", (float)Math.Round(13.33f * scale), bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
         }
 
         public static int Px(float scale, int units) { return (int)Math.Round(units * scale); }
@@ -347,6 +347,43 @@ namespace PdmLite
                 TextRenderer.DrawText(e.Graphics, Text, Font, all, !Enabled ? _theme.Disabled : _down ? _theme.SelectedText : _theme.Text,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | (ShowKeyboardCues ? 0 : TextFormatFlags.HidePrefix));
                 if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(all, -4, -4), _theme.Text, _theme.Field);
+            });
+        }
+    }
+
+    /// <summary>A check box drawn here, because Windows' own stays white in a dark window.</summary>
+    public class ThemedCheckBox : CheckBox
+    {
+        readonly Theme _theme;
+
+        public ThemedCheckBox(Theme theme, string text)
+        {
+            _theme = theme;
+            Text = text;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        }
+
+        int Box { get { return Font.Height - 2; } }
+        int Space { get { return Box + Font.Height / 4; } }
+
+        public override Size GetPreferredSize(Size proposed)
+        {
+            int most = MaximumSize.Width > 0 ? MaximumSize.Width - Space - 2 : int.MaxValue;
+            Size text = TextRenderer.MeasureText(Text, Font, new Size(most, int.MaxValue), TextFormatFlags.WordBreak);
+            return new Size(Space + text.Width + 2, Math.Max(text.Height, Box) + 4);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Ui.Guard(delegate
+            {
+                using (Brush back = new SolidBrush(_theme.Back)) e.Graphics.FillRectangle(back, ClientRectangle);
+                using (System.Windows.Forms.ImageList boxes = Icons.CheckBoxes(Box, _theme))
+                    boxes.Draw(e.Graphics, 0, (Height - Box) / 2, Checked ? 1 : 0);
+                Rectangle room = new Rectangle(Space, 0, Width - Space, Height);
+                TextRenderer.DrawText(e.Graphics, Text, Font, room, Enabled ? _theme.Text : _theme.Disabled,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | (ShowKeyboardCues ? 0 : TextFormatFlags.HidePrefix));
+                if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics, room, _theme.Text, _theme.Back);
             });
         }
     }

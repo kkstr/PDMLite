@@ -186,8 +186,8 @@ namespace PdmLite
             if (unsaved.Count > 0) throw new VaultException("Save or close these first: " + string.Join(", ", unsaved) + ".");
             List<string> lost = Names(changed);
             // SOLIDWORKS also says this of files it only rebuilt.
-            if (lost.Count > 0 && !_user.Confirm("These have to be closed and opened again: " + string.Join(", ", lost) + ".\n\nSOLIDWORKS " +
-                "has changes in them that can't be saved, because they aren't checked out. If you made changes that matter, cancel."))
+            if (lost.Count > 0 && !_user.Discard("These have to be closed and opened again: " + string.Join(", ", lost) + ".\n\nSOLIDWORKS " +
+                "has changes in them that can't be saved, because they aren't checked out. If you made changes that matter, cancel.", "Discard changes"))
                 throw new VaultException("Nothing was renamed or moved.");
 
             IModelDoc2 active = _sw.ActiveDoc as IModelDoc2;

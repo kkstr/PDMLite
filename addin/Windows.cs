@@ -23,22 +23,29 @@ namespace PdmLite
             _near = near;
         }
 
-        public void Tell(string message) { Message(message, false); }
+        public void Tell(string message) { Message(message, null, false); }
 
-        public bool Confirm(string question) { return Message(question, true); }
+        public bool Confirm(string question) { return Message(question, "OK", false); }
 
-        bool Message(string message, bool asks)
+        public bool Discard(string question, string action) { return Message(question, action, true); }
+
+        /// <param name="action">What the button says in a question, or null to only tell.</param>
+        /// <param name="loses">Whether work is thrown away by going on. Enter then cancels.</param>
+        bool Message(string message, string action, bool loses)
         {
+            bool asks = action != null;
             using (Ui.PerMonitor())
-            using (PdmForm form = NewForm("message", Title, 460, 200, 320, 140))
+            using (PdmForm form = NewForm("message", Title, 500, 220, 350, 150))
             {
                 form.MaximizeBox = false;
                 Label text = new Label { Text = message, AutoSize = true, UseMnemonic = false };
                 Panel room = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
                 room.Controls.Add(text);
                 form.Controls.Add(room);
-                Button ok = AddButtons(form, "OK", asks);
-                form.AcceptButton = ok;
+                Button ok = AddButtons(form, action ?? "OK", asks);
+                form.AcceptButton = loses ? form.CancelButton : ok;
+                // The first button to get the focus is the one that Enter presses.
+                if (loses) form.Shown += delegate { Ui.Guard(delegate { ((Button)form.CancelButton).Focus(); }); };
                 if (!asks) form.CancelButton = ok;
                 Action wrap = delegate { text.MaximumSize = new Size(Math.Max(100, room.ClientSize.Width - SystemInformation.VerticalScrollBarWidth), 0); };
                 room.SizeChanged += delegate { Ui.Guard(delegate { wrap(); }); };
@@ -58,9 +65,9 @@ namespace PdmLite
             bool many = question.Files.Count > 1;
             using (Ui.PerMonitor())
             using (PdmForm form = NewForm("files", question.Title + (many ? "" : " " + question.Files[0].Status.Name),
-                820, question.AsksComment ? 470 : 360, 460, question.AsksComment ? 380 : 260))
+                900, question.AsksComment ? 520 : 400, 500, question.AsksComment ? 420 : 290))
             {
-                FileIcons icons = new FileIcons(16);
+                FileIcons icons = new FileIcons(18);
                 ListView list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, CheckBoxes = true, SmallImageList = icons.List };
                 foreach (string column in new[] { "File", "Version", "State", "Note" }) list.Columns.Add(column);
                 list.ShowItemToolTips = true;
@@ -68,9 +75,19 @@ namespace PdmLite
                 form.Theme.Apply(list);
                 Ui.Native(list, form.Theme.Dark ? "DarkMode_Explorer" : "Explorer");
 
-                TextBox comment = new TextBox { Multiline = true, Dock = DockStyle.Fill, AcceptsReturn = true, ScrollBars = ScrollBars.Vertical };
+                TextBox comment = new TextBox { Multiline = true, Dock = DockStyle.Fill, AcceptsReturn = true };
                 form.Theme.Apply(comment);
-                CheckBox keep = new CheckBox { Text = "&Keep checked out", Dock = DockStyle.Bottom, AutoSize = true };
+                Ui.Native(comment, form.Theme.Dark ? "DarkMode_Explorer" : "Explorer");
+                // A scroll bar only once there is more than fits.
+                Action scroll = delegate
+                {
+                    int lines = comment.IsHandleCreated && comment.TextLength > 0 ? comment.GetLineFromCharIndex(comment.TextLength) + 1 : 1;
+                    ScrollBars wanted = lines * comment.Font.Height > comment.ClientSize.Height ? ScrollBars.Vertical : ScrollBars.None;
+                    if (comment.ScrollBars != wanted) comment.ScrollBars = wanted;
+                };
+                comment.TextChanged += delegate { Ui.Guard(scroll); };
+                comment.SizeChanged += delegate { Ui.Guard(scroll); };
+                CheckBox keep = new ThemedCheckBox(form.Theme, "&Keep checked out") { Dock = DockStyle.Bottom, AutoSize = true };
                 Panel below = null;
                 if (question.AsksComment)
                 {
@@ -106,9 +123,9 @@ namespace PdmLite
                 {
                     wrap();
                     if (hint != null) hint.Padding = new Padding(0, 0, 0, Ui.Px(s, 8));
-                    if (below != null) { below.Height = Ui.Px(s, 140); below.Padding = new Padding(0, Ui.Px(s, 8), 0, 0); }
-                    icons.Resize(Ui.Px(s, 18));
-                    list.StateImageList = Icons.CheckBoxes(Ui.Px(s, 16), form.Theme);
+                    if (below != null) { below.Height = Ui.Px(s, 155); below.Padding = new Padding(0, Ui.Px(s, 8), 0, 0); }
+                    icons.Give(list, Ui.Px(s, 20));
+                    list.StateImageList = Icons.CheckBoxes(Ui.Px(s, 18), form.Theme);
                     bool[] ticks = new bool[question.Files.Count];
                     for (int i = 0; i < ticks.Length; i++) ticks[i] = list.Items.Count > i ? list.Items[i].Checked : question.Files[i].Ticked;
                     filling = true;
@@ -139,16 +156,16 @@ namespace PdmLite
         {
             string type = Path.GetExtension(question.FileName);
             using (Ui.PerMonitor())
-            using (PdmForm form = NewForm("rename", "Rename or move " + question.FileName, 600, 470, 460, 360))
+            using (PdmForm form = NewForm("rename", "Rename or move " + question.FileName, 660, 520, 500, 400))
             {
                 TextBox name = new TextBox { Text = Path.GetFileNameWithoutExtension(question.FileName), Anchor = AnchorStyles.Left | AnchorStyles.Right };
                 ComboBox folder = new ComboBox { Text = question.OldFolder, Anchor = AnchorStyles.Left | AnchorStyles.Right };
                 foreach (string known in question.Folders) if (known != "") folder.Items.Add(known);
                 form.Theme.Apply(name);
                 form.Theme.Apply(folder);
-                CheckBox drawing = new CheckBox { Text = "Do the same with its &drawing, " + question.Drawing, Checked = question.WithDrawing, AutoSize = true };
+                CheckBox drawing = new ThemedCheckBox(form.Theme, "Do the same with its &drawing, " + question.Drawing) { Checked = question.WithDrawing, AutoSize = true };
                 Label about = new Label { AutoSize = true, UseMnemonic = false };
-                FileIcons icons = new FileIcons(16);
+                FileIcons icons = new FileIcons(18);
                 ListView list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, SmallImageList = icons.List };
                 foreach (string column in new[] { "File", "State", "Note" }) list.Columns.Add(column);
                 form.Theme.Apply(list);
@@ -200,7 +217,7 @@ namespace PdmLite
                     scale = s;
                     name.Margin = folder.Margin = about.Margin = drawing.Margin = new Padding(Ui.Px(s, 4), Ui.Px(s, 5), Ui.Px(s, 4), Ui.Px(s, 5));
                     wrap();
-                    icons.Resize(Ui.Px(s, 18));
+                    icons.Give(list, Ui.Px(s, 20));
                     update();
                 });
                 form.SizeChanged += delegate { Ui.Guard(delegate { wrap(); }); };
@@ -222,10 +239,10 @@ namespace PdmLite
         public string PickFile(Helper helper)
         {
             using (Ui.PerMonitor())
-            using (PdmForm form = NewForm("open", "Open from vault", 680, 470, 420, 300))
+            using (PdmForm form = NewForm("open", "Open from vault", 750, 520, 460, 330))
             {
                 ListView list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false };
-                FileIcons icons = new FileIcons(16);
+                FileIcons icons = new FileIcons(18);
                 list.SmallImageList = icons.List;
                 form.Theme.Apply(list);
                 Ui.Native(list, form.Theme.Dark ? "DarkMode_Explorer" : "Explorer");
@@ -257,7 +274,7 @@ namespace PdmLite
                 {
                     scale = s;
                     top.Padding = new Padding(0, 0, 0, Ui.Px(s, 8));
-                    icons.Resize(Ui.Px(s, 18));
+                    icons.Give(list, Ui.Px(s, 20));
                     show();
                 });
                 EventHandler find = delegate
@@ -295,15 +312,16 @@ namespace PdmLite
             catch (VaultException) { } // Not set up yet, so offer the defaults.
 
             using (Ui.PerMonitor())
-            using (PdmForm form = NewForm("settings", "PDMLite settings", 500, 520, 400, 300))
+            using (PdmForm form = NewForm("settings", "PDMLite settings", 550, 570, 440, 330))
             {
                 TextBox address = new TextBox { Text = server };
                 TextBox username = new TextBox();
                 TextBox password = new TextBox { UseSystemPasswordChar = true };
-                CheckBox byKey = new CheckBox { Text = "Use a &key instead (from: pdm key-add NAME)", AutoSize = true };
+                CheckBox byKey = new ThemedCheckBox(form.Theme, "Use a &key instead (from: pdm key-add NAME)") { AutoSize = true };
                 TextBox key = new TextBox { UseSystemPasswordChar = true };
                 TextBox place = new TextBox { Text = folder };
-                TableLayoutPanel rows = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, AutoScroll = true };
+                TableLayoutPanel rows = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1 };
+                Ui.Native(rows, form.Theme.Dark ? "DarkMode_Explorer" : "Explorer");
                 rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
                 List<Label> notes = new List<Label>();
                 Action<string, Control> add = delegate(string label, Control box)
@@ -319,7 +337,7 @@ namespace PdmLite
                 add(null, byKey);
                 add(null, key);
                 add("Vault &folder on this computer, shown in File Explorer", place);
-                CheckBox sameVault = new CheckBox { Text = "The folder already &holds this vault's files, so use it as it is", AutoSize = true };
+                CheckBox sameVault = new ThemedCheckBox(form.Theme, "The folder already &holds this vault's files, so use it as it is") { AutoSize = true };
                 add(null, sameVault);
                 if (connected)
                 {
@@ -352,14 +370,28 @@ namespace PdmLite
                     byKey.MaximumSize = sameVault.MaximumSize = most;
                 };
                 form.Sizes.Add(delegate { wrap(); });
-                form.SizeChanged += delegate { Ui.Guard(delegate { wrap(); }); };
+                // A scroll bar only when the screen is too low for all of it.
+                Func<int> needed = delegate
+                {
+                    int content = 0;
+                    foreach (Control control in rows.Controls) content = Math.Max(content, control.Bottom + control.Margin.Bottom - rows.AutoScrollPosition.Y);
+                    return content;
+                };
+                form.SizeChanged += delegate
+                {
+                    Ui.Guard(delegate
+                    {
+                        wrap();
+                        rows.PerformLayout();
+                        bool scrolls = needed() > rows.Height;
+                        if (rows.AutoScroll != scrolls) rows.AutoScroll = scrolls;
+                    });
+                };
                 form.ContentHeight = delegate
                 {
                     wrap();
                     rows.PerformLayout();
-                    int content = 0;
-                    foreach (Control control in rows.Controls) content = Math.Max(content, control.Bottom + control.Margin.Bottom - rows.AutoScrollPosition.Y);
-                    return content + form.ClientSize.Height - rows.Height + Ui.Px(form.S, 4);
+                    return needed() + form.ClientSize.Height - rows.Height + Ui.Px(form.S, 4);
                 };
                 while (ShowForm(form) == DialogResult.OK)
                 {
