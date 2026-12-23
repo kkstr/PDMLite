@@ -66,6 +66,8 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   assembly recorded. The add-in starts the helper once for each action, so the add-in
   itself keeps nothing running in the background. The helper gives up after a minute of silence from the server, with
   longer for the answer to a large upload, and never limits how long a transfer that is moving may take.
+  A new part or assembly is stored twice, so that version 2 has its part number in the file and isn't released with a
+  blank title block.
 - Details Claude chose for File Explorer (2026-12-23): the entry under This PC leads to the real folder instead of using a
   drive letter, because SOLIDWORKS stores full paths and each file should have only one. It uses the Windows feature behind OneDrive's files on demand, so a small
   program, `pdm-explorer`, runs in the background from sign-in. The add-in's working folder became the vault folder, with the
