@@ -147,6 +147,25 @@ pub enum Error {
     Io { context: String, source: io::Error },
 }
 
+impl Error {
+    /// Says which file a refusal is about, when one of several was being handled.
+    pub(crate) fn about(self, name: &str) -> Self {
+        let named = |message: String| {
+            if message.contains(name) {
+                message
+            } else {
+                format!("\"{name}\": {message}")
+            }
+        };
+        match self {
+            Self::Invalid(message) => Self::Invalid(named(message)),
+            Self::Conflict(message) => Self::Conflict(named(message)),
+            Self::Forbidden(message) => Self::Forbidden(named(message)),
+            other => other,
+        }
+    }
+}
+
 /// Attaches the path to an I/O error, which on its own never says which file it was about.
 pub(crate) trait IoContext<T> {
     fn at(self, path: &Path) -> Result<T>;

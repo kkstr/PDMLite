@@ -19,7 +19,7 @@ These are guesses for a one-person vault. Change any that don’t suit.
 
 | Topic | Proposed |
 | --- | --- |
-| Workflow | 4 states, no second approver. An administrator can change it |
+| Workflow | Checked and approved before release. An administrator can change it |
 | Accounts | Users in groups, the first an administrator; every record stores who did it |
 | Check-in comment | Prompted for, can be left blank |
 | Revisions | 0, 1, 2, set by the system |
@@ -38,7 +38,11 @@ transition. A change of state can carry a comment.
 stateDiagram-v2
     state "In Work" as InWork
     state "Minor Edit" as MinorEdit
-    InWork --> Released: release, revision set
+    InWork --> Checked: check
+    Checked --> Approved: approve
+    Approved --> Released: release, revision set
+    Checked --> InWork: send back
+    Approved --> InWork: send back
     Released --> InWork: start a new revision
     Released --> MinorEdit: small fix needed
     MinorEdit --> Released: done, same revision
@@ -46,7 +50,21 @@ stateDiagram-v2
     Obsolete --> Released: reinstate
 ```
 
-The first release is revision 0, and each later full release adds one. A minor edit returns to Released on the same revision. Releasing fills in “Checked By” and the date automatically, so a released file never needs checking out for that.
+The first release is revision 0, and each later full release adds one. A minor edit returns to Released on the same revision. Checked and Approved are locked, like Released.
+
+Checking and approving each ask for initials and a date, which are kept with the vault's own note of who was signed in and
+when. They are the card fields Checked By, Checked Date, Approved By and Approved Date. Only a change of state sets them, so
+a file never needs checking out for that.
+
+- Sending back, and starting a new revision, clear all four. A minor edit clears the checked pair, and finishing it asks for it
+  again. The history keeps every earlier value.
+- One user may both check and approve, unless an administrator forbids it for a transition.
+- An assembly and its parts can be moved in one step, all or none.
+- A release can bring new content along: the same files with the initials and dates written into them, so that their title
+  blocks show them. It is stored as a new version, in the same step. Parents in that step use the new versions.
+- A transition can have actions: save a PDF, STL, STEP or DXF, or run a macro that is a released file in the vault. The change
+  of state leaves a job for each, and is never held up by one. A computer with SOLIDWORKS does the job on a copy and sends the
+  result, which is kept with that version, in backups too.
 
 ### Files and versions
 
@@ -61,10 +79,12 @@ The first release is revision 0, and each later full release adds one. A minor e
 
 ### Data cards
 
-The starting fields are Document Number, Part Number, CAD Number, Part Name, Description, Drawn By, Checked By, Project Name, Project Number, Material, Heat Treatment and Surface Treatment.
+The starting fields are Document Number, Part Number, CAD Number, Part Name, Description, R&D Number, Drawn By, Date Drawn, Checked By, Checked Date, Approved By, Approved Date, Project Name, Project Number, Material, Heat Treatment, Surface Treatment, Weight, Watermark and Project Path.
 
 - Material, Heat Treatment and Surface Treatment are edited in the part and shown on the card.
 - Drawing cards fill themselves from the part card.
+- Weight belongs to parts and assemblies and is read from the model, never typed. The vault works out Watermark (the state)
+  and Project Path (the folder) and only shows them.
 - Revision and state are controlled by the vault and can’t be typed in.
 - Parts and assemblies get a running part number, such as `P-00001`, from the vault.
 - An administrator can add variables, retire them, and require some before release.

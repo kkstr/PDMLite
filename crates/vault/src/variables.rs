@@ -45,6 +45,16 @@ impl FileKind {
     }
 }
 
+/// What a value that the vault works out is taken from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkedOut {
+    /// The name of the file's state.
+    State,
+    /// The folder the file is in.
+    Folder,
+}
+
 /// Where the add-in gets a value from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -71,10 +81,21 @@ pub struct Variable {
     pub values: Vec<String>,
     pub applies_to: Vec<FileKind>,
     pub required_for_release: bool,
-    /// The SOLIDWORKS custom property it comes from.
+    /// The SOLIDWORKS custom property it comes from: the first of `properties`.
     pub property: String,
+    /// The properties it may come from, tried in order.
+    pub properties: Vec<String>,
     pub source: Source,
+    /// Set for a value that the vault works out. It is shown, and never typed, sent or stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worked_out: Option<WorkedOut>,
     pub built_in: bool,
+    /// Only a change of state sets it, never a card at check-in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub set_by_transition: bool,
+    /// Which step it belongs to: checked or approved. Says when it is cleared.
+    #[serde(skip)]
+    pub round: String,
     /// Not used any more. Versions that have a value still show it.
     pub retired: bool,
     pub changed: i64,
@@ -96,6 +117,9 @@ pub struct VariableInput {
     pub required_for_release: bool,
     /// The variable's name, if not given.
     pub property: Option<String>,
+    /// Several properties, tried in order. Without it, a `property` that is still the first one
+    /// keeps the others.
+    pub properties: Option<Vec<String>>,
     #[serde(default)]
     pub source: Source,
     #[serde(default)]
@@ -112,7 +136,7 @@ impl Vault {
 
     pub fn add_variable(&self, actor: &Actor, input: &VariableInput) -> Result<Variable> {
         self.db.write(|tx| {
-            let variable = checked(tx, input, None)?;
+            let variable = checked(tx, input, None, None)?;
             let id = tx.insert_variable(&variable)?;
             tx.insert_admin_log(actor, &format!("added variable {}", variable.name))?;
             require_variable(tx, id)
@@ -130,7 +154,7 @@ impl Vault {
             if input.changed != Some(old.changed) {
                 return Err(Error::Changed);
             }
-            let mut new = checked(tx, input, Some(id))?;
+            let mut new = checked(tx, input, Some(id), Some(&old))?;
             if old.built_in && new.kind != old.kind {
                 let message = format!("{} is built in, so its type stays", old.name);
                 return Err(Error::Conflict(message));
@@ -188,7 +212,12 @@ fn require_variable(tx: &Tx, id: i64) -> Result<Variable> {
 }
 
 /// Checks what was asked for, and fills in what was left out.
-fn checked(tx: &Tx, input: &VariableInput, own: Option<i64>) -> Result<Variable> {
+fn checked(
+    tx: &Tx,
+    input: &VariableInput,
+    own: Option<i64>,
+    old: Option<&Variable>,
+) -> Result<Variable> {
     let name = input.name.clone();
     check_name_of("variable", &name)?;
     if VAULT_FIELDS
@@ -206,14 +235,11 @@ fn checked(tx: &Tx, input: &VariableInput, own: Option<i64>) -> Result<Variable>
     }
     let plain = |text: &str| text.chars().count() <= 200 && !text.chars().any(char::is_control);
     let unit = input.unit.clone().unwrap_or_default();
-    let property = match input.property.as_deref() {
-        None | Some("") => name.clone(),
-        Some(property) => property.to_owned(),
-    };
-    let values = if input.kind == VariableType::List {
-        input.values.clone()
-    } else {
-        Vec::new()
+    let properties = properties(input, &name, old);
+    // For a text these are suggestions, and anything else may be typed.
+    let values = match input.kind {
+        VariableType::List | VariableType::Text => input.values.clone(),
+        _ => Vec::new(),
     };
     let distinct = values
         .iter()
@@ -224,7 +250,19 @@ fn checked(tx: &Tx, input: &VariableInput, own: Option<i64>) -> Result<Variable>
             "a list needs at least one text, and none twice".into(),
         ));
     }
-    if ![&unit, &property].into_iter().all(|text| plain(text))
+    let worked_out = old.and_then(|old| old.worked_out);
+    let round = old.map(|old| old.round.clone()).unwrap_or_default();
+    if !round.is_empty() && (input.required_for_release || input.retired) {
+        return Err(Error::Invalid(format!(
+            "{name} is set by the workflow, which says when it must be given"
+        )));
+    }
+    if worked_out.is_some() && input.required_for_release {
+        return Err(Error::Invalid(format!(
+            "{name} is worked out by the vault, so it can't be required"
+        )));
+    }
+    if !properties.iter().chain([&unit]).all(|text| plain(text))
         || !values.iter().all(|value| !value.is_empty() && plain(value))
     {
         return Err(Error::Invalid(
@@ -246,13 +284,42 @@ fn checked(tx: &Tx, input: &VariableInput, own: Option<i64>) -> Result<Variable>
         values,
         applies_to,
         required_for_release: input.required_for_release,
-        property,
+        property: properties[0].clone(),
+        properties,
         source: input.source,
+        worked_out,
         built_in: false,
+        set_by_transition: !round.is_empty(),
+        round,
         retired: input.retired,
         changed: 1,
     })
 }
+
+/// The properties a variable is to have, never none.
+fn properties(input: &VariableInput, name: &str, old: Option<&Variable>) -> Vec<String> {
+    let first = input.property.as_deref().filter(|p| !p.is_empty());
+    let mut given: Vec<String> = input.properties.clone().unwrap_or_default();
+    given.retain(|p| !p.is_empty());
+    given.dedup();
+    if let Some(old) = old {
+        // A program that knows one property sends the first back, or a new one. One that sends
+        // back everything it read, with only `property` changed, means the new one.
+        let echoed = given.is_empty() || given == old.properties;
+        match first {
+            Some(first) if echoed && first == old.property => return old.properties.clone(),
+            Some(first) if echoed => return vec![first.to_owned()],
+            _ => {}
+        }
+    }
+    if given.is_empty() {
+        given.push(first.unwrap_or(name).to_owned());
+    }
+    given
+}
+
+/// Marks in the list of names a variable that only a change of state sets.
+pub(crate) const BY_TRANSITION: char = '\u{1}';
 
 /// Stored values under the present names of their variables.
 pub(crate) fn renamed(
@@ -261,7 +328,7 @@ pub(crate) fn renamed(
 ) -> BTreeMap<String, String> {
     card.into_iter()
         .map(|(field, value)| match names.get(&field.to_lowercase()) {
-            Some(now) => (now.clone(), value),
+            Some(now) => (now.trim_start_matches(BY_TRANSITION).to_owned(), value),
             None => (field, value),
         })
         .collect()

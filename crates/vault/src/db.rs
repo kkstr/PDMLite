@@ -6,7 +6,9 @@ use std::path::Path;
 use std::time::Duration;
 
 mod accounts;
+mod actions;
 mod configurations;
+mod fields;
 mod variables;
 mod workflow;
 
@@ -35,12 +37,17 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_9.sql"),
     include_str!("schema_10.sql"),
     include_str!("schema_11.sql"),
+    include_str!("schema_12.sql"),
+    include_str!("schema_13.sql"),
+    include_str!("schema_14.sql"),
 ];
 
 /// The migration after which the owner of older vaults becomes a user.
 const USERS: usize = 6;
 /// The migration after which the folders that files are in are recorded.
 const FOLDERS: usize = 7;
+/// The migration after which checking and approving, and k's fields, are there.
+const FIELDS: usize = 11;
 
 pub(crate) struct Db {
     connection: Connection,
@@ -126,6 +133,10 @@ impl Db {
                     FOLDERS => tx.migrate_folders()?,
                     _ => {}
                 }
+            }
+            // Once every table is there, because it saves the workflow as this program knows it.
+            if from <= FIELDS {
+                tx.migrate_fields()?;
             }
             tx.0.pragma_update(None, "user_version", MIGRATIONS.len() as u32)?;
             Ok(())
@@ -370,7 +381,7 @@ impl Tx<'_> {
         revision: u32,
         version: i64,
         actor: &Actor,
-    ) -> Result<()> {
+    ) -> Result<i64> {
         self.0.execute(
             "INSERT INTO revisions (file_id, revision, version_id, user, computer, user_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -383,7 +394,7 @@ impl Tx<'_> {
                 self.acting()
             ],
         )?;
-        Ok(())
+        Ok(self.0.last_insert_rowid())
     }
 
     /// Every release of a file, newest first.
@@ -476,6 +487,26 @@ impl Tx<'_> {
             ],
         )?;
         Ok(self.0.last_insert_rowid())
+    }
+
+    pub fn insert_written_from(&self, version: i64, from: i64) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO written_from (version_id, from_version_id) VALUES (?1, ?2)",
+            [version, from],
+        )?;
+        Ok(())
+    }
+
+    /// Whether a release was made of what came of writing the approval into this version.
+    pub fn released_as_written(&self, file: i64, number: u32) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS (SELECT 1 FROM versions v
+                 JOIN written_from w ON w.from_version_id = v.id
+                 JOIN revisions r ON r.version_id = w.version_id
+                 WHERE v.file_id = ?1 AND v.number = ?2)",
+            params![file, number],
+            |row| row.get(0),
+        )?)
     }
 
     /// All versions of a file, newest first.
@@ -661,7 +692,7 @@ impl Tx<'_> {
         version: i64,
         [transition, from, to]: [&str; 3],
         comment: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<i64> {
         self.0.execute(
             "INSERT INTO log (user, computer, action, file_id, version_id, user_id, transition,
                  from_state, to_state, comment)
@@ -679,7 +710,7 @@ impl Tx<'_> {
                 comment
             ],
         )?;
-        Ok(())
+        Ok(self.0.last_insert_rowid())
     }
 
     /// Logs a rename or a move. `was` is the name or folder that the file had before.
@@ -715,9 +746,12 @@ impl Tx<'_> {
                 from: row.get(10)?,
                 to: row.get(11)?,
                 comment: row.get(12)?,
+                values: Default::default(),
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut entries = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        self.fill_log_values(after, &mut entries)?;
+        Ok(entries)
     }
 
     pub fn insert_key(&self, hash: &Checksum, actor: &Actor, can_write: bool) -> Result<()> {
@@ -827,9 +861,18 @@ impl Tx<'_> {
 
     /// The checksum of every stored file the history needs.
     pub fn checksums(&self) -> Result<Vec<Checksum>> {
-        let mut query = self
-            .0
-            .prepare("SELECT DISTINCT checksum FROM versions ORDER BY checksum")?;
+        // A backup made before there were exports is read as it is.
+        let exports: bool = self.0.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'exports')",
+            [],
+            |row| row.get(0),
+        )?;
+        let sql = if exports {
+            "SELECT checksum FROM versions UNION SELECT checksum FROM exports ORDER BY 1"
+        } else {
+            "SELECT DISTINCT checksum FROM versions ORDER BY checksum"
+        };
+        let mut query = self.0.prepare(sql)?;
         let rows = query.query_map([], |row| row.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }

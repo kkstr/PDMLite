@@ -62,7 +62,7 @@ impl Fixture {
             &card(&[("Material", "none")]),
         )
         .unwrap();
-        v.change_state(&pc(), "Empty.txt", Action::Release).unwrap();
+        release(v, &pc(), "Empty.txt").unwrap();
         v.move_to(&pc(), "Empty.txt", "Notes").unwrap();
         relocate(v, &[("Empty.txt", "Blank.txt", "Notes")], &[]).unwrap();
         v.check_out(&laptop(), "Part.SLDPRT").unwrap();
@@ -764,7 +764,7 @@ fn renaming_updates_what_uses_a_file_and_keeps_its_history() {
     let outer = uses(&[("Top.SLDASM", None, 1)]);
     v.add(&pc(), "Outer.SLDASM", &b"outer"[..], &outer).unwrap();
     for name in ["Part.SLDPRT", "Sub.SLDASM", "Top.SLDASM"] {
-        v.change_state(&pc(), name, Action::Release).unwrap();
+        release(v, &pc(), name).unwrap();
     }
     let uid = v.file("Part.SLDPRT").unwrap().uid;
     let users: Vec<_> = v.users("Part.SLDPRT").unwrap();
@@ -807,8 +807,7 @@ fn renaming_updates_what_uses_a_file_and_keeps_its_history() {
 
     // What didn't use the part directly needs no new version, and can still be released.
     assert_eq!(v.file("Outer.SLDASM").unwrap().latest_version, 1);
-    v.change_state(&pc(), "Outer.SLDASM", Action::Release)
-        .unwrap();
+    release(v, &pc(), "Outer.SLDASM").unwrap();
 
     // Old versions still come with the names that their content asks for.
     let sorted = |name, number| {
@@ -976,16 +975,44 @@ fn deleted_assemblies_are_updated_too() {
     assert_eq!(names(v, "A.SLDASM", 2), ["A.SLDASM", "Q.SLDPRT"]);
 }
 
+/// Checks or finishes a file, with what that asks for.
+fn sign(
+    vault: &Vault,
+    actor: &Actor,
+    name: &str,
+    step: &str,
+    key: &'static str,
+) -> vault::Result<FileInfo> {
+    let values = [
+        (format!("{step} By"), "ab".to_owned()),
+        (format!("{step} Date"), "2026-01-02".to_owned()),
+    ];
+    let said = vault::Said {
+        comment: None,
+        values: values.into(),
+    };
+    vault.transition(actor, name, vault::Which::Key(key), &said)
+}
+
+/// Releases a file that is in work, which takes checking and approving first.
+fn release(vault: &Vault, actor: &Actor, name: &str) -> vault::Result<FileInfo> {
+    sign(vault, actor, name, "Checked", "check")?;
+    sign(vault, actor, name, "Approved", "approve")?;
+    vault.change_state(actor, name, Action::Release)
+}
+
 /// Takes a new file to a state, using only allowed moves.
 fn file_in(vault: &Vault, name: &str, state: State) {
     vault
         .add(&pc(), name, name.as_bytes(), &comment(""))
         .unwrap();
+    if state != State::InWork {
+        release(vault, &pc(), name).unwrap();
+    }
     let moves: &[Action] = match state {
-        State::InWork => &[],
-        State::Released => &[Action::Release],
-        State::MinorEdit => &[Action::Release, Action::MinorEdit],
-        State::Obsolete => &[Action::Release, Action::Retire],
+        State::InWork | State::Released => &[],
+        State::MinorEdit => &[Action::MinorEdit],
+        State::Obsolete => &[Action::Retire],
     };
     for &action in moves {
         vault.change_state(&pc(), name, action).unwrap();
@@ -1004,7 +1031,6 @@ fn only_the_charted_moves_are_possible() {
             file_in(v, &name, state);
             let before = (v.file(&name).unwrap(), v.revisions(&name).unwrap());
             let expected = match (state, action) {
-                (State::InWork, Action::Release) => Some((State::Released, 0)),
                 (State::Released, Action::NewRevision) => Some((State::InWork, 0)),
                 (State::Released, Action::MinorEdit) => Some((State::MinorEdit, 0)),
                 (State::Released, Action::Retire) => Some((State::Obsolete, 0)),
@@ -1012,11 +1038,25 @@ fn only_the_charted_moves_are_possible() {
                 (State::Obsolete, Action::Reinstate) => Some((State::Released, 0)),
                 _ => None,
             };
-            match (expected, v.change_state(&pc(), &name, action)) {
+            let result = if (state, action) == (State::MinorEdit, Action::FinishMinorEdit) {
+                sign(v, &pc(), &name, "Checked", "finish-minor-edit")
+            } else {
+                v.change_state(&pc(), &name, action)
+            };
+            match (expected, result) {
                 (Some((to, revision)), Ok(file)) => {
                     assert_eq!((file.state, file.revision), (to, Some(revision)), "{name}");
                 }
-                (None, Err(Error::NotAllowed { .. })) => {
+                (None, Err(e)) => {
+                    // From In Work a release has to be told what comes first.
+                    let first = (state, action) == (State::InWork, Action::Release);
+                    match e {
+                        Error::Conflict(why) if first => {
+                            assert!(why.contains("checked and approved first"), "{why}");
+                        }
+                        Error::NotAllowed { .. } if !first => {}
+                        e => panic!("{name}: {e}"),
+                    }
                     let after = (v.file(&name).unwrap(), v.revisions(&name).unwrap());
                     assert_eq!(after, before, "{name}");
                 }
@@ -1041,6 +1081,8 @@ fn release_minor_edit_and_new_revision_number_correctly() {
     let f = fixture();
     let v = &f.vault;
     let act = |action| v.change_state(&pc(), "P.SLDPRT", action);
+    let release = || release(v, &pc(), "P.SLDPRT").unwrap().revision;
+    let finish = || sign(v, &pc(), "P.SLDPRT", "Checked", "finish-minor-edit").unwrap();
     let edit = |content: &[u8]| {
         v.check_out(&pc(), "P.SLDPRT").unwrap();
         // Nothing moves while the file is out, or the release would miss the edit.
@@ -1052,13 +1094,13 @@ fn release_minor_edit_and_new_revision_number_correctly() {
     };
     v.add(&pc(), "P.SLDPRT", &b"1"[..], &comment("")).unwrap();
     edit(b"2");
-    assert_eq!(act(Action::Release).unwrap().revision, Some(0));
+    assert_eq!(release(), Some(0));
     act(Action::MinorEdit).unwrap();
     edit(b"3");
-    assert_eq!(act(Action::FinishMinorEdit).unwrap().revision, Some(0));
+    assert_eq!(finish().revision, Some(0));
     act(Action::NewRevision).unwrap();
     edit(b"4");
-    assert_eq!(act(Action::Release).unwrap().revision, Some(1));
+    assert_eq!(release(), Some(1));
     act(Action::Retire).unwrap();
     assert_eq!(act(Action::Reinstate).unwrap().revision, Some(1));
 
@@ -1081,6 +1123,11 @@ fn an_assembly_is_only_released_on_released_parts() {
     let f = fixture();
     let v = &f.vault;
     let act = |name, action| v.change_state(&pc(), name, action);
+    let release = |name| release(v, &pc(), name);
+    let approve = || {
+        sign(v, &pc(), "A.SLDASM", "Checked", "check").unwrap();
+        sign(v, &pc(), "A.SLDASM", "Approved", "approve").unwrap();
+    };
     let refused = |reason: &str| match act("A.SLDASM", Action::Release) {
         Err(Error::NotReady { problems, .. }) => {
             assert!(problems.iter().any(|p| p.contains(reason)), "{problems:?}");
@@ -1093,25 +1140,34 @@ fn an_assembly_is_only_released_on_released_parts() {
     let parts = uses(&[("P.SLDPRT", None, 1), ("Q.SLDPRT", None, 1)]);
     v.add(&pc(), "A.SLDASM", &b"a"[..], &parts).unwrap();
 
+    approve();
     assert_eq!(refused("P.SLDPRT is In Work"), 2);
-    act("Q.SLDPRT", Action::Release).unwrap();
+    release("Q.SLDPRT").unwrap();
     assert_eq!(refused("P.SLDPRT is In Work"), 1);
     // Releasing a newer version than the one the assembly was built from isn't enough.
     v.check_out(&pc(), "P.SLDPRT").unwrap();
     v.check_in(&pc(), "P.SLDPRT", &b"p2"[..], &comment(""))
         .unwrap();
-    act("P.SLDPRT", Action::Release).unwrap();
+    release("P.SLDPRT").unwrap();
     assert_eq!(
         refused("version 1 of P.SLDPRT, which was never released"),
         1
     );
-    assert_eq!(v.file("A.SLDASM").unwrap().state, State::InWork);
+    // Nothing moved. It has to be sent back to be changed.
+    assert_eq!(v.file("A.SLDASM").unwrap().state_key, "approved");
+    let back = vault::Said {
+        comment: Some("rebuilt".into()),
+        ..Default::default()
+    };
+    v.transition(&pc(), "A.SLDASM", vault::Which::Key("approve-back"), &back)
+        .unwrap();
 
     v.check_out(&pc(), "A.SLDASM").unwrap();
     v.check_in(&pc(), "A.SLDASM", &b"a"[..], &parts).unwrap();
     act("P.SLDPRT", Action::MinorEdit).unwrap();
+    approve();
     refused("P.SLDPRT is Minor Edit");
-    act("P.SLDPRT", Action::FinishMinorEdit).unwrap();
+    sign(v, &pc(), "P.SLDPRT", "Checked", "finish-minor-edit").unwrap();
     assert_eq!(act("A.SLDASM", Action::Release).unwrap().revision, Some(0));
 }
 
@@ -1222,7 +1278,7 @@ fn folders_are_only_for_browsing() {
         v.move_to(&pc(), "b", r"projects\Frame").unwrap(),
         "Projects/Frame"
     );
-    v.change_state(&pc(), "c", Action::Release).unwrap();
+    release(v, &pc(), "c").unwrap();
     assert_eq!(
         v.move_to(&pc(), "c", "PROJECTS/bracket").unwrap(),
         "Projects/Bracket"

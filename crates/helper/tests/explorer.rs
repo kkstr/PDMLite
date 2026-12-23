@@ -667,6 +667,23 @@ fn a_folder_made_in_explorer_stays_also_when_empty() {
     assert!(made.iter().all(|f| f.is_dir()));
 }
 
+/// What has to come before a file in work can be released.
+fn check_and_approve(vault: &Vault, actor: &Actor, name: &str) {
+    for (step, key) in [("Checked", "check"), ("Approved", "approve")] {
+        let values = [
+            (format!("{step} By"), "ab".to_owned()),
+            (format!("{step} Date"), "2026-01-02".to_owned()),
+        ];
+        let said = vault::Said {
+            comment: None,
+            values: values.into(),
+        };
+        vault
+            .transition(actor, name, vault::Which::Key(key), &said)
+            .unwrap();
+    }
+}
+
 #[test]
 fn checking_in_a_new_file_puts_it_in_the_same_folder() {
     let mut s = Setup::new("new");
@@ -685,6 +702,7 @@ fn checking_in_a_new_file_puts_it_in_the_same_folder() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(s.vault().file("Note.txt").unwrap().folder, "Jigs/Drill");
+    check_and_approve(&s.vault(), &s.actor("PC"), "Note.txt");
     s.vault()
         .change_state(&s.actor("PC"), "Note.txt", Action::Release)
         .unwrap();

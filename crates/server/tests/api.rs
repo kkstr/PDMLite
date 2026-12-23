@@ -74,6 +74,7 @@ impl Server {
         let auth = format!("Bearer {key}");
         let mut response = match method {
             "GET" => agent.get(url).header("Authorization", auth).call(),
+            "PUT" => agent.put(url).header("Authorization", auth).send(body),
             _ => agent.post(url).header("Authorization", auth).send(body),
         }
         .unwrap();
@@ -414,6 +415,14 @@ fn a_damaged_file_is_never_a_complete_download() {
     assert!(!get());
 }
 
+/// The values that checking or approving asks for.
+fn signed(step: &str) -> Value {
+    let mut values = serde_json::Map::new();
+    values.insert(format!("{step} By"), json!("ab"));
+    values.insert(format!("{step} Date"), json!("2026-01-02"));
+    values.into()
+}
+
 #[test]
 fn workflow_and_cards_work_over_the_network() {
     let s = start();
@@ -431,10 +440,28 @@ fn workflow_and_cards_work_over_the_network() {
             file["state"].as_str().unwrap_or_default().to_owned(),
         )
     };
+    // It has to be checked and approved first.
+    assert_eq!(state("release").0, 409);
+    for (key, step) in [("check", "Checked"), ("approve", "Approved")] {
+        let (_, usable) = s.json("GET", "/files/P.SLDPRT/transitions", b"");
+        let usable = usable.as_array().unwrap();
+        let id = usable.iter().find(|t| t["key"] == key).unwrap()["id"].clone();
+        let body = json!({"transition": id, "values": signed(step)}).to_string();
+        let (status, file) = s.json("POST", "/files/P.SLDPRT/transition", body.as_bytes());
+        assert_eq!(status, 200, "{file}");
+        // A program from before these states takes them for Released.
+        assert_eq!(
+            (&file["state"], &file["state_key"]),
+            (&json!("released"), &json!(step.to_lowercase()))
+        );
+    }
     assert_eq!(state("release"), (200, "released".into()));
     assert_eq!(state("release").0, 409);
     assert_eq!(state("minor-edit"), (200, "minor_edit".into()));
-    assert_eq!(state("finish-minor-edit"), (200, "released".into()));
+    assert_eq!(state("finish-minor-edit").0, 400);
+    let body = json!({"values": signed("Checked")}).to_string();
+    let (status, file) = s.json("POST", "/files/P.SLDPRT/finish-minor-edit", body.as_bytes());
+    assert_eq!((status, &file["state"]), (200, &json!("released")));
     assert_eq!(state("retire"), (200, "obsolete".into()));
     assert_eq!(state("reinstate"), (200, "released".into()));
     assert_eq!(state("new-revision"), (200, "in_work".into()));
@@ -701,4 +728,118 @@ fn health_says_when_nothing_can_be_stored() {
         body.contains("can't store") && !body.contains("incoming"),
         "{body}"
     );
+}
+
+/// A program from before these states is told that such a file is released. Whatever it then
+/// offers on it is refused, with a message that names the real state. These are its requests.
+#[test]
+fn an_older_program_is_refused_by_name_on_a_checked_or_approved_file() {
+    let s = start();
+    let header = json!({"checksum": sum(b"p")});
+    s.json("POST", "/files/P.SLDPRT/add", &upload(header, b"p"));
+    for (key, step, name) in [
+        ("check", "Checked", "Checked"),
+        ("approve", "Approved", "Approved"),
+    ] {
+        let (_, usable) = s.json("GET", "/files/P.SLDPRT/transitions", b"");
+        let usable = usable.as_array().unwrap();
+        let id = usable.iter().find(|t| t["key"] == key).unwrap()["id"].clone();
+        let body = json!({"transition": id, "values": signed(step)}).to_string();
+        let (status, reply) = s.json("POST", "/files/P.SLDPRT/transition", body.as_bytes());
+        assert_eq!(status, 200, "{reply}");
+
+        let (_, file) = s.json("GET", "/files/P.SLDPRT", b"");
+        assert_eq!(file["state"], "released");
+        for request in ["new-revision", "minor-edit", "retire", "check-out"] {
+            let (status, reply) = s.json("POST", &format!("/files/P.SLDPRT/{request}"), b"");
+            assert_eq!(status, 409, "{request}: {reply}");
+            let error = reply["error"].as_str().unwrap();
+            assert!(error.contains(name), "{request}: {error}");
+            assert!(!error.contains("Released"), "{request}: {error}");
+        }
+        let (_, after) = s.json("GET", "/files/P.SLDPRT", b"");
+        assert_eq!(after, file);
+    }
+}
+
+#[test]
+fn a_release_can_bring_new_content_over_the_network() {
+    let s = start();
+    s.json(
+        "POST",
+        "/files/P.SLDPRT/add",
+        &upload(json!({"checksum": sum(b"p")}), b"p"),
+    );
+    let mut release = Value::Null;
+    for (key, step) in [("check", "Checked"), ("approve", "Approved")] {
+        let (_, usable) = s.json("GET", "/files/P.SLDPRT/transitions", b"");
+        let usable = usable.as_array().unwrap();
+        let id = usable.iter().find(|t| t["key"] == key).unwrap()["id"].clone();
+        let body = json!({"transition": id, "values": signed(step)}).to_string();
+        s.json("POST", "/files/P.SLDPRT/transition", body.as_bytes());
+        let (_, usable) = s.json("GET", "/files/P.SLDPRT/transitions", b"");
+        let usable = usable.as_array().unwrap();
+        if let Some(found) = usable.iter().find(|t| t["key"] == "release") {
+            release = found["id"].clone();
+        }
+    }
+    let header = json!({"transition": release, "files": ["P.SLDPRT"], "updates": [{
+        "name": "P.SLDPRT", "version": 1, "checksum": sum(b"signed"), "size": 6,
+        "written": {"Checked By": "AB", "Revision": "0"},
+        "configurations": {"Default": {}}, "active_configuration": "Default",
+    }]});
+    let path = "/transition-with-content";
+    let (status, reply) = s.json("POST", path, &upload(header.clone(), b"forged"));
+    assert_eq!(status, 400, "{reply}");
+    let (status, files) = s.json("POST", path, &upload(header, b"signed"));
+    assert_eq!(status, 200, "{files}");
+    assert_eq!(
+        (&files[0]["state"], &files[0]["latest_version"]),
+        (&json!("released"), &json!(2))
+    );
+}
+
+#[test]
+fn a_job_is_taken_done_and_fetched_over_the_network() {
+    let s = start();
+    let (_, mut workflow) = s.json("GET", "/workflow", b"");
+    for transition in workflow["transitions"].as_array_mut().unwrap() {
+        if transition["key"] == "check" {
+            transition["actions"] = json!([{"name": "STEP", "kind": "step"}]);
+        }
+    }
+    let input = serde_json::from_value(workflow).unwrap();
+    s.vault().set_workflow(&actor("PC"), &input).unwrap();
+    let header = json!({"checksum": sum(b"p")});
+    s.json("POST", "/files/P.SLDPRT/add", &upload(header, b"p"));
+    let (_, usable) = s.json("GET", "/files/P.SLDPRT/transitions", b"");
+    let id = usable[0]["id"].clone();
+    let body = json!({"transition": id, "values": signed("Checked")}).to_string();
+    s.json("POST", "/files/P.SLDPRT/transition", body.as_bytes());
+
+    let (_, jobs) = s.json("GET", "/jobs?state=waiting", b"");
+    assert_eq!(jobs[0]["action"]["kind"], "step", "{jobs}");
+    let job = jobs[0]["id"].as_i64().unwrap();
+    let (status, taken) = s.json("POST", &format!("/jobs/{job}/take"), b"");
+    assert_eq!(
+        (status, &taken["state"]),
+        (200, &json!("running")),
+        "{taken}"
+    );
+    let renew = format!("/jobs/{job}/renew");
+    let (status, renewed) = s.json("POST", &renew, b"");
+    assert_eq!(
+        (status, &renewed["attempts"]),
+        (200, &json!(1)),
+        "{renewed}"
+    );
+    let header = json!({"name": "P_R0.step", "checksum": sum(b"solid")});
+    let done = format!("/jobs/{job}/done");
+    let (status, export) = s.json("POST", &done, &upload(header, b"solid"));
+    assert_eq!(status, 200, "{export}");
+    let (_, exports) = s.json("GET", "/files/P.SLDPRT/exports", b"");
+    assert_eq!(exports[0]["name"], "P_R0.step");
+    let path = format!("/api/v1/exports/{}/content", export["id"]);
+    let (status, content) = s.send(&s.key, "GET", &path, b"");
+    assert_eq!((status, content.as_slice()), (200, &b"solid"[..]));
 }

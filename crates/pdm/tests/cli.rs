@@ -211,6 +211,14 @@ fn an_old_assembly_can_be_fetched_whole() {
     ok(dir, &["recover", "A.SLDASM"]);
 }
 
+fn checked_and_approved(dir: &Path, name: &str) {
+    ok(dir, &["check", name, "--initials", "ab"]);
+    ok(
+        dir,
+        &["approve", name, "--initials", "cd", "--date", "2026-01-02"],
+    );
+}
+
 #[test]
 fn a_part_goes_through_the_workflow() {
     let temp = TempDir::new().unwrap();
@@ -228,23 +236,30 @@ fn a_part_goes_through_the_workflow() {
             "Description=a = b",
         ],
     );
+    refused(dir, &["release", "P.SLDPRT"], "checked and approved first");
+    ok(dir, &["check", "P.SLDPRT", "--initials", "ab"]);
+    ok(dir, &["send-back", "P.SLDPRT", "-m", "wrong hole"]);
+    checked_and_approved(dir, "P.SLDPRT");
     assert_eq!(
         ok(dir, &["release", "P.SLDPRT"]).trim(),
         "P.SLDPRT is now Released, revision 0"
     );
     refused(dir, &["checkout", "P.SLDPRT"], "Released");
-    refused(dir, &["finish-minor-edit", "P.SLDPRT"], "isn't possible");
+    let finish = ["finish-minor-edit", "P.SLDPRT", "--initials", "ab"];
+    refused(dir, &finish, "isn't possible");
     let card = ok(dir, &["card", "P.SLDPRT"]);
     for (field, value) in [
         ("Part Number", "P-00001"),
         ("Material", "S355"),
         ("Description", "a = b"),
-        ("Checked By", "k"),
+        ("Checked By", "AB"),
+        ("Approved By", "CD"),
     ] {
         let line = card.lines().find(|line| line.starts_with(field)).unwrap();
         assert!(line.ends_with(value), "{line}");
     }
     ok(dir, &["new-revision", "P.SLDPRT"]);
+    checked_and_approved(dir, "P.SLDPRT");
     ok(dir, &["release", "P.SLDPRT"]);
     assert_eq!(ok(dir, &["revisions", "P.SLDPRT"]).lines().count(), 2);
     ok(dir, &["move", "P.SLDPRT", "Projects/Bracket"]);
@@ -347,6 +362,7 @@ fn an_administrator_can_be_got_back_on_the_server() {
             full_name: String::new(),
             password: password.clone(),
             groups: groups.to_vec(),
+            initials: String::new(),
         };
         vault.add_user(&actor, &user("boss", &[1])).unwrap();
         let other = vault.add_user(&actor, &user("other", &[2])).unwrap();
