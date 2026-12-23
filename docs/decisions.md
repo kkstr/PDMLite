@@ -20,10 +20,11 @@ treated as agreed.
 | 2026-12-22 | The vault has folders, for browsing only. | File names stay unique across the whole vault. |
 | 2026-12-22 | Renaming waits for the SOLIDWORKS add-in. | Assemblies store their parts' file names, so SOLIDWORKS has to update them. See [next steps](next-steps.md#renaming-needs-solidworks). |
 | 2026-12-23 | Backups can wait, but there must be a way to connect them. | The server installs without them. `install.sh --backups FOLDER` turns them on later. Until then the vault is the only copy, so k keeps copies of any CAD file that matters. |
+| 2026-12-23 | The Dell and the Raspberry Pi each get their own repository, VaultServer and VaultAssist. | They hold the set-up and restore steps of those machines. Keeping the Rust server code here is Claude's proposal. |
 | 2026-12-23 | The vault must be usable from Windows File Explorer, the way SOLIDWORKS PDM is. | The vault folder lists every file, downloads one when it is opened, and has the vault actions on the right-click menu. It sits under This PC, where a network drive would. |
 | 2026-12-23 | The add-in's interface should be like SOLIDWORKS PDM's. | A panel with the assembly's files, their versions and states, a toolbar tab, and dialogs that list every file they touch. |
 | 2026-12-23 | Renaming and moving update the assemblies that use the file, and keep references and history. | Done from SOLIDWORKS or File Explorer, because SOLIDWORKS has to change the paths inside the files. |
-| 2026-12-23 | The Dell OptiPlex 5000 SFF and the TP-Link 16-port switch are bought. | The 5000 SFF replaces the planned OptiPlex 3070 Micro. Its processor, memory and drives aren't recorded yet. |
+| 2026-12-23 | The Dell OptiPlex 5000 SFF and the TP-Link 16-port switch are bought. | The 5000 SFF replaces the planned OptiPlex 3070 Micro. VaultServer records 16 GB of memory and one 256 GB drive; the processor isn't recorded. |
 
 ## Found out by testing
 

@@ -86,7 +86,7 @@ The Dell lies flat and is about 93 mm high, so it takes 3U. Keep two rack units 
 ## How the vault connects to the rest of the home setup
 
 The Dell also runs k's automation and AI agents, which k has decided, and the Windows PC sleeps until it is needed. The vault only meets the rest at
-the two arrows into it. The read-only key is a proposal.
+the arrows into it. The read-only key is a proposal.
 
 ```mermaid
 flowchart LR
@@ -100,8 +100,15 @@ flowchart LR
     end
     AUTO -->|"Wake-on-LAN, then jobs"| WORK
     CLIENT <-->|"check-in, check-out"| VAULT
+    subgraph WATCH["Raspberry Pi, always on"]
+        KUMA["Uptime Kuma"]
+    end
+    KUMA -->|"is it up?"| VAULT
+    KUMA -->|"email alerts"| K["k"]
 ```
 
+- **Watching:** the Pi already checks from outside and emails k. It can watch the vault once PDMLite is on the Dell. Nothing depends
+  on it.
 - **Memory:** 16 GB should be enough to start, though that is an estimate. Claude Code asks for
   [4 GB or more](https://code.claude.com/docs/en/setup) and n8n for
   [320 MB to 2 GB](https://docs.n8n.io/deploy/host-n8n/deploy-as-an-oem-integration/prerequisites). The Dell takes

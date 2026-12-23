@@ -24,6 +24,31 @@ The add-in is C# 5, built by the compiler in Windows. After changing it, close S
 
 The core must work on Linux, where it will be deployed. GitHub Actions runs these on Linux for each pull request.
 
+## Where this fits
+
+PDMLite is the product, and one of three repositories. [VaultServer](https://github.com/kkstr/VaultServer) describes the Dell that
+will run the server, and [VaultAssist](https://github.com/kkstr/VaultAssist) the Raspberry Pi that watches it. How they all work
+together is in VaultServer's `docs/ecosystem.md`. On the main PC, a copy of it is the `CLAUDE.md` in the folder above this one.
+
+- **What belongs here:** anything that someone else installing PDMLite would need. Addresses, set-up and services of k's own
+  machines go in the other two.
+- **This repository runs on two machines:** `vault`, `server`, `pdm` and `deploy/` on the Dell, and `helper`, `working` and `addin/`
+  on the main PC. A change to the API touches both, so change and test both sides together.
+- **The others rely on** `deploy/install.sh` and its options, `/etc/pdmlite.conf`, port 7300, `/health` answering without a key,
+  read-only keys and the backup jobs. When you change one of these, say in the pull request what has to change there.
+
+## What to build next
+
+`docs/next-steps.md` has the details. This is the suggested order, not k's decision:
+
+1. k tries the add-in's panel and menu, the Explorer folder and renaming, on copies. Fix what turns up.
+2. Install on the Dell with a throwaway vault. The steps are in VaultServer, and faults in the installer are fixed here. Check that the
+   server comes back after a restart when it listens on the Tailscale address, because its service doesn't wait for Tailscale.
+3. Move the vault from WSL to the Dell by backup and restore.
+4. Connect backups, once k says so.
+5. Try nested assemblies, several configurations, virtual components and Toolbox parts.
+6. Give AI agents a read-only way in, through the API. Start with what the API already offers.
+
 ## Read first
 
 - @docs/decisions.md: what k has decided and what is still open.
