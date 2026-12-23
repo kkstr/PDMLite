@@ -95,7 +95,11 @@ pub fn app(vault: PathBuf) -> Router {
             "/style.css",
             get(|| page("text/css", include_str!("../web/style.css"))),
         )
-        .route("/health", get(health))
+        .route("/health", {
+            // Needs no key, so what it writes must not depend on how often it is asked.
+            let stored = Arc::new(Mutex::new(None));
+            get(move |State(root): State<Root>| health(stored, root))
+        })
         .nest("/api/v1", api)
         .with_state(root)
 }
@@ -344,8 +348,38 @@ async fn page(kind: &str, content: &'static str) -> impl IntoResponse {
     (headers, content)
 }
 
-async fn health(State(root): State<Root>) -> Result<&'static str, Failure> {
-    with_vault(root, |_| Ok("ok")).await
+/// How long one look at whether files can be stored is believed.
+const PROBE_EVERY: Duration = Duration::from_secs(60);
+
+async fn health(
+    last: Arc<Mutex<Option<(Instant, bool)>>>,
+    root: Root,
+) -> Result<&'static str, Failure> {
+    let mut last = last.lock_owned().await;
+    with_vault(root, move |vault| {
+        let stores = match *last {
+            Some((at, stores)) if at.elapsed() < PROBE_EVERY => stores,
+            _ => {
+                let probe = vault.check_can_store();
+                if let Err(e) = &probe {
+                    eprintln!("the vault can't store anything: {e}");
+                }
+                let stores = probe.is_ok();
+                *last = Some((Instant::now(), stores));
+                stores
+            }
+        };
+        if stores {
+            Ok("ok")
+        } else {
+            // Said without paths, because anyone can ask.
+            Err(Failure(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the vault can't store anything".into(),
+            ))
+        }
+    })
+    .await
 }
 
 /// Backups and damage checks that need attention. Empty when all is well.

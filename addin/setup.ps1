@@ -3,12 +3,14 @@
 param(
     [switch]$Uninstall,
     # Only needed if SOLIDWORKS is not found: the folder that contains SLDWORKS.exe.
-    [string]$SolidWorksFolder
+    [string]$SolidWorksFolder,
+    # For test\setup.ps1 only: installs into this folder, without touching Windows or SOLIDWORKS.
+    [string]$TestTarget
 )
 $ErrorActionPreference = 'Stop'
 
 $guid = '{3E1D6F0B-94C7-4E0A-8B52-7F6A2C9D1E58}'   # the same as AddinGuid in Addin.cs
-$target = Join-Path $env:ProgramFiles 'PDMLite'
+$target = if ($TestTarget) { $TestTarget } else { Join-Path $env:ProgramFiles 'PDMLite' }
 $dll = Join-Path $target 'PdmLite.dll'
 $explorer = Join-Path $target 'pdm-explorer.exe'
 $addinKey = "HKLM:\SOFTWARE\SolidWorks\Addins\$guid"
@@ -29,17 +31,19 @@ function Remove-Addin {
     # Only the copy that was installed. It is safe to stop at any moment.
     Get-Process pdm-explorer -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $explorer } |
         ForEach-Object { $_ | Stop-Process -Force; $_.WaitForExit() }
-    if (Test-Path $dll) { & $regasm $dll /unregister /nologo /silent }
-    if (Test-Path $addinKey) { Remove-Item $addinKey -Recurse }
+    if (-not $TestTarget) {
+        if (Test-Path $dll) { & $regasm $dll /unregister /nologo /silent }
+        if (Test-Path $addinKey) { Remove-Item $addinKey -Recurse }
+    }
     if (Test-Path $target) { Remove-Item $target -Recurse }
 }
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $admin = [Security.Principal.WindowsBuiltInRole]::Administrator
-if (-not ([Security.Principal.WindowsPrincipal]$identity).IsInRole($admin)) {
+if (-not $TestTarget -and -not ([Security.Principal.WindowsPrincipal]$identity).IsInRole($admin)) {
     throw 'Administrator rights are needed. Right-click the .cmd file and choose "Run as administrator".'
 }
-if (Get-Process SLDWORKS -ErrorAction SilentlyContinue) { throw 'Close SOLIDWORKS first, then run this again.' }
+if (-not $TestTarget -and (Get-Process SLDWORKS -ErrorAction SilentlyContinue)) { throw 'Close SOLIDWORKS first, then run this again.' }
 
 if ($Uninstall) {
     if (Test-Path $explorer) {
@@ -74,21 +78,30 @@ if (-not $interop) {
 }
 Write-Host "Using SOLIDWORKS files from $interop"
 
-Remove-Addin
-New-Item $target -ItemType Directory | Out-Null
-Copy-Item $built $target
-$references = 'sldworks', 'swconst', 'swpublished' | ForEach-Object {
-    Copy-Item (Join-Path $interop "SolidWorks.Interop.$_.dll") $target
-    '/reference:' + (Join-Path $target "SolidWorks.Interop.$_.dll")
-}
-$sources = Get-ChildItem (Join-Path $PSScriptRoot '*.cs') | ForEach-Object { $_.FullName }
-$menuSources = 'Helper.cs', 'CadFile.cs', 'VaultActions.cs', 'Relocator.cs', 'FileTree.cs', 'FileStatus.cs', 'Icons.cs', 'Theme.cs', 'Windows.cs', 'Menu.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+# Everything is built aside first, so that a failure leaves the installed add-in as it is.
+$staging = Join-Path ([IO.Path]::GetTempPath()) ('pdmlite-setup-' + [Guid]::NewGuid().ToString('N'))
+New-Item $staging -ItemType Directory | Out-Null
+try {
+    Copy-Item $built $staging
+    $references = 'sldworks', 'swconst', 'swpublished' | ForEach-Object {
+        Copy-Item (Join-Path $interop "SolidWorks.Interop.$_.dll") $staging
+        '/reference:' + (Join-Path $staging "SolidWorks.Interop.$_.dll")
+    }
+    $sources = Get-ChildItem (Join-Path $PSScriptRoot '*.cs') | ForEach-Object { $_.FullName }
+    $menuSources = 'Helper.cs', 'CadFile.cs', 'VaultActions.cs', 'Relocator.cs', 'FileTree.cs', 'FileStatus.cs', 'Icons.cs', 'Theme.cs', 'Windows.cs', 'Menu.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
 
-$references += 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Web.Extensions.dll' | ForEach-Object { "/reference:$_" }
-& (Join-Path $net 'csc.exe') /nologo /target:library /platform:x64 "/out:$dll" $references $sources
-if ($LASTEXITCODE -ne 0) { throw 'The add-in did not build. Copy the text above into the chat with Claude.' }
-& (Join-Path $net 'csc.exe') /nologo /target:winexe /platform:x64 "/out:$(Join-Path $target 'PdmLite.Menu.exe')" $references $menuSources
-if ($LASTEXITCODE -ne 0) { throw 'The Explorer menu did not build. Copy the text above into the chat with Claude.' }
+    $references += 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Web.Extensions.dll' | ForEach-Object { "/reference:$_" }
+    & (Join-Path $net 'csc.exe') /nologo /target:library /platform:x64 "/out:$(Join-Path $staging 'PdmLite.dll')" $references $sources
+    if ($LASTEXITCODE -ne 0) { throw 'The add-in did not build. Copy the text above into the chat with Claude.' }
+    & (Join-Path $net 'csc.exe') /nologo /target:winexe /platform:x64 "/out:$(Join-Path $staging 'PdmLite.Menu.exe')" $references $menuSources
+    if ($LASTEXITCODE -ne 0) { throw 'The Explorer menu did not build. Copy the text above into the chat with Claude.' }
+
+    Remove-Addin
+    New-Item $target -ItemType Directory | Out-Null
+    Copy-Item (Join-Path $staging '*') $target
+}
+finally { Remove-Item $staging -Recurse -Force -ErrorAction SilentlyContinue }
+if ($TestTarget) { return }
 
 # RegAsm warns that the add-in is unsigned. That is expected, because it was built on this PC.
 & $regasm $dll /codebase /nologo /silent

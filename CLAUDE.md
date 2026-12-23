@@ -24,7 +24,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 ```
 
-- The core must work on Linux, where it will be deployed. For each pull request GitHub Actions checks it on Linux, runs
+- The core must work on Linux, where it is deployed. For each pull request GitHub Actions checks it on Linux, runs
   Clippy and the helper's tests on Windows, and runs `deploy/test.sh`.
 - **Never run `deploy/test.sh` anywhere else.** It wipes the vault.
 - The add-in is C# 5, built by the compiler in Windows. After changing it, run `cargo build`, then `addin/test/run.ps1`,

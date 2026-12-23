@@ -1,7 +1,7 @@
 # Linux server and backups
 
 Installs the vault server so that it starts by itself and checks itself for damage every week. Nightly backups are
-built in but off until you [connect them](#connect-backups). The same steps work in Ubuntu inside Windows (WSL) now and on the Dell later.
+built in but off until you [connect them](#connect-backups). The same steps work on a Linux machine of its own and in Ubuntu inside Windows (WSL).
 
 Every change is tested on a fresh Linux machine: install, connect backups, kill the server, unplug the drive, upgrade and go back, then lose the vault and
 restore it from the drive and from the cloud copy. WSL itself is not part of that test.
@@ -60,7 +60,7 @@ That turns on the nightly backup, makes the first one right away and checks it. 
 first, and the web page warns you if a backup fails or is overdue. For a single backup by hand, use
 `sudo pdmlite backup FOLDER`, with a new folder that the user `pdmlite` may create.
 
-## In WSL
+## If it runs in WSL
 
 - Windows stops Linux when nothing uses it. Run `deploy\windows-keep-alive.ps1` once in PowerShell to keep it running
   while you are signed in. This script has not been tried yet.
@@ -124,6 +124,10 @@ sudo sh -c "install -m 755 $old/pdm $old/pdm-server /usr/local/bin/"
 sudo systemctl start pdmlite
 ```
 
+As with [a restore](#restore-or-move-to-another-machine), keys revoked and passwords changed since then are undone, so set
+the password again and check `sudo pdmlite key-list`. A database from before passwords has none, and its programs have no
+`password-set`: check the keys.
+
 Don't run `install.sh` from the new version again, or it upgrades again. With backups connected, the database from before
 the upgrade is in the backup folder instead, and you [restore](#restore-or-move-to-another-machine) it with the old
 programs, built from the old commit.
@@ -136,10 +140,16 @@ On a new machine, install first. Then:
 sudo systemctl stop pdmlite
 sudo mv /var/lib/pdmlite/vault /var/lib/pdmlite/vault-old
 sudo pdmlite restore /mnt/d/pdmlite-backups/pdmlite-2026-12-23T023000123Z
+sudo pdmlite password-set NAME    # see below
+sudo pdmlite key-list
 sudo systemctl start pdmlite
 ```
 
-The password, keys and check-outs come along with the vault. Delete `vault-old` once you have seen that everything is there. To restore from
+The password, keys and check-outs come along with the vault.
+
+**An old database brings back old ways in.** A key revoked after the backup was made works again, and so does the password
+from that time. Before the server is started, set a new password, which also ends every sign-in, and look through `key-list`:
+revoke with `sudo pdmlite key-revoke NAME` any key made with `key-add` that shouldn't be there. Sign in again on each computer. Delete `vault-old` once you have seen that everything is there. To restore from
 the cloud, first run `restic restore latest --target FOLDER`, then restore from that folder.
 
 ## Reaching it from another computer

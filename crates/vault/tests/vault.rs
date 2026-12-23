@@ -1477,3 +1477,27 @@ fn a_backup_keeps_the_account() {
     assert!(works(&v, &key));
     v.sign_in("k", &password, "LAPTOP", true).unwrap();
 }
+
+/// Why the restore guide says to set a new password and look through the keys.
+#[test]
+fn a_restore_brings_back_old_ways_in_until_they_are_ended() {
+    let f = fixture();
+    let (old, new) = (a_password(), a_password());
+    f.vault.set_password("k", &old).unwrap();
+    let signed = f.vault.sign_in("k", &old, "LAPTOP", true).unwrap().key;
+    let by_hand = f.vault.add_key(&pc(), true).unwrap();
+    f.vault.back_up(&f.path("backup")).unwrap();
+    f.vault.set_password("k", &new).unwrap();
+    f.vault.revoke_key("PC").unwrap();
+
+    Vault::restore(&f.path("backup"), &f.path("restored")).unwrap();
+    let v = Vault::open(&f.path("restored")).unwrap();
+    assert!(works(&v, &signed) && works(&v, &by_hand));
+    v.set_password("k", &new).unwrap();
+    refused_sign_in(&v, "k", &old);
+    assert!(!works(&v, &signed));
+    // Keys made by hand have to be revoked by hand.
+    assert!(works(&v, &by_hand));
+    v.revoke_key("PC").unwrap();
+    assert!(!works(&v, &by_hand));
+}

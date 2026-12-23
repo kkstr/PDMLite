@@ -132,6 +132,24 @@ content 1 | cmp - "$work/one"
 sudo rm "$copies"
 sudo mv "$copies-aside" "$copies"
 
+step "A failure after the server was stopped starts it again"
+older_program
+# A file where a folder has to be made, well after the server is stopped.
+sudo mv /usr/local/lib/pdmlite /usr/local/lib/pdmlite-aside
+sudo touch /usr/local/lib/pdmlite
+fails sudo "$here/install.sh"
+systemctl is-active --quiet pdmlite
+content 1 | cmp - "$work/one"
+sudo rm /usr/local/lib/pdmlite
+sudo mv /usr/local/lib/pdmlite-aside /usr/local/lib/pdmlite
+
+step "A server that doesn't answer is not called installed"
+# An address this machine doesn't have.
+fails sudo "$here/install.sh" --listen 192.0.2.1:7300 >"$work/unanswered"
+fails grep -q '^Installed' "$work/unanswered"
+sudo "$here/install.sh" --listen 127.0.0.1:7300
+content 1 | cmp - "$work/one"
+
 step "Only the newest 3 copies are kept, and nothing else is touched"
 # Older names than any real copy, so they would be first in line if they counted.
 sudo -u pdmlite mkdir "$copies/mine" "$copies/upgrade-2000-01-01T000000000Z"

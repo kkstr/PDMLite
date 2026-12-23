@@ -25,7 +25,7 @@ Use copies of CAD files only until stage 2 has passed its restore test.
 ## Hardware and software architecture
 
 Each outer box is a machine or storage. The boxes inside are the software and data on it. The hosting follows k's home
-setup notes: Linux starts inside the main PC, under WSL2, and later moves to a small Dell in a rack.
+setup notes: Linux started inside the main PC, under WSL2, and now runs on a small Dell that is to go in a rack.
 
 ```mermaid
 flowchart TB
@@ -39,9 +39,9 @@ flowchart TB
         HELP -.-> DM["Later, if a key is available: Document Manager API"]
         WEB["Web browser"]
     end
-    subgraph SRV["Linux (WSL2 on the main PC first, then the Dell)"]
+    subgraph SRV["Linux (the Dell)"]
         subgraph PROG["Vault server: one Rust program"]
-            API["API: encrypted, one key per PC, made by signing in"] --> RULES["Vault rules: locks, versions, revisions, workflow, data cards, change log"]
+            API["API: plain HTTP inside Tailscale, one key per PC, made by signing in"] --> RULES["Vault rules: locks, versions, revisions, workflow, data cards, change log"]
             PAGE["Web page"] --> RULES
         end
         RULES --> DB[("SQLite: history, cards")]
@@ -59,7 +59,7 @@ flowchart TB
     AI["Later: AI agents, read-only to start"] -.-> API
 ```
 
-The PC and server talk over the home network, or Tailscale when away from home. Properties are read and
+The PC and server talk over Tailscale, which encrypts the plain HTTP between them. Properties are read and
 written through the add-in while SOLIDWORKS is open. The Document Manager API needs a key that may not be available.
 
 ## Planned server hardware
@@ -110,7 +110,7 @@ flowchart LR
 
 - **Pi-hole:** it runs on the Dell in Docker, beside the vault, and is limited to 1 CPU and 512 MB, so the rest stays free for the
   other work. It doesn't use the vault. Its set-up belongs in VaultServer.
-- **Watching:** the Pi already checks from outside and emails k. It can watch the vault once PDMLite is on the Dell. Nothing depends
+- **Watching:** the Pi already checks from outside and emails k. Now that PDMLite is on the Dell, it can watch the vault too. Nothing depends
   on it.
 - **Memory:** 16 GB should be enough to start, though that is an estimate. Claude Code asks for
   [4 GB or more](https://code.claude.com/docs/en/setup) and n8n for
