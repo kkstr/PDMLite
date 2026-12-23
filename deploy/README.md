@@ -25,8 +25,26 @@ sudo deploy/install.sh
 ```
 
 Settings from last time are kept. Before an upgrade changes anything, the database is backed up if you have
-[connected backups](#connect-backups), and otherwise [copied aside](#go-back-after-a-bad-upgrade). Make a key for each computer with
-`sudo pdmlite key-add MY-PC`. `sudo pdmlite` runs any `pdm` command on the server's vault.
+[connected backups](#connect-backups), and otherwise [copied aside](#go-back-after-a-bad-upgrade). `sudo pdmlite` runs any
+`pdm` command on the server's vault.
+
+## Sign in
+
+Set the username and password once, on the server. It asks for the password twice and doesn't show it:
+
+```bash
+sudo pdmlite password-set NAME
+```
+
+From another machine, run `ssh -t USER@SERVER sudo pdmlite password-set NAME`, where `-t` is what lets it ask. The password
+needs at least 8 characters. Then type the username and password into the add-in's settings or the web page. Each computer
+gets a key of its own and keeps that, not the password. Setting the password again ends every sign-in, so do that if you
+forget it or think someone else knows it. `sudo pdmlite key-list` shows the keys, and `sudo pdmlite key-revoke COMPUTER`
+ends one.
+
+Scripts and agents don't use the password. Give each a key: `sudo pdmlite key-add NAME`, with `--read-only` if it only looks.
+
+**The password travels as it is.** Sign in only over Tailscale or on the server itself.
 
 ## Connect backups
 
@@ -121,7 +139,7 @@ sudo pdmlite restore /mnt/d/pdmlite-backups/pdmlite-2026-12-23T023000123Z
 sudo systemctl start pdmlite
 ```
 
-Keys and check-outs come along with the vault. Delete `vault-old` once you have seen that everything is there. To restore from
+The password, keys and check-outs come along with the vault. Delete `vault-old` once you have seen that everything is there. To restore from
 the cloud, first run `restic restore latest --target FOLDER`, then restore from that folder.
 
 ## Reaching it from another computer

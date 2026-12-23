@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use ureq::http::Response;
 use ureq::{Agent, Body, SendBody, Timeout};
 use vault::{Actor, Card, FileInfo, Relocation, UsedVersion, Version};
 use working::Source;
 
+const TOO_OLD_TO_SIGN_IN: &str = "the vault server is too old to sign in with a password; upgrade it, or use a key from pdm key-add";
 const TOO_OLD: &str = "the vault server is too old to rename or move files; upgrade it first";
 /// Said when a change was sent but no proper answer came back.
 const UNSURE: &str = "the change may have been stored; refresh and look before trying again";
@@ -44,6 +45,14 @@ impl Patience {
     fn for_upload(self, bytes: u64) -> Duration {
         self.silence + Duration::from_secs(bytes / 5_000_000)
     }
+}
+
+/// What signing in gives this computer.
+#[derive(Deserialize)]
+pub struct SignedIn {
+    pub key: String,
+    pub user: String,
+    pub computer: String,
 }
 
 pub struct Client {
@@ -165,6 +174,24 @@ impl Client {
                 .with_context(|| format!("{name} is not in the vault"))?,
         )
         .context(UNSURE)
+    }
+
+    /// Gets a key with the owner's username and password. Needs no key of its own.
+    pub fn sign_in(&self, username: &str, password: &str, computer: &str) -> Result<SignedIn> {
+        let reply = self
+            .agent
+            .post(self.url("/sign-in"))
+            .config()
+            // The password is not to be sent on anywhere else.
+            .max_redirects(0)
+            .build()
+            .send_json(serde_json::json!({
+                "username": username,
+                "password": password,
+                "computer": computer,
+                "read_only": false,
+            }));
+        parse(self.check(reply)?.context(TOO_OLD_TO_SIGN_IN)?)
     }
 
     pub fn me(&self) -> Result<Actor> {

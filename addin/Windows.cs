@@ -184,32 +184,63 @@ namespace PdmLite
         {
             string server = "http://127.0.0.1:7300";
             string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "PDMLite");
+            bool connected = false;
             try
             {
                 Answer current = helper.Run("settings");
                 server = current.Text("server");
                 folder = current.Text("folder");
+                connected = true;
             }
             catch (VaultException) { } // Not set up yet, so offer the defaults.
 
-            using (Form form = NewForm("PDMLite settings", 460, 250))
+            using (Form form = NewForm("PDMLite settings", 460, 410))
             {
-                TextBox[] boxes = { new TextBox { Text = server }, new TextBox { UseSystemPasswordChar = true }, new TextBox { Text = folder } };
-                string[] labels = { "Server address", "Key for this computer (from: pdm key-add NAME)", "Vault folder on this computer, shown in File Explorer" };
+                TextBox address = new TextBox { Text = server, Dock = DockStyle.Fill };
+                TextBox username = new TextBox { Dock = DockStyle.Fill };
+                TextBox password = new TextBox { UseSystemPasswordChar = true, Dock = DockStyle.Fill };
+                CheckBox byKey = new CheckBox { Text = "Use a key instead (from: pdm key-add NAME)", AutoSize = true };
+                TextBox key = new TextBox { UseSystemPasswordChar = true, Dock = DockStyle.Fill, Enabled = false };
+                TextBox place = new TextBox { Text = folder, Dock = DockStyle.Fill };
                 TableLayoutPanel rows = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1 };
-                for (int i = 0; i < boxes.Length; i++)
+                Action<string, Control> add = delegate(string label, Control box)
                 {
-                    boxes[i].Dock = DockStyle.Fill;
-                    rows.Controls.Add(new Label { Text = labels[i], AutoSize = true });
-                    rows.Controls.Add(boxes[i]);
-                }
+                    if (label != null) rows.Controls.Add(new Label { Text = label, AutoSize = true });
+                    rows.Controls.Add(box);
+                };
+                add("Server address", address);
+                add("Username", username);
+                add("Password", password);
+                add(null, byKey);
+                add(null, key);
+                add("Vault folder on this computer, shown in File Explorer", place);
+                CheckBox sameVault = new CheckBox { Text = "A new server address leads to the same vault as before", AutoSize = true };
+                if (connected) add(null, sameVault);
+                if (connected)
+                    add(null, new Label { Text = "To change only the folder, leave the sign-in empty.", AutoSize = true });
+                byKey.CheckedChanged += delegate
+                {
+                    key.Enabled = byKey.Checked;
+                    username.Enabled = password.Enabled = !byKey.Checked;
+                };
                 form.Controls.Add(rows);
                 AddButtons(form, "Connect");
-                while (form.ShowDialog() == DialogResult.OK)
+                while (ShowForm(form) == DialogResult.OK)
                 {
                     try
                     {
-                        Answer me = helper.Send(new { server = boxes[0].Text.Trim(), key = boxes[1].Text.Trim(), folder = boxes[2].Text.Trim() }, "setup");
+                        Dictionary<string, object> request = new Dictionary<string, object>();
+                        request["same_vault"] = sameVault.Checked;
+                        request["server"] = address.Text.Trim();
+                        request["folder"] = place.Text.Trim();
+                        if (byKey.Checked) request["key"] = key.Text.Trim();
+                        else
+                        {
+                            request["username"] = username.Text.Trim();
+                            // As typed: a password may start or end with a space.
+                            request["password"] = password.Text;
+                        }
+                        Answer me = helper.Send(request, "setup");
                         Tell("Connected as " + me.Text("user") + " on " + me.Text("computer") + ".");
                         return;
                     }

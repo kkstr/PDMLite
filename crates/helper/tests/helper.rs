@@ -534,3 +534,177 @@ fn settings_are_only_saved_when_they_work() {
     assert_eq!(s.ask("PC", &["search"], "nothing")["ok"], json!([]));
     refused(&s.ask("NEW", &["search"], ""), "isn't connected");
 }
+
+/// Made as the test runs, so that no password is ever written down.
+fn a_password() -> String {
+    format!("{:?}", std::time::Instant::now())
+}
+
+impl Setup {
+    fn account(&self) -> String {
+        let password = a_password();
+        self.vault().set_password("owner", &password).unwrap();
+        password
+    }
+
+    fn settings_file(&self, computer: &str) -> String {
+        fs::read_to_string(self.dir.path().join(format!("{computer}.json"))).unwrap()
+    }
+
+    /// Runs `setup` for the computer whose settings these are, signing in under `name`.
+    fn sign_in(&self, computer: &str, password: &str, name: Option<&str>) -> Value {
+        let request = json!({"server": self.server, "folder": self.folder(computer),
+            "username": "owner", "password": password, "computer": name});
+        self.ask(computer, &["setup"], &request.to_string())
+    }
+
+    fn connected(&self, computer: &str) -> bool {
+        self.ask(computer, &["overview"], "[]")["ok"].is_array()
+    }
+}
+
+#[test]
+fn signing_in_saves_a_key_and_not_the_password() {
+    let s = start();
+    let password = s.account();
+    let reply = s.sign_in("NEW", &password, Some("NEW-PC"));
+    assert_eq!(
+        reply["ok"],
+        json!({"user": "owner", "computer": "NEW-PC"}),
+        "{reply}"
+    );
+    assert!(s.connected("NEW"));
+    let saved = s.settings_file("NEW");
+    assert!(saved.contains("pdm_") && saved.contains("NEW-PC"));
+    assert!(!saved.contains(&password) && !saved.contains("owner"));
+
+    // Without a username, password or key, the sign-in stays and only the folder changes.
+    let moved = s.dir.path().join("moved");
+    let request = json!({"server": format!("{}/", s.server), "folder": moved});
+    let reply = s.ask("NEW", &["setup"], &request.to_string());
+    assert_eq!(reply["ok"]["computer"], "NEW-PC", "{reply}");
+    assert!(moved.is_dir() && s.connected("NEW"));
+
+    // The key in use is never sent to another server.
+    let request = json!({"server": "http://127.0.0.1:1", "folder": moved});
+    refused(
+        &s.ask("NEW", &["setup"], &request.to_string()),
+        "username and password",
+    );
+    // A wrong password changes nothing.
+    let before = s.settings_file("NEW");
+    refused(
+        &s.sign_in("NEW", "not the password", None),
+        "username or password",
+    );
+    assert_eq!(s.settings_file("NEW"), before);
+}
+
+#[test]
+fn a_computer_keeps_its_name_and_check_outs_when_it_changes_to_signing_in() {
+    let s = with_a_part();
+    s.on("PC", &["check-out"], "P.SLDPRT");
+    let password = s.account();
+    // As saved before computer names were kept.
+    let old: Value = serde_json::from_str(&s.settings_file("PC")).unwrap();
+    let old = json!({"server": old["server"], "key": old["key"], "folder": old["folder"]});
+    fs::write(s.dir.path().join("PC.json"), old.to_string()).unwrap();
+
+    refused(&s.sign_in("PC", &password, None), "key-revoke");
+    assert!(s.connected("PC"));
+    s.vault().revoke_key("PC").unwrap();
+    let reply = s.sign_in("PC", &password, None);
+    assert_eq!(reply["ok"]["computer"], "PC", "{reply}");
+    // The key-add key was k's, and the sign-in is owner's.
+    s.write("PC", "P.SLDPRT", "two");
+    let reply = s.check_in("PC", "P.SLDPRT", &[], json!({}));
+    assert_eq!(reply["ok"]["version"], 2, "{reply}");
+}
+
+#[test]
+fn a_sign_in_that_fails_half_way_leaves_the_old_one_working() {
+    let s = start();
+    let password = s.account();
+    s.sign_in("NEW", &password, Some("NEW-PC"));
+    let before = s.settings_file("NEW");
+
+    // The server makes the key, and its answer is lost.
+    s.trouble("/sign-in", true, false);
+    assert!(s.sign_in("NEW", &password, None)["error"].is_string());
+    assert_eq!(s.settings_file("NEW"), before);
+    assert!(s.connected("NEW"));
+
+    // The answer arrives, and can't be saved.
+    let in_the_way = s.dir.path().join("NEW.new");
+    fs::create_dir(&in_the_way).unwrap();
+    refused(&s.sign_in("NEW", &password, None), "saving");
+    assert_eq!(s.settings_file("NEW"), before);
+    assert!(s.connected("NEW"));
+
+    fs::remove_dir(&in_the_way).unwrap();
+    assert!(s.sign_in("NEW", &password, None)["ok"].is_object());
+    assert_ne!(s.settings_file("NEW"), before);
+    assert!(s.connected("NEW"));
+    let keys = s.vault().keys().unwrap();
+    assert_eq!(
+        keys.iter().filter(|k| k.actor.computer == "NEW-PC").count(),
+        1
+    );
+}
+
+#[test]
+fn a_server_from_before_passwords_is_named_as_such() {
+    let s = start();
+    let listener = s
+        ._runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    // An older server has no such request. This one reads it before saying so, because Windows can
+    // report an answer that comes sooner as a lost connection.
+    let app = axum::Router::new()
+        .fallback(|_: axum::body::Bytes| async { axum::http::StatusCode::NOT_FOUND });
+    s._runtime
+        .spawn(async move { axum::serve(listener, app).await });
+    let request = json!({"server": server, "folder": s.folder("NEW"),
+        "username": "owner", "password": a_password()});
+    refused(&s.ask("NEW", &["setup"], &request.to_string()), "too old");
+}
+
+#[test]
+fn a_new_server_gets_a_folder_of_its_own() {
+    let s = with_a_part();
+    let (other, password) = (start(), a_password());
+    other.vault().set_password("owner", &password).unwrap();
+    let before = s.settings_file("PC");
+    let switch = |folder: &Path, same_vault: bool| {
+        let request = json!({"server": other.server, "folder": folder, "username": "owner",
+            "password": password, "same_vault": same_vault});
+        s.ask("PC", &["setup"], &request.to_string())
+    };
+    // The folder with the first vault's part, and an empty folder inside it.
+    refused(&switch(&s.folder("PC"), false), "empty folder");
+    let inside = s.folder("PC").join("new");
+    fs::create_dir(&inside).unwrap();
+    refused(&switch(&inside, false), "empty folder");
+    assert_eq!(s.settings_file("PC"), before);
+    assert!(other.vault().keys().unwrap().iter().all(|k| !k.signed_in));
+
+    let fresh = s.dir.path().join("fresh");
+    assert!(switch(&fresh, false)["ok"].is_object());
+    assert!(s.settings_file("PC").contains("fresh"));
+}
+
+#[test]
+fn the_same_vault_at_a_new_address_keeps_its_folder() {
+    let s = with_a_part();
+    let password = s.account();
+    // The same server, reached by another name.
+    let address = s.server.replace("127.0.0.1", "localhost");
+    let request = json!({"server": address, "folder": s.folder("LAPTOP"), "username": "owner",
+        "password": password, "computer": "NEW", "same_vault": true});
+    fs::create_dir_all(s.folder("LAPTOP")).unwrap();
+    fs::write(s.folder("LAPTOP").join("kept.txt"), "kept").unwrap();
+    let reply = s.ask("LAPTOP", &["setup"], &request.to_string());
+    assert_eq!(reply["ok"]["computer"], "NEW", "{reply}");
+}

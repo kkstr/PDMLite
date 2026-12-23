@@ -41,7 +41,7 @@ flowchart TB
     end
     subgraph SRV["Linux (WSL2 on the main PC first, then the Dell)"]
         subgraph PROG["Vault server: one Rust program"]
-            API["API: encrypted, one key per PC"] --> RULES["Vault rules: locks, versions, revisions, workflow, data cards, change log"]
+            API["API: encrypted, one key per PC, made by signing in"] --> RULES["Vault rules: locks, versions, revisions, workflow, data cards, change log"]
             PAGE["Web page"] --> RULES
         end
         RULES --> DB[("SQLite: history, cards")]
@@ -64,8 +64,8 @@ written through the add-in while SOLIDWORKS is open. The Document Manager API ne
 
 ## Planned server hardware
 
-**The Dell and the switch are bought** (2026-12-23). The other parts are still planned, and k hasn't called the list final. Until
-the Dell is set up, the server runs in WSL2 on the main PC.
+**The Dell and the switch are bought** (2026-12-23). The other parts are still planned, and k hasn't called the list final. The
+server started out in WSL2 on the main PC, and the Dell's vault is now the only one (2026-12-24).
 
 ```mermaid
 flowchart LR

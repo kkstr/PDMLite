@@ -20,7 +20,7 @@ These are guesses for a one-person vault. Change any that don’t suit.
 | Topic | Company guideline | Proposed here |
 | --- | --- | --- |
 | Workflow | 7 states with manager approval | 4 states, no second approver |
-| Accounts | Groups with different rights | One owner login; every record still stores who did it |
+| Accounts | Groups with different rights | One owner, with a username and password; every record still stores who did it |
 | Check-in comment | Required | Prompted for, can be left blank |
 | Revisions | 0, 1, 2, set by the system | Same |
 | File names | No duplicates in the vault | Same, enforced by the server |
@@ -97,11 +97,14 @@ SQLite suits one user. If the vault later serves a team, moving to PostgreSQL wo
 - **Damage:** a scheduled check re-reads stored files against their checksums and reports any mismatch.
 - **Backup:** one command makes a consistent copy of the database and files. A restore is only trusted once an automated test has performed one.
 - **Server unreachable:** checked-out files stay editable locally and are checked in later.
-- **Access:** encrypted connections and a separate key per computer. Away from home, use a VPN rather than exposing the server to the internet. k's notes name Tailscale, with no router ports opened.
+- **Access:** encrypted connections and a separate key per computer. A computer or browser gets its key by signing in with
+  the owner's username and password, or has one made for it with `pdm key-add`. The password is never stored, only a hash of
+  it on the server. Away from home, use a VPN rather than exposing the server to the internet. k's notes name Tailscale, with no router ports opened.
 
 ### Where it runs
 
-Taken from k's home setup notes as the working plan. It is easy to change.
+Taken from k's home setup notes as the working plan. It is easy to change. The first stage ended on 2026-12-24: the vault in
+WSL was deleted, and the Dell's is now the only one.
 
 - **Start:** the server runs in WSL2, the Linux system inside Windows, on the main PC. SOLIDWORKS, the add-in and the desktop helper run on the same PC.
 - **Later:** the server moves to an always-on Linux mini PC when restarts, sleep or gaming get in the way. The machine is a Dell OptiPlex 5000 SFF, bought along with a 16-port switch. A 12U open rack and mirrored SSDs are planned, with no NAS. The parts are in [the charts](architecture.md#planned-server-hardware). The move is a backup followed by a restore, so the restore test in build step 2 also proves the move.

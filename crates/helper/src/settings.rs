@@ -13,6 +13,9 @@ pub struct Settings {
     pub key: String,
     /// The vault folder on this computer. It has the same folders as the vault.
     pub folder: PathBuf,
+    /// The name that holds this computer's check-outs. Kept for when the key no longer works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
 }
 
 impl Settings {
@@ -75,6 +78,7 @@ mod tests {
             server: String::new(),
             key: String::new(),
             folder: root.clone(),
+            computer: None,
         };
         let deep = root.join("Projects").join("Bracket");
         assert_eq!(settings.place_for("Projects/Bracket"), deep);

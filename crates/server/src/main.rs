@@ -6,7 +6,8 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use tokio::net::TcpListener;
 
-/// Serves a vault over HTTP. Make a key for each computer with `pdm key-add`.
+/// Serves a vault over HTTP. Set the password to sign in with by `pdm password-set`, or make a key
+/// for each computer with `pdm key-add`.
 #[derive(Parser)]
 #[command(name = "pdm-server", version)]
 struct Cli {

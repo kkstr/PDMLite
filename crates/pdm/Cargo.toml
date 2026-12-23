@@ -13,6 +13,7 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 gethostname = "1.1.0"
 jiff = "1.1.1"
+rpassword = "7.5.5"
 tempfile = "3.27.0"
 vault = { path = "../vault" }
 working = { path = "../working" }

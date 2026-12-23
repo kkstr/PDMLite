@@ -40,6 +40,42 @@ head -c 3000000 /dev/urandom > "$work/one"
 upload Part.SLDPRT/add "$work/one"
 content 1 | cmp - "$work/one"
 
+step "A password can be set through sudo, and signing in with it gives a key"
+# Made here, so that no password is ever written down.
+password=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+printf '%s\n' "$password" | sudo pdmlite password-set tester
+sign_in() {
+    printf '{"username":"tester","password":"%s","computer":"BROWSER","read_only":true}' "$password" |
+        curl -sS --data-binary @- "$url/api/v1/sign-in"
+}
+signed=$(sign_in | sed -n 's/.*"key":"\([^"]*\)".*/\1/p')
+[ -n "$signed" ]
+curl -fsS -H "Authorization: Bearer $signed" "$url/api/v1/files" >/dev/null
+# As typed over "ssh -t": asked twice, and never shown. The new one ends the earlier sign-in.
+password=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+printf '%s\n' "$password" | python3 -c '
+import os, pty, sys, time
+password = sys.stdin.readline().strip().encode()
+child, terminal = pty.fork()
+if child == 0:
+    os.execvp("sudo", ["sudo", "pdmlite", "password-set", "tester"])
+shown = b""
+def read_until(words):
+    global shown
+    while words not in shown:
+        shown += os.read(terminal, 1000)
+for prompt in (b"New password: ", b"The same again: "):
+    read_until(prompt)
+    time.sleep(1)  # echo goes off just after the prompt, sooner than anyone types
+    os.write(terminal, password + b"\n")
+read_until(b"can now sign in")
+status = os.waitpid(child, 0)[1]
+sys.exit("the password was shown" if password in shown else status != 0)
+'
+[ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $signed" "$url/api/v1/files")" = 401 ]
+[ -n "$(sign_in | sed -n 's/.*"key":"\([^"]*\)".*/\1/p')" ]
+fails sudo journalctl -u pdmlite --no-pager -q -g "$password"
+
 step "The server keeps retrying if its address isn't there yet"
 [ "$(systemctl show -p StartLimitIntervalUSec --value pdmlite)" = 0 ]
 

@@ -80,6 +80,20 @@ pub enum Error {
     )]
     ReferencesNotStated(String),
 
+    #[error("the username or password is not right")]
+    SignInRefused,
+    #[error(
+        "\"{0}\" has a key made with pdm key-add, which signing in doesn't replace; revoke it first with pdm key-revoke"
+    )]
+    HandMadeKey(String),
+    #[error("a username can't be empty, longer than 64 characters or start or end with a space")]
+    BadUsername,
+    #[error("a password needs at least 8 characters, and no more than 1000 bytes")]
+    BadPassword,
+    #[error("that can't be used as a computer name")]
+    BadComputer,
+    #[error("the password could not be hashed")]
+    Hashing,
     #[error("\"{0}\" already has a key; revoke it first")]
     KeyExists(String),
     #[error("\"{0}\" has no key")]

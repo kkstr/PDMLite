@@ -5,27 +5,33 @@ use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
-use axum::extract::{FromRequestParts, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
 use axum::http::request::Parts;
-use axum::http::{Method, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, get, post};
 use axum::{Json, Router};
 use futures_util::TryStreamExt;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::io::{StreamReader, SyncIoBridge};
 use vault::{
-    Action, Actor, Card, CheckIn, Checksum, Error, FileInfo, Reference, Relocation, Vault, Version,
+    Action, Actor, Card, CheckIn, Checksum, Error, FileInfo, KeyInfo, Reference, Relocation, Vault,
+    Version,
 };
 
 type Root = Arc<FsPath>;
 
 pub fn app(vault: PathBuf) -> Router {
+    let root = Root::from(vault);
+    // Every route up to the layers below needs a key, whatever its handler asks for.
     let api = Router::new()
         .route("/me", get(me))
         .route("/warnings", get(warnings))
@@ -64,7 +70,18 @@ pub fn app(vault: PathBuf) -> Router {
         .route("/files/{name}/reinstate", change_state(Action::Reinstate))
         .route("/files/{name}/used-by", get(used_by))
         .route("/relocate", post(relocate))
-        .route("/log", get(log));
+        .route("/log", get(log))
+        .route_layer(middleware::from_fn(refuse_read_only_changes))
+        // Below that layer, so that a read-only key can give itself up.
+        .route("/sign-out", post(sign_out))
+        .route_layer(middleware::from_fn_with_state(root.clone(), require_key));
+    // The one request without a key, added after the layer that asks for one.
+    let guessing = Arc::new(Mutex::new(Guessing::default()));
+    let api = api.route(
+        "/sign-in",
+        post(move |State(root): State<Root>, body: Bytes| sign_in(guessing, root, body))
+            .layer(DefaultBodyLimit::max(MAX_SIGN_IN)),
+    );
     Router::new()
         .route(
             "/",
@@ -80,7 +97,7 @@ pub fn app(vault: PathBuf) -> Router {
         )
         .route("/health", get(health))
         .nest("/api/v1", api)
-        .with_state(Root::from(vault))
+        .with_state(root)
 }
 
 /// A refusal or failure, sent as `{"error": "..."}`.
@@ -98,6 +115,8 @@ impl From<Error> for Failure {
     fn from(error: Error) -> Self {
         let status = match error {
             Error::NoSuchFile(_) | Error::NoSuchVersion { .. } => StatusCode::NOT_FOUND,
+            // Not 401, which would tell a client that its key is wrong.
+            Error::SignInRefused => StatusCode::FORBIDDEN,
             Error::InvalidName { .. }
             | Error::SelfReference(_)
             | Error::DuplicateReference(_)
@@ -106,6 +125,7 @@ impl From<Error> for Failure {
             | Error::NoSuchField(_)
             | Error::VaultField(_)
             | Error::ListedTwice(_)
+            | Error::BadComputer
             | Error::TypeChanged(_)
             | Error::ChecksumMismatch { .. } => StatusCode::BAD_REQUEST,
             Error::NameTaken(_)
@@ -120,6 +140,7 @@ impl From<Error> for Failure {
             | Error::NotAllowed { .. }
             | Error::NotReady { .. }
             | Error::EverReleased(_)
+            | Error::HandMadeKey(_)
             | Error::StillUsed { .. }
             | Error::MixedVersions { .. } => StatusCode::CONFLICT,
             _ => {
@@ -145,33 +166,163 @@ async fn with_vault<T: Send + 'static>(
         })
 }
 
-/// Whoever the request's key belongs to. Every handler under `/api` must ask for this.
+/// The key in a request's headers.
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    value.strip_prefix("Bearer ")
+}
+
+fn unknown_key() -> Failure {
+    Failure(StatusCode::UNAUTHORIZED, "a valid key is needed".into())
+}
+
+/// Turns away every request without a working key.
+async fn require_key(
+    State(root): State<Root>,
+    mut request: Request,
+    next: Next,
+) -> Result<Response, Failure> {
+    let key = bearer(request.headers())
+        .ok_or_else(unknown_key)?
+        .to_owned();
+    let key = with_vault(root, move |vault| Ok(vault.authenticate(&key)?))
+        .await?
+        .ok_or_else(unknown_key)?;
+    request.extensions_mut().insert(key);
+    Ok(next.run(request).await)
+}
+
+/// Decided here, once, so that a new request type can't forget it.
+async fn refuse_read_only_changes(request: Request, next: Next) -> Result<Response, Failure> {
+    let can_write = request
+        .extensions()
+        .get::<KeyInfo>()
+        .is_some_and(|k| k.can_write);
+    if !can_write && request.method() != Method::GET && request.method() != Method::HEAD {
+        return Err(Failure(
+            StatusCode::FORBIDDEN,
+            "this key can only read".into(),
+        ));
+    }
+    Ok(next.run(request).await)
+}
+
+/// Whoever the request's key belongs to, as found by `require_key`.
 struct Caller(Actor);
 
 impl FromRequestParts<Root> for Caller {
     type Rejection = Failure;
 
-    async fn from_request_parts(parts: &mut Parts, root: &Root) -> Result<Self, Failure> {
-        let unknown = || Failure(StatusCode::UNAUTHORIZED, "a valid key is needed".into());
-        let key = parts
-            .headers
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .ok_or_else(unknown)?
-            .to_owned();
-        let key = with_vault(root.clone(), move |vault| Ok(vault.authenticate(&key)?))
-            .await?
-            .ok_or_else(unknown)?;
-        // Decided here, once, so that a new request type can't forget it.
-        if !key.can_write && parts.method != Method::GET && parts.method != Method::HEAD {
-            return Err(Failure(
-                StatusCode::FORBIDDEN,
-                "this key can only read".into(),
-            ));
-        }
-        Ok(Self(key.actor))
+    async fn from_request_parts(parts: &mut Parts, _: &Root) -> Result<Self, Failure> {
+        let key = parts.extensions.get::<KeyInfo>().ok_or_else(unknown_key)?;
+        Ok(Self(key.actor.clone()))
     }
+}
+
+/// Wrong attempts in a row before there is a wait, and the longest wait.
+const FREE_GUESSES: u32 = 5;
+const MAX_WAIT: Duration = Duration::from_secs(30);
+/// A username, a password and a computer name, with room to spare.
+const MAX_SIGN_IN: usize = 4096;
+
+/// Slows down guessing, for the whole server. Kept in memory only.
+#[derive(Default)]
+struct Guessing {
+    wrong: u32,
+    wait_until: Option<Instant>,
+}
+
+impl Guessing {
+    fn wrong(&mut self) {
+        self.wrong = self.wrong.saturating_add(1);
+        if let Some(over) = self.wrong.checked_sub(FREE_GUESSES) {
+            let wait = Duration::from_secs(1 << over.min(10)).min(MAX_WAIT);
+            self.wait_until = Some(Instant::now() + wait);
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignIn {
+    username: String,
+    password: String,
+    computer: String,
+    read_only: bool,
+}
+
+#[derive(Serialize)]
+struct SignedIn {
+    key: String,
+    user: String,
+    computer: String,
+}
+
+async fn sign_in(
+    guessing: Arc<Mutex<Guessing>>,
+    root: Root,
+    body: Bytes,
+) -> Result<Response, Failure> {
+    // Said in fixed words, because what the parser says can quote the password.
+    let request: SignIn = serde_json::from_slice(&body).map_err(|_| {
+        Failure(
+            StatusCode::BAD_REQUEST,
+            "the sign-in request is not right".into(),
+        )
+    })?;
+    let too_many = |message: String| Failure(StatusCode::TOO_MANY_REQUESTS, message);
+    // One at a time, because checking a password takes a fair amount of memory.
+    let mut guessing = guessing
+        .try_lock_owned()
+        .map_err(|_| too_many("another sign-in is being checked; try again in a moment".into()))?;
+    let now = Instant::now();
+    if let Some(wait) = guessing
+        .wait_until
+        .and_then(|t| t.checked_duration_since(now))
+    {
+        let seconds = wait.as_secs() + 1;
+        return Err(too_many(format!(
+            "too many wrong sign-ins; try again in {seconds} s"
+        )));
+    }
+    // The guard goes along, so that hanging up neither lets the next one in early nor goes
+    // uncounted.
+    let signed = with_vault(root, move |vault| {
+        let result = vault.sign_in(
+            &request.username,
+            &request.password,
+            &request.computer,
+            !request.read_only,
+        );
+        match &result {
+            Err(Error::SignInRefused) => guessing.wrong(),
+            _ => *guessing = Guessing::default(),
+        }
+        Ok(result?)
+    })
+    .await?;
+    let reply = SignedIn {
+        key: signed.key,
+        user: signed.actor.user,
+        computer: signed.actor.computer,
+    };
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(reply)).into_response())
+}
+
+/// Revokes the request's own key, if signing in made it.
+async fn sign_out(_: Caller, State(root): State<Root>, headers: HeaderMap) -> Reply<SignOut> {
+    let key = bearer(&headers).ok_or_else(unknown_key)?.to_owned();
+    with_vault(root, move |vault| {
+        Ok(Json(SignOut {
+            revoked: vault.sign_out(&key)?,
+        }))
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct SignOut {
+    revoked: bool,
 }
 
 /// Part of the web page. It holds no vault data, so it needs no key.

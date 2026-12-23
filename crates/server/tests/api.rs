@@ -507,3 +507,173 @@ fn a_failed_backup_is_reported() {
         json!(["The last backup failed: the drive is full"])
     );
 }
+
+/// Made as the test runs, so that no password is ever written down.
+fn a_password() -> String {
+    Checksum::of(format!("{:?}{}", Instant::now(), std::process::id()).as_bytes())
+        .unwrap()
+        .0
+        .to_string()[..20]
+        .to_owned()
+}
+
+impl Server {
+    fn sign_in(&self, request: &Value) -> (u16, Value) {
+        let (status, body) = self.send(
+            "",
+            "POST",
+            "/api/v1/sign-in",
+            request.to_string().as_bytes(),
+        );
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+}
+
+fn request(username: &str, password: &str, computer: &str, read_only: bool) -> Value {
+    json!({"username": username, "password": password, "computer": computer, "read_only": read_only})
+}
+
+/// Every request there is, apart from signing in, and whether it changes anything.
+const ROUTES: [(&str, &str); 27] = [
+    ("GET", "/me"),
+    ("GET", "/warnings"),
+    ("GET", "/files"),
+    ("GET", "/files/A"),
+    ("GET", "/files/A/versions"),
+    ("GET", "/files/A/versions/1/content"),
+    ("GET", "/files/A/versions/1/references"),
+    ("GET", "/files/A/versions/1/where-used"),
+    ("GET", "/files/A/versions/1/card"),
+    ("GET", "/files/A/revisions"),
+    ("GET", "/files/A/used-by"),
+    ("GET", "/log"),
+    ("POST", "/files/A/add"),
+    ("POST", "/files/A/check-out"),
+    ("POST", "/files/A/check-in"),
+    ("POST", "/files/A/undo-check-out"),
+    ("POST", "/files/A/delete"),
+    ("POST", "/files/A/recover"),
+    ("POST", "/files/A/move"),
+    ("POST", "/files/A/release"),
+    ("POST", "/files/A/new-revision"),
+    ("POST", "/files/A/minor-edit"),
+    ("POST", "/files/A/finish-minor-edit"),
+    ("POST", "/files/A/retire"),
+    ("POST", "/files/A/reinstate"),
+    ("POST", "/relocate"),
+    ("POST", "/sign-out"),
+];
+
+#[test]
+fn only_signing_in_needs_no_key_and_only_reading_is_read_only() {
+    let s = start();
+    let password = a_password();
+    s.vault().set_password("k", &password).unwrap();
+    let (status, reader) = s.sign_in(&request("k", &password, "web-1", true));
+    assert_eq!(status, 200, "{reader}");
+    let reader = reader["key"].as_str().unwrap();
+    for (method, path) in ROUTES {
+        let url = format!("/api/v1{path}");
+        for key in ["", "pdm_wrong"] {
+            assert_eq!(s.send(key, method, &url, b"").0, 401, "{method} {path}");
+        }
+        if method == "POST" && path != "/sign-out" {
+            assert_eq!(s.send(reader, method, &url, b"").0, 403, "{path}");
+        }
+    }
+    // Signing out is the one thing a read-only key may post, and only for itself.
+    let (status, body) = s.send(reader, "POST", "/api/v1/sign-out", b"");
+    assert_eq!((status, &body[..]), (200, &br#"{"revoked":true}"#[..]));
+    assert_eq!(s.send(reader, "GET", "/api/v1/me", b"").0, 401);
+    // A key made by hand stays, whoever asks.
+    let (status, body) = s.send(&s.key, "POST", "/api/v1/sign-out", b"");
+    assert_eq!((status, &body[..]), (200, &br#"{"revoked":false}"#[..]));
+    assert_eq!(s.json("GET", "/me", b"").0, 200);
+}
+
+#[test]
+fn signing_in_gives_a_key_and_says_little_when_refused() {
+    let s = start();
+    let password = a_password();
+    let before = s.sign_in(&request("k", &password, "LAPTOP", false));
+    assert_eq!(before.0, 403, "{}", before.1);
+    s.vault().set_password("k", &password).unwrap();
+    let wrong_password = s.sign_in(&request("k", "not this one", "LAPTOP", false));
+    let wrong_name = s.sign_in(&request("x", &password, "LAPTOP", false));
+    assert_eq!(wrong_password, before);
+    assert_eq!(wrong_name, before);
+
+    let (status, reply) = s.sign_in(&request("k", &password, "LAPTOP", false));
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(
+        (&reply["user"], &reply["computer"]),
+        (&json!("k"), &json!("LAPTOP"))
+    );
+    let key = reply["key"].as_str().unwrap();
+    assert_eq!(s.send(key, "GET", "/api/v1/me", b"").0, 200);
+    // The key made with key-add for "PC" is not to be replaced.
+    let (status, reply) = s.sign_in(&request("k", &password, "PC", false));
+    assert_eq!(status, 409, "{reply}");
+    assert!(reply["error"].as_str().unwrap().contains("key-revoke"));
+
+    // A request that is not right is never quoted back.
+    for bad in [
+        json!({"username": "k", "password": 12345678, "computer": "c", "read_only": false}),
+        json!({"username": "k", "secretword": password}),
+        json!(password),
+    ] {
+        let (status, reply) = s.sign_in(&bad);
+        assert_eq!(status, 400, "{reply}");
+        assert_eq!(reply["error"], "the sign-in request is not right");
+    }
+    let long = request("k", &"x".repeat(5000), "c", false);
+    assert_eq!(s.sign_in(&long).0, 413);
+}
+
+#[test]
+fn guessing_is_slowed_down_for_everyone_and_not_for_long() {
+    let s = start();
+    let password = a_password();
+    s.vault().set_password("k", &password).unwrap();
+    let wrong = request("k", "not this one", "LAPTOP", false);
+    let right = request("k", &password, "LAPTOP", false);
+    for _ in 0..5 {
+        assert_eq!(s.sign_in(&wrong).0, 403);
+    }
+    let (status, reply) = s.sign_in(&right);
+    assert_eq!(status, 429, "{reply}");
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("try again in 1 s")
+    );
+    // Keys work all the while.
+    assert_eq!(s.json("GET", "/me", b"").0, 200);
+    std::thread::sleep(Duration::from_millis(1100));
+    assert_eq!(s.sign_in(&right).0, 200);
+    // Which starts the count again.
+    assert_eq!(s.sign_in(&wrong).0, 403);
+    assert_eq!(s.sign_in(&right).0, 200);
+}
+
+#[test]
+fn only_one_password_is_checked_at_a_time() {
+    let s = start();
+    s.vault().set_password("k", &a_password()).unwrap();
+    let wrong = request("k", "not this one", "LAPTOP", false);
+    let statuses: Vec<u16> = std::thread::scope(|scope| {
+        let attempts: Vec<_> = (0..20)
+            .map(|_| scope.spawn(|| s.sign_in(&wrong).0))
+            .collect();
+        attempts.into_iter().map(|a| a.join().unwrap()).collect()
+    });
+    // However many come at once, no more than the free ones are looked at.
+    let checked = statuses.iter().filter(|&&status| status == 403).count();
+    assert!((1..=5).contains(&checked), "{statuses:?}");
+    assert!(
+        statuses
+            .iter()
+            .all(|&status| status == 403 || status == 429)
+    );
+}

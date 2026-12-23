@@ -35,7 +35,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Save the server, key and vault folder, given as JSON on standard input
+    /// Save the server, vault folder and a way in, given as JSON on standard input: a username and
+    /// password, a key, or neither to keep the key in use
     Setup,
     /// Show the server and vault folder in use
     Settings,
@@ -64,6 +65,24 @@ enum Command {
     PrepareRelocation,
     /// Rename and move, with those changed copies, given as JSON on standard input
     Relocate,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetupRequest {
+    server: String,
+    folder: PathBuf,
+    #[serde(default)]
+    key: String,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    password: String,
+    /// Which computer to sign in as. Only needed to override the usual choice.
+    computer: Option<String>,
+    /// Says that a new server address leads to the vault that the folder already belongs to.
+    #[serde(default)]
+    same_vault: bool,
 }
 
 #[derive(Deserialize)]
@@ -114,16 +133,7 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<Value> {
     let path = Settings::path(cli.settings)?;
     if let Command::Setup = cli.command {
-        let settings: Settings = from_input()?;
-        if !settings.folder.is_absolute() {
-            bail!("the vault folder must be a full path");
-        }
-        // Checked before saving, so that a typing mistake can't replace settings that work.
-        let me = Client::new(&settings.server, &settings.key).me()?;
-        fs::create_dir_all(&settings.folder)
-            .with_context(|| format!("creating {}", settings.folder.display()))?;
-        settings.save(&path)?;
-        return Ok(json!(me));
+        return setup(&path);
     }
 
     let settings = Settings::load(&path)?;
@@ -166,6 +176,102 @@ fn run(cli: Cli) -> Result<Value> {
         Command::PrepareRelocation => prepare_relocation(&client, &settings, &from_input()?),
         Command::Relocate => relocate(&client, &settings, from_input()?),
     }
+}
+
+/// Saves nothing until the server has taken the username and password, or the key, so that a
+/// typing mistake can't replace settings that work.
+fn setup(path: &Path) -> Result<Value> {
+    // Said in fixed words, because what the parser says can quote the password.
+    let request: SetupRequest = serde_json::from_str(&input()?)
+        .map_err(|_| anyhow::anyhow!("the request made no sense"))?;
+    if !request.folder.is_absolute() {
+        bail!("the vault folder must be a full path");
+    }
+    let server = |address: &str| address.trim_end_matches('/').to_owned();
+    let current = Settings::load(path).ok();
+    let moved = current
+        .as_ref()
+        .is_some_and(|old| server(&old.server) != server(&request.server));
+    if moved && !request.same_vault {
+        check_new_folder(current.as_ref(), &request.folder)?;
+    }
+    // The name stays with the computer. It only means anything to the same vault.
+    let known_computer = current
+        .as_ref()
+        .filter(|_| !moved || request.same_vault)
+        .and_then(|old| old.computer.clone());
+    // The settings in use, if they are for the same server. Its key is never sent to another.
+    let mut old = current.filter(|_| !moved);
+    let settings = |key: String, computer: String| Settings {
+        server: request.server.clone(),
+        key,
+        folder: request.folder.clone(),
+        computer: Some(computer),
+    };
+    let save = |new: &Settings| {
+        fs::create_dir_all(&new.folder)
+            .with_context(|| format!("creating {}", new.folder.display()))?;
+        new.save(path)
+    };
+
+    if request.username.is_empty() && request.password.is_empty() {
+        let key = if request.key.is_empty() {
+            let old = old.context("type the username and password, or a key")?;
+            old.key
+        } else {
+            request.key.clone()
+        };
+        let me = Client::new(&request.server, &key).me()?;
+        save(&settings(key, me.computer.clone()))?;
+        return Ok(json!(me));
+    }
+    if request.username.is_empty() || request.password.is_empty() {
+        bail!("type both the username and the password");
+    }
+
+    // Settings from before names were kept: ask while the old key still works, and keep the
+    // answer, because signing in may first need that key to be revoked.
+    if let Some(old) = &mut old
+        && old.computer.is_none()
+        && let Ok(me) = Client::new(&old.server, &old.key).me()
+    {
+        old.computer = Some(me.computer);
+        old.save(path)?;
+    }
+    let computer = request
+        .computer
+        .clone()
+        .or_else(|| old.and_then(|old| old.computer))
+        .or(known_computer)
+        .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
+    let signed = Client::new(&request.server, "").sign_in(
+        &request.username,
+        &request.password,
+        &computer,
+    )?;
+    let new = settings(signed.key, signed.computer.clone());
+    save(&new)?;
+    // Using the new key ends the one it replaces. If that doesn't get through now, the first
+    // thing done with the vault does it.
+    let _ = Client::new(&new.server, &new.key).me();
+    Ok(json!({ "user": signed.user, "computer": signed.computer }))
+}
+
+/// The files of one vault must not be taken for another's. Listed files of the old vault would
+/// stay behind and never open, and downloaded ones would look like changes to the new one's.
+fn check_new_folder(old: Option<&Settings>, folder: &Path) -> Result<()> {
+    let holds_something =
+        |folder: &Path| fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some());
+    let inside_old = old.is_some_and(|old| {
+        old.vault_folder(&folder.join("any")).is_some() && holds_something(&old.folder)
+    });
+    if holds_something(folder) || inside_old {
+        bail!(
+            "that is a new server address, and {} holds files that may belong to another vault. Pick a new, empty folder. If the address leads to the same vault as before, say so instead",
+            folder.display()
+        );
+    }
+    Ok(())
 }
 
 fn input() -> Result<String> {

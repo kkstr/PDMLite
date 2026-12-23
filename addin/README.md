@@ -11,16 +11,27 @@ installer puts the vault in File Explorer.
 1. In PowerShell, in the PDMLite folder, run `cargo build --release`.
 2. Close SOLIDWORKS. Right-click `Install.cmd` in this folder and choose **Run as administrator**. Wait for the green
    **Installed** line.
-3. Make a vault and a key for this PC, if you haven't yet, and start the server. Leave its window open:
+3. Make a vault and a password, if you haven't yet, and start the server. Leave its window open:
 
    ```powershell
    $env:PDM_VAULT = "C:\PDMLite\vault"
    .\target\release\pdm.exe init
-   .\target\release\pdm.exe key-add MY-PC
+   .\target\release\pdm.exe password-set NAME
    .\target\release\pdm-server.exe
    ```
 
-4. Start SOLIDWORKS and choose **Tools > PDMLite > Settings**. Paste the key, pick a vault folder and press **Connect**.
+4. Start SOLIDWORKS and choose **Tools > PDMLite > Settings**. Type the username and password, pick a vault folder and press
+   **Connect**. This PC gets a key and keeps that, not the password. To change only the folder later, leave the sign-in empty.
+
+If this PC already uses a key from `pdm key-add`, it keeps working, and signing in won't replace it. To change over, press
+**Connect** once with the username and password, run the `pdm key-revoke` command it names, and press **Connect** again. Files
+checked out stay checked out to this PC, and new versions are recorded under the new username. A server on another machine
+must be reached over Tailscale, because the password isn't encrypted on the way otherwise.
+
+**Another server needs a new, empty vault folder.** The files in the old one belong to the old vault, so settings refuse to
+use that folder for a new address. Copy out anything you want to keep, and pick a new folder. Close SOLIDWORKS first, so that
+nothing is open from the old one. The exception is the same vault at a new address, such as after moving it to another machine
+by restoring a backup: tick the box that says so, and keep the folder.
 
 To remove it, close SOLIDWORKS and run `Uninstall.cmd` as administrator. Files that were downloaded stay in
 the vault folder; the ones that were only listed disappear from it, not from the vault.

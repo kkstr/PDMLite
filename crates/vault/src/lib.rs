@@ -3,6 +3,7 @@
 //! Content is stored first and history last, so an interruption never leaves a broken version.
 //! See `docs/spec.md` for the behaviour this follows.
 
+mod account;
 mod card;
 mod checksum;
 mod db;
@@ -17,6 +18,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use account::{MIN_PASSWORD, SignedIn};
 pub use card::CARD_FIELDS;
 pub use checksum::{Checksum, ParseChecksumError};
 pub use error::{Error, Result};
@@ -152,6 +154,8 @@ pub struct KeyInfo {
     pub actor: Actor,
     pub can_write: bool,
     pub created_at: String,
+    /// Made by signing in with the password, and not with `add_key`.
+    pub signed_in: bool,
 }
 
 /// A permanent record that a version was released.

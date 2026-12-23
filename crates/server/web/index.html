@@ -11,14 +11,16 @@
 <header hidden>
   <a class="brand" href="#/">PDMLite</a>
   <input id="search" type="search" placeholder="Search names, part numbers and data cards" aria-label="Search">
-  <nav><a href="#/log">Changes</a> <a href="#/deleted">Deleted</a> <button id="sign-out" type="button">Forget key</button></nav>
+  <nav><a href="#/log">Changes</a> <a href="#/deleted">Deleted</a> <button id="sign-out" type="button">Sign out</button></nav>
 </header>
 <form id="sign-in" hidden>
   <h1>PDMLite</h1>
-  <label for="key">Key for this computer</label>
-  <input id="key" type="password" autocomplete="off" required>
-  <button>Open the vault</button>
-  <p>Make one on the server with <code>pdm key-add NAME --read-only</code>. This page only reads, so a read-only key is enough. The key is remembered in this browser until you choose Forget key.</p>
+  <label for="username">Username</label>
+  <input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+  <label for="password">Password</label>
+  <input id="password" type="password" autocomplete="current-password" required>
+  <button>Sign in</button>
+  <p>Set them on the server with <code>pdm password-set NAME</code>. This page only reads. The password isn't kept: the browser remembers a read-only key until you choose Sign out.</p>
 </form>
 <ul id="warnings" role="status" hidden></ul>
 <p id="message" role="alert" hidden></p>

@@ -8,9 +8,10 @@ choices do.
 
 - All five build steps have a first version, and so has the vault folder in File Explorer. `docs/next-steps.md` lists what
   is left.
-- **k's real vault runs in WSL on the main PC.** The installed add-in and server are older than `main`. Backups are not
-  connected.
-- PDMLite is not installed on the Dell yet. k still has to try the Explorer folder and renaming.
+- **The vault runs on the Dell** and holds only test files, because backups are not connected. The one in WSL was deleted on
+  2026-12-24. WSL stays for building and testing.
+- k's add-in has to be installed from the same commit as the Dell's server. VaultServer's `pdmlite/README.md` records that
+  commit. k still has to try the Explorer folder and renaming.
 
 ## Code and tests
 
@@ -34,13 +35,13 @@ cargo fmt --all
 ## Where this fits
 
 PDMLite is the product, and one of three repositories. [VaultServer](https://github.com/kkstr/VaultServer) is about the Dell
-that will run the server, and [VaultAssist](https://github.com/kkstr/VaultAssist) about the Raspberry Pi that will watch it.
+that runs the server, and [VaultAssist](https://github.com/kkstr/VaultAssist) about the Raspberry Pi that will watch it.
 How they work together, and the rules for every machine, are in VaultServer's `docs/ecosystem.md`. On the main PC, a copy of
 it is the `CLAUDE.md` in the folder above this one.
 
 - **What belongs here:** anything that someone else installing PDMLite would need. Addresses, set-up and services of k's own
   machines go in the other two.
-- **Two machines run this code:** `vault`, `server`, `pdm` and `deploy/` are for Linux (WSL now, the Dell later), and
+- **Two machines run this code:** `vault`, `server`, `pdm` and `deploy/` are for Linux (the Dell), and
   `helper`, `working` and `addin/` for Windows. A change to the API touches both, so change and test both sides together.
 - **The others rely on** `deploy/install.sh` and its options, `/etc/pdmlite.conf`, port 7300, `/health` answering without a
   key, read-only keys and the backup jobs. VaultServer also installs one pinned commit. When you change one of these, say
