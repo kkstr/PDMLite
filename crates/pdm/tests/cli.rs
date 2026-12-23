@@ -328,3 +328,72 @@ fn the_password_is_read_from_standard_input() {
         "{keys}"
     );
 }
+
+#[test]
+fn an_administrator_can_be_got_back_on_the_server() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    ok(dir, &["init"]);
+    refused(dir, &["admin-restore", "nobody"], "no user called");
+    let password = format!("pw {:?}", Instant::now());
+    {
+        let vault = vault::Vault::open(&dir.join("vault")).unwrap();
+        let actor = vault::Actor {
+            user: "test".into(),
+            computer: "test".into(),
+        };
+        let user = |name: &str, groups: &[i64]| vault::NewUser {
+            username: name.into(),
+            full_name: String::new(),
+            password: password.clone(),
+            groups: groups.to_vec(),
+        };
+        vault.add_user(&actor, &user("boss", &[1])).unwrap();
+        let other = vault.add_user(&actor, &user("other", &[2])).unwrap();
+        let change = serde_json::from_value(serde_json::json!({
+            "username": "other", "full_name": "", "enabled": false, "groups": [2],
+            "changed": other.changed,
+        }))
+        .unwrap();
+        vault.change_user(&actor, other.id, &change).unwrap();
+    }
+    assert!(ok(dir, &["user-list"]).contains("other  Users  disabled"));
+    ok(dir, &["admin-restore", "other"]);
+    let users = ok(dir, &["user-list"]);
+    assert!(users.contains("other  Administrators, Users\n"), "{users}");
+    let log = ok(dir, &["admin-log", "--limit", "1"]);
+    assert!(log.contains("enabled other as an administrator"), "{log}");
+    assert!(!log.contains(&password));
+}
+
+#[test]
+fn a_mistyped_name_makes_no_administrator() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    ok(dir, &["init"]);
+    let password = format!("pw {:?}", Instant::now());
+    let set = |args: &[&str]| {
+        let mut child = command(dir, args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        // A refused command may have stopped reading already.
+        let _ = writeln!(input, "{password}");
+        drop(input);
+        child.wait_with_output().unwrap()
+    };
+    assert!(set(&["password-set", "owner"]).status.success());
+    let refused = set(&["password-set", "ownr"]);
+    assert!(!refused.status.success());
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("There are: owner"), "{said}");
+    assert!(!ok(dir, &["user-list"]).contains("ownr"));
+    // The same name in another case is the same user.
+    assert!(set(&["password-set", "OWNER"]).status.success());
+    let made = set(&["password-set", "second", "--new-administrator"]);
+    assert!(made.status.success(), "{made:?}");
+    assert!(ok(dir, &["user-list"]).contains("second  Administrators"));
+}

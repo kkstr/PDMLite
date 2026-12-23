@@ -9,13 +9,14 @@ use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
+use axum::handler::Handler;
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{MethodRouter, get, post};
+use axum::routing::MethodRouter;
 use axum::{Json, Router};
-use futures_util::TryStreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -23,82 +24,182 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::io::{StreamReader, SyncIoBridge};
 use vault::{
-    Action, Actor, Card, CheckIn, Checksum, Error, FileInfo, KeyInfo, Reference, Relocation, Vault,
-    Version,
+    Action, Actor, Card, CheckIn, Checksum, ConfigurationValues, Configurations, Error, FileInfo,
+    KeyInfo, Reference, Relocation, Right, Vault, Version, Which,
 };
+
+mod admin;
 
 type Root = Arc<FsPath>;
 
+tokio::task_local! {
+    /// The user whose key the request in hand came with.
+    static ACTING: Option<i64>;
+}
+
+/// What a request needs, besides a working key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Needs {
+    /// Any key, also one that only reads, which may then even post.
+    Key,
+    /// Any key that can change things.
+    Writer,
+    /// A key that has this right.
+    Right(Right),
+}
+
+/// A request under `/api/v1` that needs a key. It can't be added without saying what it needs.
+struct Route {
+    method: &'static str,
+    path: &'static str,
+    needs: Needs,
+    handler: MethodRouter<Root>,
+}
+
+macro_rules! route_of {
+    ($name:ident, $method:literal) => {
+        fn $name<H, T>(path: &'static str, needs: Needs, handler: H) -> Route
+        where
+            H: Handler<T, Root>,
+            T: 'static,
+        {
+            Route {
+                method: $method,
+                path,
+                needs,
+                handler: axum::routing::$name(handler),
+            }
+        }
+    };
+}
+route_of!(get, "GET");
+route_of!(post, "POST");
+route_of!(put, "PUT");
+route_of!(delete, "DELETE");
+
+/// Every request that needs a key, and what else it needs.
+fn table(guessing: Arc<Mutex<Guessing>>) -> Vec<Route> {
+    use Needs::{Key, Writer};
+    let view = Needs::Right(Right::View);
+    let edit = Needs::Right(Right::Edit);
+    let rename = Needs::Right(Right::Rename);
+    let remove = Needs::Right(Right::Delete);
+    let admin = Needs::Right(Right::Admin);
+    let folder = Needs::Right(Right::Folders);
+    // Who may use a transition is up to the workflow, so the route only asks to see.
+    let state = |path, action| Route {
+        method: "POST",
+        path,
+        needs: view,
+        handler: change_state(action),
+    };
+    vec![
+        get("/me", Key, me),
+        post("/me/password", Writer, move |key, root, headers, body| {
+            own_password(guessing.clone(), key, root, headers, body)
+        }),
+        post("/sign-out", Key, sign_out),
+        get("/warnings", view, warnings),
+        get("/files", view, files),
+        get("/files/{name}", view, file),
+        get("/files/{name}/versions", view, versions),
+        get("/files/{name}/versions/{number}/content", view, content),
+        get(
+            "/files/{name}/versions/{number}/references",
+            view,
+            references,
+        ),
+        get(
+            "/files/{name}/versions/{number}/where-used",
+            view,
+            where_used,
+        ),
+        get("/files/{name}/versions/{number}/card", view, card),
+        get("/files/{name}/revisions", view, revisions),
+        get("/files/{name}/used-by", view, used_by),
+        get("/log", view, log),
+        post("/files/{name}/add", edit, add),
+        post("/files/{name}/check-out", edit, check_out),
+        post("/files/{name}/check-in", edit, check_in),
+        post("/files/{name}/undo-check-out", edit, undo_check_out),
+        post("/files/{name}/delete", remove, delete_file),
+        post("/files/{name}/recover", remove, recover),
+        post("/files/{name}/move", rename, move_to),
+        post("/relocate", rename, relocate),
+        state("/files/{name}/release", Action::Release),
+        state("/files/{name}/new-revision", Action::NewRevision),
+        state("/files/{name}/minor-edit", Action::MinorEdit),
+        state("/files/{name}/finish-minor-edit", Action::FinishMinorEdit),
+        state("/files/{name}/retire", Action::Retire),
+        state("/files/{name}/reinstate", Action::Reinstate),
+        post("/files/{name}/transition", view, transition),
+        get("/files/{name}/transitions", view, admin::transitions),
+        get("/workflow", view, admin::workflow),
+        put("/admin/workflow", admin, admin::set_workflow),
+        get("/admin/log", admin, admin::log),
+        get("/folders", view, folders),
+        post("/folders", folder, make_folder),
+        post("/folders/delete", folder, remove_folder),
+        get("/variables", view, admin::variables),
+        post("/admin/variables", admin, admin::add_variable),
+        put("/admin/variables/{id}", admin, admin::change_variable),
+        post("/admin/variables/order", admin, admin::order_variables),
+        get("/admin/users", admin, admin::users),
+        post("/admin/users", admin, admin::add_user),
+        put("/admin/users/{id}", admin, admin::change_user),
+        post("/admin/users/{id}/password", admin, admin::set_password),
+        get("/admin/users/{id}/computers", admin, admin::computers),
+        post("/admin/users/{id}/sign-out", admin, admin::sign_out),
+        get("/admin/groups", admin, admin::groups),
+        post("/admin/groups", admin, admin::add_group),
+        put("/admin/groups/{id}", admin, admin::change_group),
+        delete("/admin/groups/{id}", admin, admin::delete_group),
+    ]
+}
+
+/// The method, path and requirement of every request that needs a key.
+pub fn routes() -> Vec<(&'static str, &'static str, Needs)> {
+    let table = table(Arc::default());
+    table
+        .into_iter()
+        .map(|route| (route.method, route.path, route.needs))
+        .collect()
+}
+
 pub fn app(vault: PathBuf) -> Router {
     let root = Root::from(vault);
-    // Every route up to the layers below needs a key, whatever its handler asks for.
-    let api = Router::new()
-        .route("/me", get(me))
-        .route("/warnings", get(warnings))
-        .route("/files", get(files))
-        .route("/files/{name}", get(file))
-        .route("/files/{name}/versions", get(versions))
-        .route("/files/{name}/versions/{number}/content", get(content))
-        .route(
-            "/files/{name}/versions/{number}/references",
-            get(references),
-        )
-        .route(
-            "/files/{name}/versions/{number}/where-used",
-            get(where_used),
-        )
-        .route("/files/{name}/add", post(add))
-        .route("/files/{name}/check-out", post(check_out))
-        .route("/files/{name}/check-in", post(check_in))
-        .route("/files/{name}/undo-check-out", post(undo_check_out))
-        .route("/files/{name}/delete", post(delete))
-        .route("/files/{name}/recover", post(recover))
-        .route("/files/{name}/versions/{number}/card", get(card))
-        .route("/files/{name}/revisions", get(revisions))
-        .route("/files/{name}/move", post(move_to))
-        .route("/files/{name}/release", change_state(Action::Release))
-        .route(
-            "/files/{name}/new-revision",
-            change_state(Action::NewRevision),
-        )
-        .route("/files/{name}/minor-edit", change_state(Action::MinorEdit))
-        .route(
-            "/files/{name}/finish-minor-edit",
-            change_state(Action::FinishMinorEdit),
-        )
-        .route("/files/{name}/retire", change_state(Action::Retire))
-        .route("/files/{name}/reinstate", change_state(Action::Reinstate))
-        .route("/files/{name}/used-by", get(used_by))
-        .route("/relocate", post(relocate))
-        .route("/log", get(log))
-        .route_layer(middleware::from_fn(refuse_read_only_changes))
-        // Below that layer, so that a read-only key can give itself up.
-        .route("/sign-out", post(sign_out))
-        .route_layer(middleware::from_fn_with_state(root.clone(), require_key));
-    // The one request without a key, added after the layer that asks for one.
     let guessing = Arc::new(Mutex::new(Guessing::default()));
+    let mut api = Router::new();
+    for route in table(guessing.clone()) {
+        let check = middleware::from_fn_with_state((root.clone(), route.needs), allow);
+        api = api.route(route.path, route.handler.route_layer(check));
+    }
+    let api = api.route_layer(middleware::from_fn_with_state(root.clone(), require_key));
+    // The one request without a key, added after the layer that asks for one.
     let api = api.route(
         "/sign-in",
-        post(move |State(root): State<Root>, body: Bytes| sign_in(guessing, root, body))
-            .layer(DefaultBodyLimit::max(MAX_SIGN_IN)),
+        axum::routing::post(move |State(root): State<Root>, body: Bytes| {
+            sign_in(guessing, root, body)
+        })
+        .layer(DefaultBodyLimit::max(MAX_SIGN_IN)),
     );
     Router::new()
         .route(
             "/",
-            get(|| page("text/html", include_str!("../web/index.html"))),
+            axum::routing::get(|| page("text/html", include_str!("../web/index.html"))),
         )
         .route(
             "/app.js",
-            get(|| page("text/javascript", include_str!("../web/app.js"))),
+            axum::routing::get(|| page("text/javascript", include_str!("../web/app.js"))),
         )
         .route(
             "/style.css",
-            get(|| page("text/css", include_str!("../web/style.css"))),
+            axum::routing::get(|| page("text/css", include_str!("../web/style.css"))),
         )
         .route("/health", {
             // Needs no key, so what it writes must not depend on how often it is asked.
             let stored = Arc::new(Mutex::new(None));
-            get(move |State(root): State<Root>| health(stored, root))
+            axum::routing::get(move |State(root): State<Root>| health(stored, root))
         })
         .nest("/api/v1", api)
         .with_state(root)
@@ -118,7 +219,10 @@ impl IntoResponse for Failure {
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
         let status = match error {
-            Error::NoSuchFile(_) | Error::NoSuchVersion { .. } => StatusCode::NOT_FOUND,
+            Error::NoSuchFile(_) | Error::NoSuchVersion { .. } | Error::NotFound(_) => {
+                StatusCode::NOT_FOUND
+            }
+            Error::Forbidden(_) => StatusCode::FORBIDDEN,
             // Not 401, which would tell a client that its key is wrong.
             Error::SignInRefused => StatusCode::FORBIDDEN,
             Error::InvalidName { .. }
@@ -131,6 +235,9 @@ impl From<Error> for Failure {
             | Error::ListedTwice(_)
             | Error::BadComputer
             | Error::TypeChanged(_)
+            | Error::BadUsername
+            | Error::BadPassword
+            | Error::Invalid(_)
             | Error::ChecksumMismatch { .. } => StatusCode::BAD_REQUEST,
             Error::NameTaken(_)
             | Error::Renamed { .. }
@@ -146,7 +253,10 @@ impl From<Error> for Failure {
             | Error::EverReleased(_)
             | Error::HandMadeKey(_)
             | Error::StillUsed { .. }
-            | Error::MixedVersions { .. } => StatusCode::CONFLICT,
+            | Error::MixedVersions { .. }
+            | Error::Conflict(_)
+            | Error::Changed
+            | Error::LastAdministrator => StatusCode::CONFLICT,
             _ => {
                 eprintln!("error: {error}");
                 StatusCode::INTERNAL_SERVER_ERROR
@@ -161,13 +271,19 @@ async fn with_vault<T: Send + 'static>(
     root: Root,
     work: impl FnOnce(&Vault) -> Result<T, Failure> + Send + 'static,
 ) -> Result<T, Failure> {
-    tokio::task::spawn_blocking(move || work(&Vault::open(&root)?))
-        .await
-        .unwrap_or_else(|e| {
-            eprintln!("error: {e}");
-            let message = "the server hit a bug; see its log".into();
-            Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, message))
-        })
+    // Set for every request that came with a key, by `require_key`.
+    let user = ACTING.try_with(|user| *user).unwrap_or_default();
+    tokio::task::spawn_blocking(move || {
+        let mut vault = Vault::open(&root)?;
+        vault.act_for(user);
+        work(&vault)
+    })
+    .await
+    .unwrap_or_else(|e| {
+        eprintln!("error: {e}");
+        let message = "the server hit a bug; see its log".into();
+        Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, message))
+    })
 }
 
 /// The key in a request's headers.
@@ -192,27 +308,55 @@ async fn require_key(
     let key = with_vault(root, move |vault| Ok(vault.authenticate(&key)?))
         .await?
         .ok_or_else(unknown_key)?;
+    let user = key.user_id;
     request.extensions_mut().insert(key);
-    Ok(next.run(request).await)
+    Ok(ACTING.scope(user, next.run(request)).await)
 }
 
-/// Decided here, once, so that a new request type can't forget it.
-async fn refuse_read_only_changes(request: Request, next: Next) -> Result<Response, Failure> {
-    let can_write = request
+/// Refuses what the key may not do. Decided here, once, from the table of requests.
+async fn allow(
+    State((root, needs)): State<(Root, Needs)>,
+    request: Request,
+    next: Next,
+) -> Result<Response, Failure> {
+    let key = request
         .extensions()
         .get::<KeyInfo>()
-        .is_some_and(|k| k.can_write);
-    if !can_write && request.method() != Method::GET && request.method() != Method::HEAD {
-        return Err(Failure(
-            StatusCode::FORBIDDEN,
-            "this key can only read".into(),
-        ));
+        .cloned()
+        .ok_or_else(unknown_key)?;
+    let reads = request.method() == Method::GET || request.method() == Method::HEAD;
+    let refusal = if !key.can_write && !reads && needs != Needs::Key {
+        Some("this key can only read".to_owned())
+    } else if let Needs::Right(right) = needs {
+        let rights = with_vault(root, move |vault| Ok(vault.rights(&key)?)).await?;
+        (!rights.contains(&right))
+            .then(|| format!("you don't have the right to do this; it needs \"{right}\""))
+    } else {
+        None
+    };
+    if let Some(refusal) = refusal {
+        // Closing the connection on a sender who is still busy would lose them the reason.
+        let mut body = request.into_body().into_data_stream();
+        while body.next().await.is_some_and(|piece| piece.is_ok()) {}
+        return Err(Failure(StatusCode::FORBIDDEN, refusal));
     }
     Ok(next.run(request).await)
 }
 
 /// Whoever the request's key belongs to, as found by `require_key`.
 struct Caller(Actor);
+
+/// The same, with all that is known about the key.
+struct Key(KeyInfo);
+
+impl FromRequestParts<Root> for Key {
+    type Rejection = Failure;
+
+    async fn from_request_parts(parts: &mut Parts, _: &Root) -> Result<Self, Failure> {
+        let key = parts.extensions.get::<KeyInfo>().ok_or_else(unknown_key)?;
+        Ok(Self(key.clone()))
+    }
+}
 
 impl FromRequestParts<Root> for Caller {
     type Rejection = Failure;
@@ -246,6 +390,78 @@ impl Guessing {
     }
 }
 
+/// Runs a check of a password, one at a time and more slowly after wrong ones.
+async fn guarded<T: Send + 'static>(
+    guessing: Arc<Mutex<Guessing>>,
+    root: Root,
+    check: impl FnOnce(&Vault) -> vault::Result<T> + Send + 'static,
+) -> Result<T, Failure> {
+    let too_many = |message: String| Failure(StatusCode::TOO_MANY_REQUESTS, message);
+    // One at a time, because checking a password takes a fair amount of memory.
+    let mut guessing = guessing
+        .try_lock_owned()
+        .map_err(|_| too_many("another sign-in is being checked; try again in a moment".into()))?;
+    let now = Instant::now();
+    if let Some(wait) = guessing
+        .wait_until
+        .and_then(|t| t.checked_duration_since(now))
+    {
+        let seconds = wait.as_secs() + 1;
+        return Err(too_many(format!(
+            "too many wrong sign-ins; try again in {seconds} s"
+        )));
+    }
+    // The guard goes along, so that hanging up neither lets the next one in early nor goes
+    // uncounted.
+    with_vault(root, move |vault| {
+        let result = check(vault);
+        match &result {
+            Err(Error::SignInRefused) => guessing.wrong(),
+            _ => *guessing = Guessing::default(),
+        }
+        Ok(result?)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct NewPassword {
+    old: String,
+    new: String,
+}
+
+async fn own_password(
+    guessing: Arc<Mutex<Guessing>>,
+    Key(key): Key,
+    State(root): State<Root>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Reply<Done> {
+    let request: NewPassword = from_json(&body)?;
+    let used = bearer(&headers).ok_or_else(unknown_key)?.to_owned();
+    let Some(user) = key.user_id else {
+        return Err(Failure(
+            StatusCode::CONFLICT,
+            "this key belongs to no user, so it has no password".into(),
+        ));
+    };
+    guarded(guessing, root, move |vault| {
+        vault.change_own_password(user, &used, &request.old, &request.new)
+    })
+    .await
+    .map_err(|Failure(status, message)| match status {
+        StatusCode::FORBIDDEN => Failure(status, "the old password is not right".into()),
+        _ => Failure(status, message),
+    })?;
+    Ok(Json(Done {}))
+}
+
+/// Said in fixed words, because what the parser says can quote a password.
+fn from_json<T: DeserializeOwned>(body: &[u8]) -> Result<T, Failure> {
+    serde_json::from_slice(body)
+        .map_err(|_| Failure(StatusCode::BAD_REQUEST, "the request is not right".into()))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SignIn {
@@ -274,35 +490,13 @@ async fn sign_in(
             "the sign-in request is not right".into(),
         )
     })?;
-    let too_many = |message: String| Failure(StatusCode::TOO_MANY_REQUESTS, message);
-    // One at a time, because checking a password takes a fair amount of memory.
-    let mut guessing = guessing
-        .try_lock_owned()
-        .map_err(|_| too_many("another sign-in is being checked; try again in a moment".into()))?;
-    let now = Instant::now();
-    if let Some(wait) = guessing
-        .wait_until
-        .and_then(|t| t.checked_duration_since(now))
-    {
-        let seconds = wait.as_secs() + 1;
-        return Err(too_many(format!(
-            "too many wrong sign-ins; try again in {seconds} s"
-        )));
-    }
-    // The guard goes along, so that hanging up neither lets the next one in early nor goes
-    // uncounted.
-    let signed = with_vault(root, move |vault| {
-        let result = vault.sign_in(
+    let signed = guarded(guessing, root, move |vault| {
+        vault.sign_in(
             &request.username,
             &request.password,
             &request.computer,
             !request.read_only,
-        );
-        match &result {
-            Err(Error::SignInRefused) => guessing.wrong(),
-            _ => *guessing = Guessing::default(),
-        }
-        Ok(result?)
+        )
     })
     .await?;
     let reply = SignedIn {
@@ -389,9 +583,10 @@ async fn warnings(_: Caller, State(root): State<Root>) -> Reply<Vec<String>> {
     Ok(Json(warnings))
 }
 
-/// Who the key belongs to, so that a client can tell which check-outs are its own.
-async fn me(Caller(actor): Caller) -> Json<Actor> {
-    Json(actor)
+/// Who the key belongs to, so that a client can tell which check-outs are its own, and what it
+/// may do, so that a client can hide the rest.
+async fn me(Key(key): Key, State(root): State<Root>) -> Reply<vault::Me> {
+    with_vault(root, move |vault| Ok(Json(vault.me(&key)?))).await
 }
 
 #[derive(Deserialize)]
@@ -422,21 +617,45 @@ async fn file(_: Caller, State(root): State<Root>, Path(name): Path<String>) -> 
     with_vault(root, move |vault| Ok(Json(vault.file(&name)?))).await
 }
 
+/// A version with the changes of state that were made on it.
+#[derive(Serialize)]
+struct VersionAnswer {
+    #[serde(flatten)]
+    version: Version,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    state_changes: Vec<vault::LogEntry>,
+}
+
 async fn versions(
     _: Caller,
     State(root): State<Root>,
     Path(name): Path<String>,
-) -> Reply<Vec<Version>> {
-    with_vault(root, move |vault| Ok(Json(vault.history(&name)?))).await
+) -> Reply<Vec<VersionAnswer>> {
+    with_vault(root, move |vault| {
+        let changes = vault.state_changes(&name)?;
+        let versions = vault.history(&name)?.into_iter().map(|version| {
+            let state_changes = changes
+                .iter()
+                .filter(|change| change.version == Some(version.number))
+                .cloned()
+                .collect();
+            VersionAnswer {
+                version,
+                state_changes,
+            }
+        });
+        Ok(Json(versions.collect()))
+    })
+    .await
 }
 
 async fn references(
     _: Caller,
     State(root): State<Root>,
     Path((name, number)): Path<(String, u32)>,
-) -> Reply<Vec<vault::UsedVersion>> {
+) -> Reply<Vec<vault::ConfiguredUse>> {
     with_vault(root, move |vault| {
-        Ok(Json(vault.references(&name, Some(number))?))
+        Ok(Json(vault.configured_references(&name, Some(number))?))
     })
     .await
 }
@@ -542,6 +761,8 @@ struct UploadHeader {
     references: Option<Vec<Reference>>,
     #[serde(default)]
     card: BTreeMap<String, String>,
+    configurations: Option<ConfigurationValues>,
+    active_configuration: Option<String>,
 }
 
 /// Far more than an assembly with ten thousand references needs.
@@ -568,6 +789,10 @@ impl From<UploadHeader> for CheckIn {
             expected: Some(header.checksum),
             references: header.references,
             card: header.card,
+            configurations: Configurations {
+                configurations: header.configurations,
+                active_configuration: header.active_configuration,
+            },
         }
     }
 }
@@ -631,10 +856,38 @@ async fn relocate(
     State(root): State<Root>,
     body: Body,
 ) -> Reply<Vec<FileInfo>> {
-    upload(root, body, move |vault, content, change: Relocation| {
-        vault.relocate(&actor, &change, content)
-    })
+    upload(
+        root,
+        body,
+        move |vault, content, mut header: serde_json::Value| {
+            let (change, configurations) = relocation(&mut header)?;
+            vault.relocate_configured(&actor, &change, &configurations, content)
+        },
+    )
     .await
+}
+
+/// Takes what each update says about configurations out of the first line, and reads the rest as
+/// before.
+fn relocation(header: &mut serde_json::Value) -> vault::Result<(Relocation, Vec<Configurations>)> {
+    let bad = |e: serde_json::Error| {
+        Error::Invalid(format!("the first line of the upload is not right: {e}"))
+    };
+    let mut configurations = Vec::new();
+    let updates = header
+        .get_mut("updates")
+        .and_then(serde_json::Value::as_array_mut);
+    for update in updates.into_iter().flatten() {
+        let mut stated = serde_json::Map::new();
+        if let Some(update) = update.as_object_mut() {
+            for field in ["configurations", "active_configuration"] {
+                stated.extend(update.remove(field).map(|value| (field.to_owned(), value)));
+            }
+        }
+        configurations.push(serde_json::from_value(stated.into()).map_err(bad)?);
+    }
+    let change = Relocation::deserialize(&*header).map_err(bad)?;
+    Ok((change, configurations))
 }
 
 async fn check_out(
@@ -655,19 +908,19 @@ struct UndoQuery {
 struct Done {}
 
 async fn undo_check_out(
-    Caller(actor): Caller,
+    Key(key): Key,
     State(root): State<Root>,
     Path(name): Path<String>,
     Query(query): Query<UndoQuery>,
 ) -> Reply<Done> {
     with_vault(root, move |vault| {
-        vault.undo_check_out(&actor, &name, query.force)?;
+        vault.undo_check_out_for(&key, &name, query.force)?;
         Ok(Json(Done {}))
     })
     .await
 }
 
-async fn delete(
+async fn delete_file(
     Caller(actor): Caller,
     State(root): State<Root>,
     Path(name): Path<String>,
@@ -710,20 +963,81 @@ async fn revisions(
     with_vault(root, move |vault| Ok(Json(vault.revisions(&name)?))).await
 }
 
+#[derive(Default, Deserialize)]
+struct Said {
+    comment: Option<String>,
+}
+
 fn change_state(action: Action) -> MethodRouter<Root> {
-    post(
-        move |Caller(actor): Caller, State(root): State<Root>, Path(name): Path<String>| async move {
+    axum::routing::post(
+        move |Key(key): Key, State(root): State<Root>, Path(name): Path<String>, body: Bytes| async move {
+            // These took nothing before there were comments, so nothing is still fine.
+            let said: Said = if body.is_empty() {
+                Said::default()
+            } else {
+                from_json(&body)?
+            };
             with_vault(root, move |vault| {
-                Ok(Json(vault.change_state(&actor, &name, action)?))
+                let which = Which::Action(action);
+                let comment = said.comment.as_deref();
+                Ok(Json(vault.transition_for(&key, &name, which, comment)?))
             })
             .await
         },
     )
 }
 
+#[derive(Deserialize)]
+struct TransitionRequest {
+    transition: i64,
+    comment: Option<String>,
+}
+
+async fn transition(
+    Key(key): Key,
+    State(root): State<Root>,
+    Path(name): Path<String>,
+    body: Bytes,
+) -> Reply<FileInfo> {
+    let request: TransitionRequest = from_json(&body)?;
+    with_vault(root, move |vault| {
+        let which = Which::Id(request.transition);
+        let comment = request.comment.as_deref();
+        Ok(Json(vault.transition_for(&key, &name, which, comment)?))
+    })
+    .await
+}
+
 #[derive(Deserialize, Serialize)]
 struct Folder {
     folder: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct FolderPath {
+    path: String,
+}
+
+async fn folders(State(root): State<Root>) -> Reply<Vec<String>> {
+    with_vault(root, move |vault| Ok(Json(vault.folders()?))).await
+}
+
+async fn make_folder(State(root): State<Root>, body: Bytes) -> Reply<FolderPath> {
+    let FolderPath { path } = from_json(&body)?;
+    with_vault(root, move |vault| {
+        let path = vault.make_folder(&path)?;
+        Ok(Json(FolderPath { path }))
+    })
+    .await
+}
+
+async fn remove_folder(State(root): State<Root>, body: Bytes) -> Reply<Done> {
+    let FolderPath { path } = from_json(&body)?;
+    with_vault(root, move |vault| {
+        vault.remove_folder(&path)?;
+        Ok(Json(Done {}))
+    })
+    .await
 }
 
 async fn move_to(

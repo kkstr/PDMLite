@@ -30,7 +30,8 @@ Settings from last time are kept. Before an upgrade changes anything, the databa
 
 ## Sign in
 
-Set the username and password once, on the server. It asks for the password twice and doesn't show it:
+Set the first username and password on the server. That makes an administrator. Later, a name that no user has is refused,
+so that a slip of the hand makes nobody: add `--new-administrator` to make another one. It asks for the password twice and doesn't show it:
 
 ```bash
 sudo pdmlite password-set NAME
@@ -38,8 +39,9 @@ sudo pdmlite password-set NAME
 
 From another machine, run `ssh -t USER@SERVER sudo pdmlite password-set NAME`, where `-t` is what lets it ask. The password
 needs at least 8 characters. Then type the username and password into the add-in's settings or the web page. Each computer
-gets a key of its own and keeps that, not the password. Setting the password again ends every sign-in, so do that if you
-forget it or think someone else knows it. `sudo pdmlite key-list` shows the keys, and `sudo pdmlite key-revoke COMPUTER`
+gets a key of its own and keeps that, not the password. Setting a user's password again ends that user's sign-ins, so do
+that if it is forgotten or someone else may know it. If no administrator can get in, run `sudo pdmlite admin-restore NAME`
+and set the password. Other users are made with the administration program. `sudo pdmlite key-list` shows the keys, and `sudo pdmlite key-revoke COMPUTER`
 ends one.
 
 Scripts and agents don't use the password. Give each a key: `sudo pdmlite key-add NAME`, with `--read-only` if it only looks.
@@ -145,10 +147,11 @@ sudo pdmlite key-list
 sudo systemctl start pdmlite
 ```
 
-The password, keys and check-outs come along with the vault.
+The users, passwords, keys and check-outs come along with the vault.
 
 **An old database brings back old ways in.** A key revoked after the backup was made works again, and so does the password
-from that time. Before the server is started, set a new password, which also ends every sign-in, and look through `key-list`:
+from that time, and a user disabled since is enabled again. Before the server is started, set each user a new password, which
+also ends their sign-ins, and look through `user-list` and `key-list`:
 revoke with `sudo pdmlite key-revoke NAME` any key made with `key-add` that shouldn't be there. Sign in again on each computer. Delete `vault-old` once you have seen that everything is there. To restore from
 the cloud, first run `restic restore latest --target FOLDER`, then restore from that folder.
 

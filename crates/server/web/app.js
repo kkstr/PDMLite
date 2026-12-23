@@ -1,9 +1,6 @@
 // The vault's web page. It only reads. All text from the vault is added as text, never as HTML.
 "use strict";
 
-const CARD_FIELDS = ["Document Number", "CAD Number", "Part Name", "Description", "Drawn By", "Project Name",
-  "Project Number", "Material", "Heat Treatment", "Surface Treatment"];
-const STATES = { in_work: "In Work", released: "Released", minor_edit: "Minor Edit", obsolete: "Obsolete" };
 
 const $ = (selector) => document.querySelector(selector);
 const main = $("main");
@@ -58,7 +55,7 @@ const row = (...cells) => el("tr", {}, ...cells.map((cell) => cell instanceof HT
 const fixed = (content) => el("td", { className: "fixed" }, content ?? "");
 
 function stateText(file) {
-  return STATES[file.state] + (file.revision === null ? "" : ", rev " + file.revision);
+  return file.state_name + (file.revision === null ? "" : ", rev " + file.revision);
 }
 function heldBy(file) {
   return file.checkout ? el("span", { className: "held" }, `${file.checkout.user} on ${file.checkout.computer}`) : "";
@@ -78,10 +75,12 @@ function breadcrumbs(folder) {
 }
 
 async function showFolder(folder) {
-  const files = await load("/files");
+  const [files, all] = await Promise.all([load("/files"), load("/folders")]);
   const inside = folder ? folder + "/" : "";
   const below = files.filter((file) => folder ? file.folder.startsWith(inside) : file.folder);
-  const folders = [...new Set(below.map((file) => file.folder.slice(inside.length).split("/")[0]))].sort();
+  // Including empty ones.
+  const folders = all.filter((path) => path.startsWith(inside) && !path.slice(inside.length).includes("/"))
+    .map((path) => path.slice(inside.length));
   return [
     breadcrumbs(folder),
     el("h1", {}, folder ? folder.split("/").pop() : "Vault"),
@@ -109,7 +108,9 @@ async function showDeleted() {
 
 async function showLog() {
   const log = await load("/log");
-  const rows = log.reverse().slice(0, 500).map((entry) => row(fixed(time(entry.at)), entry.action.replaceAll("_", " ")
+  const rows = log.reverse().slice(0, 500).map((entry) => row(fixed(time(entry.at)),
+    (entry.transition ? `${entry.transition}: ${entry.from} to ${entry.to}` : entry.action.replaceAll("_", " "))
+      + (entry.comment ? `, "${entry.comment}"` : "")
       + (entry.was == null ? "" : entry.action === "rename" ? " from " + entry.was : " from /" + entry.was),
     fileLink(entry.file_name, entry.version), fixed(entry.version ? "v" + entry.version : ""),
     `${entry.user} on ${entry.computer}`));
@@ -136,13 +137,16 @@ async function showFile(name, wanted) {
   const file = await load(filePath(name));
   const number = Number(wanted) || file.latest_version;
   const version = `${filePath(name)}/versions/${number}`;
-  const [card, versions, revisions, uses, usedBy] = await Promise.all([load(version + "/card"),
+  const [card, versions, revisions, uses, usedBy, variables] = await Promise.all([load(version + "/card"),
     load(filePath(name) + "/versions"), load(filePath(name) + "/revisions"), load(version + "/references"),
-    load(version + "/where-used")]);
+    load(version + "/where-used"), load("/variables")]);
   const released = card.released;
   const cardRows = [["Part Number", card.part_number], ["Revision", released?.revision],
     ["Checked By", released?.user], ["Release Date", released && time(released.at)],
-    ...CARD_FIELDS.map((field) => [field, card.fields[field]])];
+    // A retired variable still shows where it has a value.
+    ...variables.filter((variable) => !variable.retired || card.fields[variable.name] !== undefined)
+      .map((variable) => [variable.name, card.fields[variable.name] === undefined || !variable.unit
+        ? card.fields[variable.name] : card.fields[variable.name] + " " + variable.unit])];
   const button = el("button", { type: "button" }, `Download v${number}`);
   button.onclick = () => download(file.name, number, button);
   const used = (list, empty) => table(["Name", "Version", "Quantity"],

@@ -1069,6 +1069,7 @@ dependencies = [
  "gethostname",
  "jiff 1.1.1",
  "rpassword",
+ "serde_json",
  "tempfile",
  "vault",
  "working",
@@ -1112,6 +1113,7 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "ureq",
+ "uuid",
  "vault",
 ]
 

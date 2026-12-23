@@ -54,7 +54,8 @@ pdm move Bracket.SLDPRT Projects/Bracket     # only files that nothing uses
 pdm rename Bracket.SLDPRT "Bracket left.SLDPRT"
 ```
 
-- A released or obsolete file can't be checked out, and a checked-out file can't change state.
+- The workflow above is the one a vault starts with. An administrator can change it through the server.
+- A released, locked or obsolete file can't be checked out, and a checked-out file can't change state.
 - An assembly or drawing is only released if everything it uses is Released, in versions that were released.
 - Card values belong to a version. Fields that a check-in doesn't mention keep their value.
 - The vault sets the part number, revision, state, Checked By and release date.
@@ -85,7 +86,9 @@ the `objects` folder of an earlier backup. Backups stop with an error until that
 ## Server
 
 ```powershell
-pdm password-set NAME           # the username and password to sign in with; asks twice
+pdm password-set NAME           # a user's password, asked twice; add --new-administrator to make one
+pdm admin-restore NAME          # enable a user and make them an administrator, if nobody can get in
+pdm user-list                   # users and their groups; admin-log shows what administrators changed
 pdm key-add LAPTOP              # or a key by hand, printed once; add --read-only for one that can't change anything
 cargo run -p pdm-server         # serves PDM_VAULT on http://127.0.0.1:7300
 ```
@@ -110,7 +113,11 @@ no more than once a minute.
 | --- | --- |
 | `POST /sign-in` with `{"username": "...", "password": "...", "computer": "NAME", "read_only": false}` | Answers with `key`, `user` and `computer`. Refused for a while after wrong attempts |
 | `POST /sign-out` | Revokes the request's own key, if signing in made it |
-| `GET /me` | Who the key belongs to |
+| `GET /me`, `POST /me/password` | Who the key belongs to and what it may do; change your own password |
+| `GET /folders`, `POST /folders`, `POST /folders/delete` | Folders, also empty ones |
+| `GET /variables`, `GET /workflow` | The card's variables, and the states and transitions |
+| `GET /files/NAME/transitions`, `POST /files/NAME/transition` | What can be done with a file now, and doing it |
+| `/admin/users`, `/admin/groups`, `/admin/variables`, `/admin/workflow`, `/admin/log` | Administration. The [shared contract](../docs/admin-api.md) has the requests |
 | `GET /files`, `GET /files?deleted=true`, `GET /files?search=TEXT` | Lists files. A search needs every word to appear in the name, folder, part number or latest card |
 | `GET /files/NAME` | Latest version number and who has it checked out |
 | `GET /files/NAME/versions` | History, newest first |
@@ -127,7 +134,8 @@ no more than once a minute.
 | `GET /log?after=N` | Changes after entry N, oldest first |
 
 An upload is one line of JSON, a line break, and then the file's bytes. `checksum` is the SHA-256 of the file and is
-required. `card` holds data card fields to change, such as `{"Material": "S355"}`. `references` can be left out if the last version had none, and `version` in a reference if the latest is meant.
+required. `card` holds data card fields to change, such as `{"Material": "S355"}`. `configurations` can give such fields for each
+configuration, and a reference can name the `configuration` it uses. `references` can be left out if the last version had none, and `version` in a reference if the latest is meant.
 
 ```json
 {"checksum": "ab12...", "comment": "Thicker flange", "references": [{"name": "Bracket.SLDPRT", "version": 2, "quantity": 4}]}
