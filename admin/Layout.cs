@@ -21,6 +21,8 @@ namespace PdmLite
         public bool Bold, Hidden;
         /// <summary>A note about the tick box above, starting where its words start.</summary>
         public bool UnderTick;
+        /// <summary>Starts a line of its own in a Flow.</summary>
+        public bool NewLine;
 
         public static Look Of(Control control)
         {
@@ -54,8 +56,8 @@ namespace PdmLite
             if (stack != null) size = new Size(width, stack.Arrange(width, s));
             else if (flow != null) size = new Size(width, flow.Arrange(width, s));
             else if (control is Label)
-                size = new Size(width, control.Text == "" ? 0 : TextRenderer.MeasureText(control.Text, control.Font, new Size(width, int.MaxValue),
-                    TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl).Height + 2);
+                // Asked of the label, which leaves room beside its words that measuring the words alone would not know of.
+                size = new Size(width, control.Text == "" ? 0 : control.GetPreferredSize(new Size(width, 0)).Height + 2);
             else if (control is CheckBox)
             {
                 control.MaximumSize = new Size(width, 0);
@@ -101,8 +103,8 @@ namespace PdmLite
                 Look look = Look.Of(child);
                 if (look.Hidden) { child.Visible = false; continue; }
                 child.Visible = true;
-                // Where ThemedCheckBox starts its words.
-                int left = pad + (look.UnderTick ? child.Font.Height - 2 + child.Font.Height / 2 : Ui.Px(s, look.Indent));
+                // Where ThemedCheckBox starts its words: past its box and the space after it, and the room GDI leaves beside them.
+                int left = pad + (look.UnderTick ? child.Font.Height - 2 + child.Font.Height * 5 / 16 : Ui.Px(s, look.Indent));
                 Size size = Arranging.Size(child, Math.Max(1, width - pad - left), s);
                 if (size.Height == 0) continue;
                 if (!first) y += Ui.Px(s, look.Gap);
@@ -156,7 +158,7 @@ namespace PdmLite
                     size = new Size(Math.Min(width - 2 * pad, TextRenderer.MeasureText(child.Text, child.Font, System.Drawing.Size.Empty, TextFormatFlags.NoPrefix).Width + 4), size.Height);
                     child.Size = Arranging.Size(child, size.Width, s);
                 }
-                if (x + child.Width > width - pad && line.Count > 0)
+                if ((look.NewLine || x + child.Width > width - pad) && line.Count > 0)
                 {
                     end();
                     x = pad;

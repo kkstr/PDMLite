@@ -25,9 +25,10 @@ namespace PdmLite
         public VariablesPage(AdminWindow window) : base(window, "Variables", "Variable", "Type")
         {
             ListButtons.Add(Make.Button("New variable", New));
-            ListButtons.Add(Make.Button("Move up", delegate { Window.Go(delegate { return Shift(-1); }); }));
+            // Up and down stay side by side, on a line of their own.
+            Look.Of(ListButtons.Add(Make.Button("Move up", delegate { Window.Go(delegate { return Shift(-1); }); }))).NewLine = true;
             ListButtons.Add(Make.Button("Move down", delegate { Window.Go(delegate { return Shift(1); }); }));
-            ListButtons.Add(Make.Button("Import from property file...", delegate { Window.Go(Import); }));
+            Look.Of(ListButtons.Add(Make.Button("Import from property file...", delegate { Window.Go(Import); }))).NewLine = true;
         }
 
         protected override string AddText { get { return "Add variable"; } }
