@@ -816,6 +816,7 @@ fn names_from_the_server_stay_inside_the_vault_folder() {
         "good.txt",
         "up.txt",
         "rooted.txt",
+        "slash.txt",
         "stream.txt",
         "device.txt",
     ] {
@@ -828,12 +829,19 @@ fn names_from_the_server_stay_inside_the_vault_folder() {
     s.tamper("up.txt", "folder", "../outside");
     // Backslashes are not split on, so this whole path would replace the vault folder.
     s.tamper("rooted.txt", "folder", outside.to_str().unwrap());
+    s.tamper("slash.txt", "folder", "/rooted");
     s.tamper("stream.txt", "folder", "good.txt:hidden");
     s.tamper("device.txt", "folder", "a/NUL");
 
     let listed = s.ask("LAPTOP", &["search"], "txt");
     assert_eq!(listed["ok"].as_array().unwrap().len(), 1, "{listed}");
-    for name in ["up.txt", "rooted.txt", "stream.txt", "device.txt"] {
+    for name in [
+        "up.txt",
+        "rooted.txt",
+        "slash.txt",
+        "stream.txt",
+        "device.txt",
+    ] {
         refused(&s.ask("LAPTOP", &["open", name], ""), "can't be kept");
     }
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
