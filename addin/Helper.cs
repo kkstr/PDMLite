@@ -12,6 +12,8 @@ namespace PdmLite
     public class VaultException : Exception
     {
         public VaultException(string message) : base(message) { }
+        /// <summary>Nothing was done because nobody is signed in.</summary>
+        public bool SignedOut;
     }
 
     /// <summary>One JSON object from the helper.</summary>
@@ -61,6 +63,26 @@ namespace PdmLite
         readonly string _program;
 
         public Helper(string program) { _program = program; }
+
+        /// <summary>Where the helper keeps the server, the folder and the sign-in. It changes when they do.</summary>
+        public static string SettingsFile
+        {
+            get
+            {
+                return Environment.GetEnvironmentVariable("PDM_HELPER_SETTINGS") ??
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"PDMLite\helper.json");
+            }
+        }
+
+        /// <summary>Opens the one sign-in window, which belongs to the program by the clock.</summary>
+        public void OpenSignIn()
+        {
+            string program = Path.Combine(Path.GetDirectoryName(_program), "PdmLite.Admin.exe");
+            try { Process.Start(program, "--sign-in"); }
+            catch (Exception ex) { throw new VaultException("The sign-in window could not be opened: " + ex.Message); }
+        }
+
+        public const string SignInOffer = "You are signed out of the vault.\n\nSign in now?";
 
         public Answer Run(string command, params string[] arguments) { return new Answer(Ask(null, command, arguments)); }
 
@@ -125,7 +147,8 @@ namespace PdmLite
             }
             catch (ArgumentException) { }
             if (answer == null) throw new VaultException("The PDMLite helper stopped without an answer.");
-            if (answer.ContainsKey("error")) throw new VaultException(Convert.ToString(answer["error"]));
+            if (answer.ContainsKey("error"))
+                throw new VaultException(Convert.ToString(answer["error"])) { SignedOut = answer.ContainsKey("signed_out") };
             return answer["ok"];
         }
     }

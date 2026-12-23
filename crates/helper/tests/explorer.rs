@@ -451,10 +451,12 @@ fn a_listed_file_that_was_moved_still_gets_new_versions() {
     let moved = s.path(r"Jigs\P.SLDPRT");
     s.wait("the move", || moved.exists());
     s.change("P.SLDPRT", b"version two");
+    // The size arrives a moment before the file is marked read-only again.
     s.wait("the new size", || {
         fs::metadata(&moved).is_ok_and(|m| m.len() == 11)
+            && online_only(&moved)
+            && read_only(&moved)
     });
-    assert!(online_only(&moved) && read_only(&moved));
     assert_eq!(fs::read(&moved).unwrap(), b"version two");
 }
 

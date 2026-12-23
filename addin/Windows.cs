@@ -301,13 +301,11 @@ namespace PdmLite
         {
             string server = "http://127.0.0.1:7300";
             string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "PDMLite");
-            bool connected = false;
-            try
+                        try
             {
                 Answer current = helper.Run("settings");
                 server = current.Text("server");
                 folder = current.Text("folder");
-                connected = true;
             }
             catch (VaultException) { } // Not set up yet, so offer the defaults.
 
@@ -315,8 +313,6 @@ namespace PdmLite
             using (PdmForm form = NewForm("settings", "PDMLite settings", 550, 570, 440, 330))
             {
                 TextBox address = new TextBox { Text = server };
-                TextBox username = new TextBox();
-                TextBox password = new TextBox { UseSystemPasswordChar = true };
                 CheckBox byKey = new ThemedCheckBox(form.Theme, "Use a &key instead (from: pdm key-add NAME)") { AutoSize = true };
                 TextBox key = new TextBox { UseSystemPasswordChar = true };
                 TextBox place = new TextBox { Text = folder };
@@ -332,16 +328,13 @@ namespace PdmLite
                     rows.Controls.Add(box);
                 };
                 add("&Server address", address);
-                add("&Username", username);
-                add("&Password", password);
                 add(null, byKey);
                 add(null, key);
                 add("Vault &folder on this computer, shown in File Explorer", place);
                 CheckBox sameVault = new ThemedCheckBox(form.Theme, "The folder already &holds this vault's files, so use it as it is") { AutoSize = true };
                 add(null, sameVault);
-                if (connected)
                 {
-                    Label note = new Label { Text = "To change only the folder, leave the sign-in empty.", AutoSize = true, ForeColor = form.Theme.Faint };
+                    Label note = new Label { Text = "You sign in from the PDMLite icon by the clock. A new server address signs you out.", AutoSize = true, ForeColor = form.Theme.Faint };
                     notes.Add(note);
                     rows.Controls.Add(note);
                 }
@@ -352,16 +345,11 @@ namespace PdmLite
                     box.TabStop = yes;
                     box.BackColor = yes ? form.Theme.Field : form.Theme.Back;
                 };
-                Action choose = delegate
-                {
-                    usable(key, byKey.Checked);
-                    usable(username, !byKey.Checked);
-                    usable(password, !byKey.Checked);
-                };
+                Action choose = delegate { usable(key, byKey.Checked); };
                 byKey.CheckedChanged += delegate { Ui.Guard(delegate { choose(); }); };
                 choose();
                 form.Controls.Add(rows);
-                Button connect = AddButtons(form, "Connect", true);
+                Button connect = AddButtons(form, "Save", true);
                 form.AcceptButton = connect;
                 Action wrap = delegate
                 {
@@ -402,14 +390,9 @@ namespace PdmLite
                         request["server"] = address.Text.Trim();
                         request["folder"] = place.Text.Trim();
                         if (byKey.Checked) request["key"] = key.Text.Trim();
-                        else
-                        {
-                            request["username"] = username.Text.Trim();
-                            // As typed: a password may start or end with a space.
-                            request["password"] = password.Text;
-                        }
+                        else request["later"] = true;
                         Answer me = helper.Send(request, "setup");
-                        Tell("Connected as " + me.Text("user") + " on " + me.Text("computer") + ".");
+                        Tell(me.Is("signed_out") ? "Saved. Sign in to use the vault." : "Saved. Connected as " + me.Text("user") + " on " + me.Text("computer") + ".");
                         return;
                     }
                     catch (VaultException ex) { Tell(ex.Message); }

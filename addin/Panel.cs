@@ -127,7 +127,19 @@ namespace PdmLite
             Say("", false);
             Rescale(Ui.ScaleOf(IntPtr.Zero));
             // Inside SOLIDWORKS no message says that the window went to another monitor, so it is looked at.
-            _watch.Tick += delegate { Ui.Guard(delegate { CheckScale(); }); };
+            DateTime signedIn = File.GetLastWriteTimeUtc(Helper.SettingsFile);
+            _watch.Tick += delegate
+            {
+                Ui.Guard(delegate
+                {
+                    CheckScale();
+                    // Signed in or out elsewhere: what is shown is asked for again.
+                    DateTime now = File.GetLastWriteTimeUtc(Helper.SettingsFile);
+                    if (now == signedIn) return;
+                    signedIn = now;
+                    _run("refresh", new string[0]);
+                });
+            };
             _watch.Start();
         }
 

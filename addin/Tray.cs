@@ -1,0 +1,306 @@
+// PdmLite.Admin.exe: the one place to sign in. It sits by the clock from the time Windows starts, and what
+// is signed in here serves File Explorer, the right-click menu and SOLIDWORKS. It also holds PDM Admin.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace PdmLite
+{
+    class Tray : ApplicationContext
+    {
+        const string Start = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        readonly string _folder = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+        readonly Helper _helper;
+        readonly AccountWindows _account;
+        readonly NotifyIcon _icon = new NotifyIcon();
+        readonly ContextMenuStrip _menu = new ContextMenuStrip();
+        readonly Control _ui = new Control();
+        readonly System.Windows.Forms.Timer _poll = new System.Windows.Forms.Timer { Interval = 5000 };
+        Session _session = new Session();
+        AdminWindow _admin;
+        DateTime _written;
+        bool _asking, _leaving, _busy;
+
+        public Tray()
+        {
+            _helper = new Helper(Path.Combine(_folder, "pdm-helper.exe"));
+            _account = new AccountWindows(_helper, delegate { return Ui.WindowsIsDark; });
+            IntPtr made = _ui.Handle;
+            GC.KeepAlive(made);
+            _icon.ContextMenuStrip = _menu;
+            _icon.DoubleClick += delegate { Ui.Guard(delegate { if (_session.SignedIn) OpenVault(); else SignIn(); }); };
+            _menu.Opening += delegate { Ui.Guard(Fill); };
+            Show(_session);
+            _icon.Visible = true;
+            // Often enough to follow sign-ins made elsewhere at once, and the server only now and then.
+            int ticks = 0;
+            _poll.Interval = 1000;
+            _poll.Tick += delegate
+            {
+                Ui.Guard(delegate
+                {
+                    DateTime written = File.GetLastWriteTimeUtc(Helper.SettingsFile);
+                    if (written != _written || ++ticks >= 15)
+                    {
+                        _written = written;
+                        ticks = 0;
+                        Look();
+                    }
+                });
+            };
+            _poll.Start();
+            Look();
+        }
+
+        /// <summary>Starts with Windows from now on.</summary>
+        public static void StartWithWindows()
+        {
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(Start))
+                key.SetValue("PDMLite.Admin", "\"" + Assembly.GetExecutingAssembly().Location + "\" --background");
+        }
+
+        /// <summary>Asked from another thread, by a second start of the program.</summary>
+        public void Asked(string what)
+        {
+            _ui.BeginInvoke((Action)delegate
+            {
+                Ui.Guard(delegate
+                {
+                    if (what == "exit") Leave();
+                    else if (what == "sign-in" || !_session.SignedIn) SignIn();
+                    // Starting it for the first time only asks for a sign-in that is missing.
+                    else if (what == "start") return;
+                    else if (_session.Admin) Administer();
+                    else OpenVault();
+                });
+            });
+        }
+
+        /// <summary>Finds out who is signed in, without making anything wait.</summary>
+        void Look(Action then = null)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                Session found = null;
+                try { found = Session.Read(_helper); }
+                catch (VaultException) { }
+                _ui.BeginInvoke((Action)delegate
+                {
+                    Ui.Guard(delegate
+                    {
+                        if (found != null && !found.Same(_session))
+                        {
+                            bool other = found.User != _session.User || found.SignedIn != _session.SignedIn;
+                            Show(found);
+                            if (other && _admin != null && !_admin.IsDisposed && _admin.Visible) Reload();
+                        }
+                        else if (found != null) _session = found;
+                        if (then != null) then();
+                    });
+                });
+            });
+        }
+
+        void Show(Session session)
+        {
+            _session = session;
+            Color dot = !session.SignedIn ? Color.FromArgb(150, 155, 160) : !session.Reachable ? Color.FromArgb(235, 150, 40) : Color.FromArgb(50, 170, 80);
+            Icon old = _icon.Icon;
+            _icon.Icon = Draw(dot);
+            if (old != null) old.Dispose();
+            string text = "PDMLite: " + session.Said;
+            // The most Windows takes.
+            _icon.Text = text.Length > 63 ? text.Substring(0, 63) : text;
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern bool DestroyIcon(IntPtr icon);
+
+        /// <summary>A vault with a dot that says how things stand.</summary>
+        static Icon Draw(Color dot)
+        {
+            using (Bitmap picture = new Bitmap(32, 32))
+            {
+                using (Graphics g = Graphics.FromImage(picture))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (Brush body = new SolidBrush(Color.FromArgb(0, 95, 184))) g.FillRectangle(body, 2, 4, 24, 24);
+                    using (Pen wheel = new Pen(Color.White, 3))
+                    {
+                        g.DrawEllipse(wheel, 8, 10, 12, 12);
+                        g.DrawLine(wheel, 14, 16, 14, 11);
+                    }
+                    using (Brush mark = new SolidBrush(dot)) g.FillEllipse(mark, 16, 16, 15, 15);
+                    using (Pen edge = new Pen(Color.White, 2)) g.DrawEllipse(edge, 16, 16, 15, 15);
+                }
+                IntPtr handle = picture.GetHicon();
+                Icon icon = (Icon)Icon.FromHandle(handle).Clone();
+                DestroyIcon(handle);
+                return icon;
+            }
+        }
+
+        void Fill()
+        {
+            Theme theme = new Theme(Ui.WindowsIsDark);
+            theme.Apply(_menu);
+            _menu.Items.Clear();
+            _menu.Items.Add(new ToolStripMenuItem(_session.Said) { Enabled = false });
+            _menu.Items.Add(new ToolStripSeparator());
+            if (_session.SignedIn) Item("Sign out...", SignOut);
+            else Item("Sign in...", SignIn);
+            Item("Open the vault", OpenVault).Enabled = _session.Folder != "";
+            if (_session.SignedIn && _session.Admin) Item("Administration", Administer);
+            if (_session.SignedIn) Item("Change password...", delegate { Ask(delegate { _account.ChangePassword(); }); });
+            Item("Settings...", delegate { Ask(delegate { new Dialogs().EditSettings(_helper); }); });
+            _menu.Items.Add(new ToolStripSeparator());
+            Item("Exit", Leave);
+        }
+
+        ToolStripMenuItem Item(string text, Action action)
+        {
+            ToolStripMenuItem item = new ToolStripMenuItem(text);
+            item.Click += delegate { Ui.Guard(action); };
+            _menu.Items.Add(item);
+            return item;
+        }
+
+        /// <summary>One window of this kind at a time, however often it is asked for.</summary>
+        void Ask(Action window)
+        {
+            if (_asking) return;
+            _asking = true;
+            try { window(); }
+            catch (VaultException ex) { new Dialogs().Tell(ex.Message); }
+            finally { _asking = false; }
+            Look();
+        }
+
+        void SignIn()
+        {
+            if (_busy) return;
+            _busy = true;
+            // What is known may be old, so it is asked for first.
+            Look(delegate
+            {
+                _busy = false;
+                if (_session.SignedIn && _session.Reachable) return;
+                if (_session.Server != "") Ask(delegate { _account.SignIn(_session); });
+                else
+                {
+                    Ask(delegate { new Dialogs().EditSettings(_helper); });
+                    Look(delegate { if (_session.Server != "" && !_session.SignedIn) Ask(delegate { _account.SignIn(_session); }); });
+                }
+            });
+        }
+
+        void SignOut()
+        {
+            if (!MayClose("sign out")) return;
+            Ask(delegate
+            {
+                if (_account.SignOut(_session) && _admin != null && !_admin.IsDisposed) _admin.Hide();
+            });
+        }
+
+        void OpenVault()
+        {
+            if (Directory.Exists(_session.Folder)) Process.Start("explorer.exe", "\"" + _session.Folder + "\"");
+        }
+
+        void Administer()
+        {
+            bool made = _admin == null || _admin.IsDisposed;
+            if (made)
+            {
+                _admin = new AdminWindow(new Theme(Ui.WindowsIsDark), new HelperAdminClient(Path.Combine(_folder, "pdm-helper.exe")));
+                // Closing or minimising only puts it away. Exit is in the menu by the clock.
+                _admin.FormClosing += delegate(object sender, FormClosingEventArgs e)
+                {
+                    if (_leaving || e.CloseReason != CloseReason.UserClosing) return;
+                    e.Cancel = true;
+                    _admin.Hide();
+                };
+                _admin.Resize += delegate
+                {
+                    if (_admin.WindowState != FormWindowState.Minimized) return;
+                    _admin.Hide();
+                    _admin.WindowState = FormWindowState.Normal;
+                };
+            }
+            _admin.Show();
+            _admin.Activate();
+            if (!made && !_admin.HasUnsavedChanges) Reload();
+        }
+
+        async void Reload()
+        {
+            try { await _admin.Reload(); }
+            catch (Exception ex) { Ui.Report(ex); }
+        }
+
+        /// <summary>Whether unsaved changes in PDM Admin may be lost.</summary>
+        bool MayClose(string purpose)
+        {
+            return _admin == null || _admin.IsDisposed || !_admin.HasUnsavedChanges ||
+                new Dialogs().Discard("PDM Admin has changes that are not saved. To keep them, cancel, and save them first.\n\nAnd " + purpose + "?", "Discard changes");
+        }
+
+        void Leave()
+        {
+            if (!MayClose("exit")) return;
+            _leaving = true;
+            _icon.Visible = false;
+            _icon.Dispose();
+            _poll.Dispose();
+            ExitThread();
+        }
+    }
+
+    static class TrayProgram
+    {
+        [STAThread]
+        static int Main(string[] args)
+        {
+            // --background is how Windows and setup start it: no window.
+            string what = args.Length > 0 ? args[0].TrimStart('-') : "";
+            Ui.PerMonitorProgram();
+            Application.EnableVisualStyles();
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += delegate(object sender, ThreadExceptionEventArgs e) { Ui.Report(e.Exception); };
+
+            // One for each Windows session. A second start only passes on what is wanted.
+            bool first;
+            using (Mutex one = new Mutex(true, @"Local\PDMLite.Admin", out first))
+            {
+                Dictionary<string, EventWaitHandle> asks = new[] { "show", "sign-in", "exit" }.ToDictionary(
+                    name => name, name => new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\PDMLite.Admin." + name));
+                if (!first)
+                {
+                    EventWaitHandle ask;
+                    if (what != "background") (asks.TryGetValue(what, out ask) ? ask : asks["show"]).Set();
+                    return 0;
+                }
+                if (what == "exit") return 0;
+                Tray.StartWithWindows();
+                Tray tray = new Tray();
+                foreach (KeyValuePair<string, EventWaitHandle> ask in asks)
+                {
+                    string name = ask.Key;
+                    ThreadPool.RegisterWaitForSingleObject(ask.Value, delegate { tray.Asked(name); }, null, -1, false);
+                }
+                if (what != "background") tray.Asked(what == "sign-in" ? "sign-in" : "start");
+                Application.Run(tray);
+                return 0;
+            }
+        }
+    }
+}

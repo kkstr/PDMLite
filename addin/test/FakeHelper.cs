@@ -68,6 +68,9 @@ static class FakeHelper
                     File("Workbench frame.SLDDRW", "released", 4, "Projects/Workbench", null, null),
                 };
                 break;
+            case "sign-out":
+                answer = new { signed_out = false, held = new[] { "Bracket left.SLDPRT", "Workbench frame.SLDASM" } };
+                break;
             case "settings":
                 answer = new { server = "http://vault.example:7300", folder = @"C:\PDMLite vault" };
                 break;

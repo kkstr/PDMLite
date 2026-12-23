@@ -45,8 +45,8 @@ enum Command {
     Session,
     /// Sign in to the vault that is set up: {username, password, keep} as JSON on standard input
     SignIn,
-    /// Sign out. {confirmed} on standard input: without it, nothing happens while files are
-    /// checked out here, and they are listed instead
+    /// Sign out. {confirmed} on standard input: without it, nothing happens, and what is
+    /// checked out here is listed, so that it can be asked first
     SignOut,
     /// Ask the server something for the administration window: {method, path, body} as JSON on
     /// standard input
@@ -101,6 +101,9 @@ struct SetupRequest {
     /// server address then also leads to the same vault as before.
     #[serde(default)]
     same_vault: bool,
+    /// Saves the server and folder without signing in, if there is no sign-in to keep.
+    #[serde(default)]
+    later: bool,
 }
 
 #[derive(Deserialize)]
@@ -281,6 +284,8 @@ fn setup(path: &Path) -> Result<Value> {
     }
     let server = |address: &str| address.trim_end_matches('/').to_owned();
     let current = Settings::load(path).ok();
+    let clear_copies = current.as_ref().is_none_or(|old| old.clear_copies);
+    let keep = current.as_ref().is_none_or(|old| old.keep);
     let moved = current
         .as_ref()
         .is_some_and(|old| server(&old.server) != server(&request.server));
@@ -305,13 +310,26 @@ fn setup(path: &Path) -> Result<Value> {
         key,
         folder: request.folder.clone(),
         computer: Some(computer),
-        ..Settings::default()
+        keep,
+        clear_copies,
     };
     let save = |new: &Settings| {
         fs::create_dir_all(&new.folder)
             .with_context(|| format!("creating {}", new.folder.display()))?;
         new.save(path)
     };
+
+    // The server and the folder alone, to sign in afterwards.
+    let signed_in = old.as_ref().is_some_and(|old| !old.key.is_empty());
+    if request.later && request.key.is_empty() && !signed_in {
+        if look && !request.same_vault {
+            check_new_folder(None, &request.folder)?;
+        }
+        let computer = known_computer
+            .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
+        save(&settings(String::new(), computer))?;
+        return Ok(json!({ "signed_out": true }));
+    }
 
     if request.username.is_empty() && request.password.is_empty() {
         let key = if request.key.is_empty() {
@@ -426,7 +444,7 @@ fn sign_out(path: &Path) -> Result<Value> {
         // Without the server there is no telling what may be cleared, so nothing is.
         Err(_) => (Vec::new(), None),
     };
-    if !held.is_empty() && !request.confirmed {
+    if !request.confirmed {
         return Ok(json!({ "signed_out": false, "held": held }));
     }
     // Windows lets only the program that serves the folder empty its files, so it is told which

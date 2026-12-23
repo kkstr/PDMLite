@@ -924,3 +924,27 @@ fn a_folder_with_files_is_only_taken_if_they_are_the_vaults() {
     refused(&connect(false), "notes.docx");
     assert!(connect(true)["ok"].is_object());
 }
+
+#[test]
+fn the_server_and_folder_can_be_saved_before_signing_in() {
+    let s = start();
+    let folder = s.dir.path().join("later");
+    let request = json!({"server": s.server, "folder": folder, "later": true});
+    let reply = s.ask("LATER", &["setup"], &request.to_string());
+    assert_eq!(reply["ok"], json!({"signed_out": true}), "{reply}");
+    assert!(folder.is_dir() && !s.connected("LATER"));
+    let password = s.account();
+    let request = json!({"username": "owner", "password": password, "keep": true});
+    let reply = s.ask("LATER", &["sign-in"], &request.to_string());
+    assert_eq!(reply["ok"]["signed_in"], true, "{reply}");
+    assert!(s.connected("LATER"));
+
+    // A new server signs out, and doesn't take over a folder with files in it.
+    let request = json!({"server": "http://127.0.0.1:1", "folder": folder, "later": true});
+    fs::write(folder.join("Mine.SLDPRT"), "mine").unwrap();
+    refused(
+        &s.ask("LATER", &["setup"], &request.to_string()),
+        "new, empty folder",
+    );
+    assert!(s.connected("LATER"));
+}

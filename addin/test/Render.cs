@@ -206,6 +206,15 @@ namespace PdmLite.Test
             next = "question";
             dialogs.Discard("SOLIDWORKS has changes that aren't saved in: Bracket left.SLDPRT.\n\nGetting the newer version from the vault throws them away. To keep them, cancel, and save each under another name first (File > Save As, saving a copy).\n\nContinue, and lose any changes?", "Discard changes");
 
+            AccountWindows account = new AccountWindows(helper, delegate { return dark; }) { ShowForm = dialogs.ShowForm };
+            Session session = new Session { User = "tester", Server = "http://vault.example:7300" };
+            next = "sign-in";
+            account.SignIn(session);
+            next = "change-password";
+            account.ChangePassword();
+            next = "sign-out";
+            account.SignOut(session);
+
             FileNode root = new FileNode(@"C:\PDMLite vault\Projects\Workbench frame.SLDASM");
             foreach (string name in names.Skip(1)) root.Children.Add(new FileNode(@"C:\PDMLite vault\Projects\" + name));
             foreach (string page in new[] { "Data card", "History" })

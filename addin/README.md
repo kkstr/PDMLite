@@ -20,13 +20,31 @@ installer puts the vault in File Explorer.
    .\target\release\pdm-server.exe
    ```
 
-4. Start SOLIDWORKS and choose **Tools > PDMLite > Settings**. Type the username and password, pick a vault folder and press
-   **Connect**. This PC gets a key and keeps that, not the password. To change only the folder later, leave the sign-in empty.
+4. Right-click the PDMLite icon by the clock and choose **Settings**. Enter the server address, pick a vault folder and
+   press **Save**. Then sign in with your username and password. This PC gets a key and keeps that, not the password.
 
-If this PC already uses a key from `pdm key-add`, it keeps working, and signing in won't replace it. To change over, press
-**Connect** once with the username and password, run the `pdm key-revoke` command it names, and press **Connect** again. Files
-checked out stay checked out to this PC, and new versions are recorded under the new username. A server on another machine
-must be reached over Tailscale, because the password isn't encrypted on the way otherwise.
+A PC that uses a key from `pdm key-add` keeps working. A server on another machine must be reached over Tailscale, because
+the password isn't encrypted on the way otherwise.
+
+## Signing in and out
+
+There is one sign-in for File Explorer, the right-click menu and SOLIDWORKS. It is in the icon by the clock, which starts
+with Windows. A grey dot means signed out, green signed in, and orange that the server can't be reached. The add-in never
+asks for a password: when you are signed out, it offers to open the same sign-in window.
+
+- **Keep me signed in** is off to begin with. Without it you are signed out when you sign out of Windows or restart.
+- The key is stored encrypted for your Windows account, in `%APPDATA%\PDMLite\helper.json`.
+- Signing out lists what is checked out to you first, and asks.
+- Signed out, nothing is downloaded, and the right-click menu only offers **Sign in**.
+- With **Clear copies from this PC when signing out** ticked, unchanged and closed copies become listed-only again.
+  Checked-out files and everything they use, changed files, new files and open files are never removed or altered.
+- If someone else signs in on the same Windows account, your checked-out files are read-only until you are back.
+
+**What the password doesn't protect.** It stops the vault programs, not the disk. Anyone using your Windows account, or
+with administrator rights on the PC, can still read the files that stay on it, and copy them.
+
+**PDM Admin** is in the same icon's menu, for administrators: users, groups, variables, workflow and history. Closing or
+minimising its window puts it away; **Exit** in the icon's menu ends the program.
 
 **Pick an empty vault folder, or the one this PC already used with the same vault.** A folder is refused if it holds files
 that the vault doesn't have at those places with that content, unless they are checked out to this PC. The message names
@@ -118,6 +136,8 @@ the parts an assembly uses. Shift+F10 on a selected file goes straight to that l
 - `CadFile.cs` reads and writes the open file, `VaultActions.cs` holds the actions, and `Helper.cs` runs `pdm-helper.exe`.
   `Addin.cs` is the menu and toolbar tab, `Panel.cs` the panel, `Windows.cs` the dialogs, and `Icons.cs` draws the
   icons. `Relocator.cs` renames and moves. `FileTree.cs` and `FileStatus.cs` work out what is listed. `Menu.cs` is the program behind the Explorer menu.
+- `Tray.cs` is the icon by the clock and `Account.cs` its sign-in windows. With the files in `../admin` they make
+  `PdmLite.Admin.exe`.
 - `Ui.cs` sizes every window for the monitor it is on, follows Windows' text size, and catches mistakes made in our own
   windows, which are written to `%LOCALAPPDATA%\PDMLite\window-errors.log`. Window sizes are remembered under
   `HKCU\Software\PDMLite\Windows`.

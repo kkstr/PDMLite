@@ -195,10 +195,17 @@ namespace PdmLite
         {
             Cursor.Current = Cursors.WaitCursor;
             try { action(); }
-            catch (VaultException ex) { _dialogs.Tell(ex.Message); }
+            catch (VaultException ex) { Failed(ex); }
             catch (Exception ex) { _dialogs.Tell("Something went wrong inside PDMLite.\n\n" + ex); }
             Cursor.Current = Cursors.Default;
             Refresh();
+        }
+
+        void Failed(VaultException failure)
+        {
+            if (!failure.SignedOut) { _dialogs.Tell(failure.Message); return; }
+            try { if (_dialogs.Confirm(Helper.SignInOffer)) _helper.OpenSignIn(); }
+            catch (VaultException ex) { _dialogs.Tell(ex.Message); }
         }
 
         /// <summary>A command from the panel or the toolbar, for the given files.</summary>
