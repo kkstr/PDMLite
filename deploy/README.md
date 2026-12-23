@@ -3,7 +3,7 @@
 Installs the vault server so that it starts by itself and checks itself for damage every week. Nightly backups are
 built in but off until you [connect them](#connect-backups). The same steps work in Ubuntu inside Windows (WSL) now and on the Dell later.
 
-Every change is tested on a fresh Linux machine: install, connect backups, kill the server, unplug the drive, upgrade, then lose the vault and
+Every change is tested on a fresh Linux machine: install, connect backups, kill the server, unplug the drive, upgrade and go back, then lose the vault and
 restore it from the drive and from the cloud copy. WSL itself is not part of that test.
 
 ## Install
@@ -24,7 +24,8 @@ cd ~/PDMLite && git pull && cargo build --release
 sudo deploy/install.sh
 ```
 
-Settings from last time are kept. Make a key for each computer with
+Settings from last time are kept. Before an upgrade changes anything, the database is backed up if you have
+[connected backups](#connect-backups), and otherwise [copied aside](#go-back-after-a-bad-upgrade). Make a key for each computer with
 `sudo pdmlite key-add MY-PC`. `sudo pdmlite` runs any `pdm` command on the server's vault.
 
 ## Connect backups
@@ -81,6 +82,33 @@ Run `sudo chmod 600 /etc/pdmlite-cloud.conf`, make the repository once with `res
 with `sudo systemctl start pdmlite-cloud`.
 
 **Keep the password somewhere other than this machine.** Without it the cloud copy can't be read by anyone, including you.
+
+## Go back after a bad upgrade
+
+Without connected backups, `install.sh` stops the server and copies the database and the old `pdm` and `pdm-server` into
+a new folder under `/var/lib/pdmlite/before-upgrade/` before it installs new ones. It keeps the newest 3, and removes any that a power cut left unfinished.
+Running it again with the same programs makes no copy. This is not a backup: it is on the same drive, and holds no CAD files.
+
+**Going back loses the history of everything done after the upgrade.** Check-ins, releases, renames, check-outs and keys
+made since then are gone from the vault, and part numbers given since then will be given out again. Before you go back,
+download anything checked in since the upgrade.
+
+The old database and the old programs belong together, so put back both:
+
+```bash
+sudo systemctl stop pdmlite
+sudo ls /var/lib/pdmlite/before-upgrade       # choose one, usually the newest
+old=/var/lib/pdmlite/before-upgrade/upgrade-...
+sudo install -d -o pdmlite /var/lib/pdmlite/after-upgrade
+sudo sh -c 'mv /var/lib/pdmlite/vault/vault.db* /var/lib/pdmlite/after-upgrade/'
+sudo sh -c "cp -p $old/vault.db* /var/lib/pdmlite/vault/"
+sudo sh -c "install -m 755 $old/pdm $old/pdm-server /usr/local/bin/"
+sudo systemctl start pdmlite
+```
+
+Don't run `install.sh` from the new version again, or it upgrades again. With backups connected, the database from before
+the upgrade is in the backup folder instead, and you [restore](#restore-or-move-to-another-machine) it with the old
+programs, built from the old commit.
 
 ## Restore, or move to another machine
 

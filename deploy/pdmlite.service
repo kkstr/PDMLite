@@ -1,6 +1,8 @@
 [Unit]
 Description=PDMLite vault server
 After=network.target
+# When listening on a Tailscale address that isn't up yet at boot, keep retrying rather than give up.
+StartLimitIntervalSec=0
 
 [Service]
 User=pdmlite

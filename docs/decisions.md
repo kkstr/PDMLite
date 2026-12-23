@@ -24,6 +24,7 @@ treated as agreed.
 | 2026-12-23 | The vault must be usable from Windows File Explorer, the way SOLIDWORKS PDM is. | The vault folder lists every file, downloads one when it is opened, and has the vault actions on the right-click menu. It sits under This PC, where a network drive would. |
 | 2026-12-23 | The add-in's interface should be like SOLIDWORKS PDM's. | A panel with the assembly's files, their versions and states, a toolbar tab, and dialogs that list every file they touch. |
 | 2026-12-23 | Renaming and moving update the assemblies that use the file, and keep references and history. | Done from SOLIDWORKS or File Explorer, because SOLIDWORKS has to change the paths inside the files. |
+| 2026-12-23 | The Dell OptiPlex 5000 SFF and the TP-Link 16-port switch are bought. | The 5000 SFF replaces the planned OptiPlex 3070 Micro. VaultServer records 16 GB of memory and one 256 GB drive; the processor isn't recorded. |
 
 ## Found out by testing
 
@@ -50,8 +51,9 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
 - From k's home setup notes (2026-12-22): the server starts in WSL2 on the main PC and moves to an always-on Linux mini
   PC when restarts, sleep or gaming get in the way. The notes cover k's wider home setup, not this vault by name, so
   this is a working plan that is easy to change.
-- Planned server hardware (2026-12-22), not bought and not called final by k: Dell OptiPlex 3070 Micro on a 1U shelf, a
-  second 512 GB SSD mirrored inside it, a TP-Link 16-port switch and a 6U open rack. No NAS. No rack UPS while testing.
+- The rest of the server hardware, not called final by k: a second SSD mirrored inside the Dell, a deeper shelf for it and a
+  12U open rack. No NAS for now. No rack UPS while testing.
+- Ubuntu Server 26.04 LTS on the Dell (Claude's suggestion, 2026-12-23), because the installer is already tested on Ubuntu.
 - From k's home setup notes: nightly USB backup plus an encrypted cloud copy, Tailscale for remote
   access with no open router ports, and CAD files worked on from the main PC's SSD.
 - AI agents later, through the API: read-only to start, released files always read-only, deletes need k's approval.
@@ -82,5 +84,7 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   file. The drawing with the same name comes along unless unticked.
 - Details Claude chose for the server (2026-12-23): backups at 02:30 keeping the newest 14, a damage check every Sunday, a
   backup before each upgrade, and warnings on the web page when one fails or is overdue. The encrypted cloud copy uses
-  restic and is off until k picks a provider. Nothing about backups runs or warns until k connects them.
+  restic and is off until k picks a provider. Nothing about backups runs or warns until k connects them. Until then, an
+  upgrade first copies the database and the old programs aside and keeps the newest 3, and the server removes temporary files
+  left by cut-off uploads once they are a day old.
 - One owner login, optional check-in comments, and revisions 0, 1, 2 set by the system.

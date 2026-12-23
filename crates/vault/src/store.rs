@@ -3,6 +3,7 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use tempfile::NamedTempFile;
 
@@ -78,6 +79,22 @@ impl Store {
         Ok((checksum, length))
     }
 
+    /// Removes what uploads cut short by a power cut or a kill left behind. Only old files, because
+    /// a newer one may belong to a command that is still running. Returns how many were removed.
+    pub fn clean_incoming(&self, older_than: Duration) -> Result<usize> {
+        let (mut removed, mut failed) = (0, None);
+        for entry in fs::read_dir(&self.incoming).at(&self.incoming)? {
+            let path = entry.at(&self.incoming)?.path();
+            match remove_if_old(&path, older_than) {
+                Ok(true) => removed += 1,
+                Ok(false) => {}
+                // One file that can't be removed mustn't keep the others.
+                Err(e) => failed = Some(Err(e).at(&path)),
+            }
+        }
+        failed.unwrap_or(Ok(removed))
+    }
+
     pub fn open(&self, checksum: &Checksum) -> Result<File> {
         let path = self.path(checksum);
         match File::open(&path) {
@@ -107,6 +124,18 @@ impl Store {
         let path = self.path(checksum);
         Ok(examine(&path, checksum)?.map(|problem| Error::Damaged { path, problem }))
     }
+}
+
+/// Only plain files. Folders and links were not made by us, so they are left alone.
+fn remove_if_old(path: &Path, older_than: Duration) -> io::Result<bool> {
+    let found = fs::symlink_metadata(path)?;
+    // A time in the future, after the clock has been set back, doesn't count as old.
+    let age = SystemTime::now().duration_since(found.modified()?);
+    if !found.is_file() || !age.is_ok_and(|age| age > older_than) {
+        return Ok(false);
+    }
+    fs::remove_file(path)?;
+    Ok(true)
 }
 
 fn examine(path: &Path, expected: &Checksum) -> Result<Option<&'static str>> {

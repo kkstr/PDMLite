@@ -2,6 +2,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Barrier;
+use std::time::{Duration, SystemTime};
 
 use rusqlite::Connection;
 use rusqlite::types::Value;
@@ -1284,4 +1285,32 @@ fn search_covers_names_numbers_folders_and_the_latest_card() {
     v.undo_check_out(&pc(), "Plate.SLDPRT", true).unwrap_err();
     v.delete(&pc(), "Plate.SLDPRT").unwrap();
     assert!(found("copper").is_empty());
+}
+
+#[test]
+fn old_temporary_files_are_removed_and_nothing_else_is() {
+    let f = fixture();
+    let version = f
+        .vault
+        .add(&pc(), "Part.SLDPRT", &b"part"[..], &comment("first"))
+        .unwrap();
+    let incoming = f.path("vault").join("incoming");
+    let day = Duration::from_secs(24 * 60 * 60);
+    let age = |path: &Path, days: u32| {
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(SystemTime::now() - day * days).unwrap();
+    };
+    for name in ["old", "new"] {
+        fs::write(incoming.join(name), "cut off").unwrap();
+    }
+    fs::create_dir(incoming.join("folder")).unwrap();
+    fs::write(incoming.join("folder").join("inside"), "not ours").unwrap();
+    age(&incoming.join("old"), 2);
+    age(&incoming.join("folder").join("inside"), 2);
+
+    assert_eq!(f.vault.clean_incoming(day).unwrap(), 1);
+    assert!(!incoming.join("old").exists());
+    assert!(incoming.join("new").exists());
+    assert!(incoming.join("folder").join("inside").exists());
+    assert!(f.object(&version).exists());
 }
