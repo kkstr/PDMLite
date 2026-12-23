@@ -144,7 +144,7 @@ async function showFile(name, wanted) {
   // Stored values, and those the vault works out.
   const values = { ...card.fields, ...card.worked_out };
   const cardRows = [["Part Number", card.part_number], ["Revision", released?.revision],
- ["Release Date", released && time(released.at)],
+    ["Release Date", released && time(released.at)],
     // A retired variable still shows where it has a value.
     ...variables.filter((variable) => !variable.retired || values[variable.name] !== undefined)
       .map((variable) => [variable.name, values[variable.name] === undefined || !variable.unit
