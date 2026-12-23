@@ -26,6 +26,7 @@ use cloud_filter::root::{
 use cloud_filter::utility::WriteAt;
 use serde::{Deserialize, Serialize};
 use vault::{Checksum, FileInfo, State, Version};
+use windows_registry::LOCAL_MACHINE;
 use working::Source;
 
 use crate::client::Client;
@@ -286,10 +287,48 @@ fn root_id(folder: &Path) -> Result<SyncRootId> {
     // Named after the folder, so that two vault folders can exist side by side.
     let name = folder.to_string_lossy().to_lowercase();
     let (checksum, _) = Checksum::of(name.as_bytes())?;
+    named(&checksum.to_string()[..16])
+}
+
+fn named(account: &str) -> Result<SyncRootId> {
     Ok(SyncRootIdBuilder::new("PDMLite")
         .user_security_id(SecurityId::current_user()?)
-        .account_name(&checksum.to_string()[..16])
+        .account_name(account)
         .build())
+}
+
+/// Takes out what this user has registered for the folder under another name, and says how many
+/// there were. Earlier versions made the name from the path as it was typed, doubled slashes and
+/// all, and Windows refuses to add one folder under a second name.
+fn unregister_other_names(folder: &Path) -> Result<usize> {
+    let ours = registered_name(folder)?;
+    // All but the last part, which is the same for every folder of this user.
+    let (user, _) = ours.rsplit_once('!').context("a name without parts")?;
+    let same = |path: &Path| {
+        let tidy: PathBuf = path.components().collect();
+        tidy.to_string_lossy().to_lowercase() == folder.to_string_lossy().to_lowercase()
+    };
+    let all = LOCAL_MACHINE
+        .open(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager")?;
+    let mut found = 0;
+    for name in all.keys()? {
+        let account = match name.rsplit_once('!') {
+            Some((start, account)) if start == user && name != ours => account,
+            _ => continue,
+        };
+        // A key left by a registration that failed has nothing in it.
+        let Ok(roots) = all.open(format!(r"{name}\UserSyncRoots")) else {
+            continue;
+        };
+        let here = roots
+            .values()?
+            .any(|(user, _)| roots.get_string(user).is_ok_and(|p| same(Path::new(&p))));
+        // One that can't be taken out is left, and adding the folder then says if it is in the way.
+        if here && named(account)?.unregister().is_ok() {
+            found += 1;
+        }
+    }
+    Ok(found)
 }
 
 /// The name Windows files the folder under in the registry.
@@ -302,9 +341,13 @@ pub fn registered_name(folder: &Path) -> Result<String> {
 
 /// Makes the folder ordinary again. Files that were only listed disappear from it.
 pub fn disconnect(folder: &Path) -> Result<()> {
-    root_id(folder)?
-        .unregister()
-        .with_context(|| format!("disconnecting {}", folder.display()))
+    let context = || format!("disconnecting {}", folder.display());
+    let others = unregister_other_names(folder).with_context(context)?;
+    match root_id(folder)?.unregister() {
+        // There was only an earlier name, which is now gone.
+        Err(_) if others > 0 => Ok(()),
+        done => done.with_context(context),
+    }
 }
 
 impl Folder {
@@ -323,6 +366,8 @@ impl Folder {
             .with_item_property_definition(2, "Checked out")?
             .with_item_property_definition(3, "This copy")?
             .with_path(root)?;
+        unregister_other_names(root)
+            .with_context(|| format!("replacing what {} was added as", root.display()))?;
         root_id(root)?
             .register(info)
             .with_context(|| format!("adding {} to File Explorer", root.display()))?;

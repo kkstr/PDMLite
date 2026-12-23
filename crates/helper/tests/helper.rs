@@ -535,6 +535,27 @@ fn settings_are_only_saved_when_they_work() {
     refused(&s.ask("NEW", &["search"], ""), "isn't connected");
 }
 
+#[test]
+fn doubled_slashes_in_the_folder_are_tidied() {
+    let s = start();
+    let slash = std::path::MAIN_SEPARATOR_STR;
+    let folder = s.folder("PC").to_str().unwrap().to_owned();
+    let typed = format!("{}{slash}{slash}PC{slash}", s.dir.path().display());
+    // Without a key, the one in use is kept.
+    let request = json!({"server": s.server, "folder": typed});
+    let reply = s.ask("PC", &["setup"], &request.to_string());
+    assert_eq!(reply["ok"]["computer"], "PC", "{reply}");
+    assert_eq!(s.ask("PC", &["settings"], "")["ok"]["folder"], folder);
+
+    // Also when an earlier version saved it as it was typed.
+    let file = s.dir.path().join("PC.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(saved["folder"], folder);
+    saved["folder"] = json!(typed);
+    fs::write(&file, saved.to_string()).unwrap();
+    assert_eq!(s.ask("PC", &["settings"], "")["ok"]["folder"], folder);
+}
+
 /// Made as the test runs, so that no password is ever written down.
 fn a_password() -> String {
     format!("{:?}", std::time::Instant::now())

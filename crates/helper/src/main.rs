@@ -17,7 +17,7 @@ use vault::{FileInfo, Move, Relocation, State, Update, UsedVersion, Version};
 use working::Source;
 
 use pdm_helper::client::{Client, UploadHeader, unsure};
-use pdm_helper::settings::Settings;
+use pdm_helper::settings::{self, Settings};
 
 #[derive(Parser)]
 #[command(
@@ -76,6 +76,7 @@ enum Command {
 #[serde(deny_unknown_fields)]
 struct SetupRequest {
     server: String,
+    #[serde(deserialize_with = "settings::tidy")]
     folder: PathBuf,
     #[serde(default)]
     key: String,
