@@ -66,7 +66,8 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
 - Details Claude chose for the add-in (2026-12-23): it writes Revision and Part Number into the file at check-in, using the
   revision the next release will give. Open from vault gets the latest version of everything, not the versions an old
   assembly recorded. The add-in starts the helper once for each action, so the add-in
-  itself keeps nothing running in the background.
+  itself keeps nothing running in the background. The helper gives up after a minute of silence from the server, with
+  longer for the answer to a large upload, and never limits how long a transfer that is moving may take.
 - Details Claude chose for File Explorer (2026-12-23): the entry under This PC leads to the real folder instead of using a
   drive letter, because SOLIDWORKS stores full paths and each file should have only one. It uses the Windows feature behind OneDrive's files on demand, so a small
   program, `pdm-explorer`, runs in the background from sign-in. The add-in's working folder became the vault folder, with the

@@ -54,6 +54,8 @@ assembly, its new and changed parts are ticked too, and a release includes the p
   configuration's own value wins, and Material falls back to the material applied to the part.
 - At check-in the add-in writes `Revision` and `Part Number` into the file, for use in title blocks. A new part only gets
   its number when it is added, so the number is in the file from the second check-in.
+- If the network goes quiet for a minute, the action gives up, so that SOLIDWORKS doesn't hang. After a check-in or
+  another change it then says that it may have been stored: refresh and look before trying again.
 - Toolbox parts count as parts the assembly uses, so they have to be in the vault too.
 - New files get the same folder in the vault as they have in the vault folder on this computer.
 
