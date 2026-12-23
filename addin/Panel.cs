@@ -45,14 +45,14 @@ namespace PdmLite
             AutoScaleMode = AutoScaleMode.None;
             BackColor = _theme.Back;
             ForeColor = _theme.Text;
-            _icons = new FileIcons(18);
+            _icons = new FileIcons(20);
 
             AddButton("check-out", "Check out");
             AddButton("check-in", "Check in");
             AddButton("undo-check-out", "Undo check-out");
             AddButton("get-latest", "Get latest version");
             _buttons.Items.Add(new ToolStripSeparator());
-            _sizes.Add(delegate { _state.Image = Icons.Command("release", Px(20)); });
+            _sizes.Add(delegate { _state.Image = Icons.Command("release", Px(22)); });
             _state.DropDownOpening += delegate { Ui.Guard(delegate { FillStates(_state.DropDownItems); }); };
             _state.DropDownItems.Add("-"); // Otherwise the menu wouldn't open to be filled.
             _buttons.Items.Add(_state);
@@ -63,26 +63,28 @@ namespace PdmLite
             AddButton("settings", "Settings").Alignment = ToolStripItemAlignment.Right;
             _sizes.Add(delegate
             {
-                _buttons.ImageScalingSize = new Size(Px(20), Px(20));
+                _buttons.ImageScalingSize = new Size(Px(22), Px(22));
                 _buttons.Padding = new Padding(Px(4), Px(3), Px(4), Px(3));
                 _buttons.Font = _state.DropDown.Font = Font;
-                _state.DropDown.ImageScalingSize = new Size(Px(16), Px(16));
+                _state.DropDown.ImageScalingSize = new Size(Px(18), Px(18));
             });
             _theme.Apply(_buttons);
             _theme.Apply(_state.DropDown);
 
-            _files = NewList("File", 215, "Version", 58, "State", 78, "Checked out by", 100, "Rev", 36, "Part number", 82);
+            _files = NewList("File", 215, "Version", 58, "State", 78, "Checked out", 90, "Rev", 36, "Part number", 82);
             _files.MultiSelect = true;
             _files.ShowItemToolTips = true;
             _files.SmallImageList = _icons.List;
             _sizes.Add(delegate
             {
-                ImageList branches = new ImageList { ImageSize = new Size(Px(16), Px(16)), ColorDepth = ColorDepth.Depth32Bit };
-                branches.Images.Add(new Bitmap(Px(16), Px(16)));
-                branches.Images.Add(Icons.Branch(true, Px(16), _theme.Faint));
-                branches.Images.Add(Icons.Branch(false, Px(16), _theme.Faint));
+                ImageList branches = new ImageList { ImageSize = new Size(Px(18), Px(18)), ColorDepth = ColorDepth.Depth32Bit };
+                branches.Images.Add(new Bitmap(Px(18), Px(18)));
+                branches.Images.Add(Icons.Branch(true, Px(18), _theme.Faint));
+                branches.Images.Add(Icons.Branch(false, Px(18), _theme.Faint));
+                ImageList before = _files.StateImageList;
                 _files.StateImageList = branches;
-                _icons.Resize(Px(18));
+                if (before != null) before.Dispose();
+                _icons.Give(_files, Px(20));
             });
             _files.SelectedIndexChanged += delegate { Ui.Guard(delegate { SelectionChanged(); }); };
             _files.MouseDown += delegate(object sender, MouseEventArgs e) { Ui.Guard(delegate { FilesMouseDown(sender, e); }); };
@@ -142,6 +144,16 @@ namespace PdmLite
             ShowDetails();
         }
 
+        /// <summary>The name gives way, so that the version, the state and who has it checked out stay in sight.</summary>
+        void FitFiles()
+        {
+            int width = _files.ClientSize.Width;
+            Ui.FitColumns(_files, _scale, width);
+            if (_files.Columns.Count < 4) return;
+            int others = _files.Columns[1].Width + _files.Columns[2].Width + _files.Columns[3].Width;
+            _files.Columns[0].Width = Math.Min(_files.Columns[0].Width, Math.Max(width * 38 / 100, width - others));
+        }
+
         void CheckScale()
         {
             if (!IsHandleCreated || IsDisposed) return;
@@ -166,7 +178,7 @@ namespace PdmLite
         ToolStripButton AddButton(string command, string text)
         {
             ToolStripButton button = new ToolStripButton(text) { DisplayStyle = ToolStripItemDisplayStyle.Image, Tag = command, AutoToolTip = true };
-            _sizes.Add(delegate { button.Image = Icons.Command(command, Px(20)); });
+            _sizes.Add(delegate { button.Image = Icons.Command(command, Px(22)); });
             button.Click += delegate { Ui.Guard(delegate { Do(command); }); };
             _buttons.Items.Add(button);
             return button;
@@ -184,6 +196,9 @@ namespace PdmLite
         Control Tabs(params object[] pages)
         {
             Panel all = new Panel { Dock = DockStyle.Fill };
+            // The pages have a box of their own. Windows Forms moves a control that is shown for the first time to the back,
+            // where it would be laid out before the row of names and cover it.
+            Panel body = new Panel { Dock = DockStyle.Fill };
             EventHandler first = null;
             ToolStrip heads = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Top };
             _theme.Apply(heads);
@@ -213,8 +228,9 @@ namespace PdmLite
                 head.Click += choose;
                 first = first ?? choose;
                 heads.Items.Add(head);
-                all.Controls.Add(page);
+                body.Controls.Add(page);
             }
+            all.Controls.Add(body);
             all.Controls.Add(heads);
             first(null, null);
             return all;
@@ -230,7 +246,7 @@ namespace PdmLite
                 {
                     menu.Items.Clear();
                     menu.Font = Font;
-                    menu.ImageScalingSize = new Size(Px(16), Px(16));
+                    menu.ImageScalingSize = new Size(Px(18), Px(18));
                     e.Cancel = _files.SelectedItems.Count == 0;
                     if (e.Cancel) return;
                     AddItem(menu.Items, "open-local", "Open", null, true);
@@ -238,7 +254,7 @@ namespace PdmLite
                     foreach (string action in new[] { "check-out", "check-in", "undo-check-out", "get-latest" })
                         AddItem(menu.Items, action, action == "get-latest" ? "Get latest version" : VaultActions.Sentence(action), action, Possible(action));
                     menu.Items.Add(new ToolStripSeparator());
-                    ToolStripMenuItem states = new ToolStripMenuItem("Change state", Icons.Command("release", Px(16)));
+                    ToolStripMenuItem states = new ToolStripMenuItem("Change state", Icons.Command("release", Px(18)));
                     FillStates(states.DropDownItems);
                     _theme.Apply(states.DropDown);
                     states.DropDown.Font = Font;
@@ -253,7 +269,7 @@ namespace PdmLite
 
         void AddItem(ToolStripItemCollection items, string command, string text, string icon, bool enabled)
         {
-            ToolStripMenuItem item = new ToolStripMenuItem(text, icon == null ? null : Icons.Command(icon, Px(16))) { Enabled = enabled };
+            ToolStripMenuItem item = new ToolStripMenuItem(text, icon == null ? null : Icons.Command(icon, Px(18))) { Enabled = enabled };
             item.ForeColor = _theme.Text;
             item.Click += delegate { Ui.Guard(delegate { Do(command); }); };
             items.Add(item);
@@ -361,7 +377,7 @@ namespace PdmLite
             if (_root != null) Add(_root, 0, "");
             foreach (ListViewItem item in _files.Items) if (selected.Contains(((Row)item.Tag).Key)) item.Selected = true;
             if (_files.Items.Count > 0 && _files.SelectedItems.Count == 0) _files.Items[0].Selected = true;
-            Ui.FitColumns(_files, _scale, _files.ClientSize.Width * 55 / 100);
+            FitFiles();
             _files.EndUpdate();
             if (top > 0 && top < _files.Items.Count) _files.TopItem = _files.Items[top];
             SelectionChanged();
@@ -377,7 +393,8 @@ namespace PdmLite
                 Tag = new Row { Node = node, Key = key },
                 IndentCount = depth,
                 ImageKey = _icons.For(FileStatus.KindOf(node.Path), known ? status.Badge : ""),
-                ToolTipText = node.Path + (known && status.Warning != "" ? "\n" + status.Warning : ""),
+                ToolTipText = node.Path + (known && status.HeldHere ? "\nChecked out by you" : "") +
+                    (known && status.Warning != "" ? "\n" + status.Warning : ""),
                 StateImageIndex = node.Children.Count == 0 ? 0 : _closed.Contains(key) ? 2 : 1,
             };
             if (known)

@@ -33,6 +33,7 @@ namespace PdmLite
             Warning = dark ? Color.FromArgb(255, 190, 100) : Color.FromArgb(138, 66, 0);
         }
 
+        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr w, IntPtr l);
         [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
         static extern int SetWindowTheme(IntPtr window, string app, string id);
 
@@ -95,7 +96,7 @@ namespace PdmLite
                             x += box.Width;
                         }
                         Size icon = list.SmallImageList.ImageSize;
-                        if (e.Item.ImageKey != "")
+                        if (e.Item.ImageKey != "" && list.SmallImageList.Images.ContainsKey(e.Item.ImageKey))
                             e.Graphics.DrawImage(list.SmallImageList.Images[e.Item.ImageKey], x + 3, room.Y + (room.Height - icon.Height) / 2, icon.Width, icon.Height);
                         room = Rectangle.FromLTRB(x + icon.Width + 3, room.Top, room.Right, room.Bottom);
                     }
@@ -133,6 +134,16 @@ namespace PdmLite
             box.BackColor = Field;
             box.ForeColor = Text;
             box.BorderStyle = BorderStyle.FixedSingle;
+            // Room beside the text, which would otherwise touch the border. Windows forgets it with each new font.
+            EventHandler room = delegate
+            {
+                if (!box.IsHandleCreated) return;
+                int margin = Math.Max(4, box.Font.Height / 3);
+                SendMessage(box.Handle, 0xD3, (IntPtr)3, (IntPtr)(margin | margin << 16));
+            };
+            box.HandleCreated += delegate { Ui.Guard(delegate { room(box, EventArgs.Empty); }); };
+            box.FontChanged += delegate { Ui.Guard(delegate { room(box, EventArgs.Empty); }); };
+            room(box, EventArgs.Empty);
         }
 
         public void Apply(ComboBox box)
@@ -221,22 +232,30 @@ namespace PdmLite
     /// <summary>File icons for lists, made when they are first needed.</summary>
     public class FileIcons
     {
-        public readonly ImageList List;
+        public ImageList List { get; private set; }
 
-        public FileIcons(int size) { List = new ImageList { ImageSize = new Size(size, size), ColorDepth = ColorDepth.Depth32Bit }; }
+        public FileIcons(int size) { List = Sized(size); }
 
-        /// <summary>Empties the list and changes the size, for another scale.</summary>
-        public void Resize(int size)
+        static ImageList Sized(int size) { return new ImageList { ImageSize = new Size(size, size), ColorDepth = ColorDepth.Depth32Bit }; }
+
+        /// <summary>Gives the list icons of another size, for another scale. Its rows ask for theirs again.</summary>
+        public void Give(ListView list, int size)
         {
-            if (List.ImageSize.Width == size) return;
-            List.Images.Clear();
-            List.ImageSize = new Size(size, size);
+            ImageList old = List;
+            // A new one, because changing the size of one that a list is using can leave it taking no more pictures.
+            if (old.ImageSize.Width != size) List = Sized(size);
+            list.SmallImageList = List;
+            if (old != List) old.Dispose();
         }
 
         public string For(string kind, string badge)
         {
             string key = kind + "/" + badge;
-            if (!List.Images.ContainsKey(key)) List.Images.Add(key, Icons.FileIcon(kind, badge, List.ImageSize.Width));
+            // Windows now and then refuses a picture for no reason that could be found. It is asked twice, and a row without
+            // a picture is better than no list.
+            for (int attempt = 0; attempt < 2 && !List.Images.ContainsKey(key); attempt++)
+                try { List.Images.Add(key, Icons.FileIcon(kind, badge, List.ImageSize.Width)); }
+                catch (InvalidOperationException) { }
             return key;
         }
     }
