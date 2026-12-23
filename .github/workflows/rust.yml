@@ -39,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [vault, pdm, pdm-server, pdm-helper]
+        package: [vault, working, pdm, pdm-server, pdm-helper]
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal && rustup default stable

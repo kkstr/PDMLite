@@ -32,9 +32,10 @@ pub fn checksum(path: &Path) -> Result<Checksum> {
 
 /// The newest version of `name` with exactly the content of the local file, if there is one.
 pub fn matching_version(vault: &impl Source, name: &str, path: &Path) -> Result<Option<Version>> {
+    // Read after asking, so that the answer is about the file as it is now.
+    let history = vault.history(name)?;
     let local = checksum(path)?;
-    Ok(vault
-        .history(name)?
+    Ok(history
         .into_iter()
         .find(|version| version.checksum == local))
 }
@@ -74,6 +75,8 @@ pub fn place(
     if checksum(temp.path())? != version.checksum {
         bail!("{name} arrived damaged. Nothing was changed, so try again");
     }
+    // Again, because a large file takes a while, and work may have been saved in the meantime.
+    check_replaceable(vault, name, &path)?;
     if path.try_exists()? {
         // Windows refuses to replace a read-only file.
         set_writable(&path, true)?;
@@ -116,4 +119,45 @@ pub fn set_writable(path: &Path, writable: bool) -> Result<()> {
         fs::set_permissions(path, permissions)
     };
     change().with_context(|| format!("changing the read-only setting of {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A vault with one version, where something writes the local file while it is downloading.
+    struct WrittenMeanwhile {
+        version: Version,
+        file: PathBuf,
+    }
+
+    impl Source for WrittenMeanwhile {
+        fn history(&self, _: &str) -> Result<Vec<Version>> {
+            Ok(vec![self.version.clone()])
+        }
+
+        fn read(&self, _: &str, _: &Version, to: &mut dyn Write) -> Result<()> {
+            fs::write(&self.file, b"my work")?;
+            Ok(to.write_all(b"vault")?)
+        }
+    }
+
+    #[test]
+    fn work_saved_during_a_download_is_not_replaced() {
+        let (checksum, size) = Checksum::of(&b"vault"[..]).unwrap();
+        let version: Version = serde_json::from_value(serde_json::json!({
+            "number": 1, "checksum": checksum, "size": size,
+            "comment": "", "at": "", "user": "k", "computer": "PC"
+        }))
+        .unwrap();
+        // Without a local copy to begin with, one can still appear.
+        let folder = tempfile::tempdir().unwrap();
+        let vault = WrittenMeanwhile {
+            version: version.clone(),
+            file: folder.path().join("P.SLDPRT"),
+        };
+        let placed = place(&vault, "P.SLDPRT", &version, folder.path(), false);
+        assert_eq!(fs::read(&vault.file).unwrap(), b"my work");
+        assert!(placed.is_err());
+    }
 }
