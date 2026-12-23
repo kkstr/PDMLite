@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 
 use cloud_filter::placeholder::{OpenOptions, UpdateOptions};
 use cloud_filter::root::{SecurityId, SyncRootIdBuilder, SyncRootInfo};
-use pdm_helper::explorer::{registered_name, tracked_version};
+use pdm_helper::explorer::{FORMER_NOTICE, registered_name, retire, tracked_version};
+use pdm_helper::shell::Entries;
 use serde_json::{Value, json};
 use vault::{Action, Actor, CheckIn, Vault};
-use windows_registry::LOCAL_MACHINE;
+use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
 
 /// Windows gives files this mark while their content is not on the computer.
 const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
@@ -717,4 +718,71 @@ fn a_bad_name_from_the_server_is_left_out_and_the_rest_is_listed() {
     assert!(!s.dir.join("outside").exists());
     let log = fs::read_to_string(s.dir.join("helper.log")).unwrap();
     assert!(log.contains("can't be kept"), "{log}");
+}
+
+/// File Explorer remembers where an entry under This PC led, so another folder must get another one.
+#[test]
+fn another_vault_folder_gets_another_entry_under_this_pc() {
+    // Of its own kind, so that the real entry is never touched.
+    let entries = Entries {
+        prefix: "{7E57C0DE-5C4A-4B1D-9C0E-",
+        mark: "test",
+        earlier: None,
+    };
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("entry-{}", std::process::id()));
+    let (a, b) = (dir.join("a"), dir.join("b"));
+    let classes = |id: &str| {
+        CURRENT_USER.open(format!(
+            r"Software\Classes\CLSID\{id}\Instance\InitPropertyBag"
+        ))
+    };
+    let target = |id: &str| {
+        classes(id)
+            .and_then(|k| k.get_string("TargetFolderPath"))
+            .ok()
+    };
+    let (first, second) = (entries.id(&a).unwrap(), entries.id(&b).unwrap());
+    assert_ne!(first, second);
+    assert_eq!(first, entries.id(&dir.join("A")).unwrap());
+
+    assert!(entries.show(&a).unwrap().is_empty());
+    assert_eq!(target(&first).as_deref(), a.to_str());
+    // The folder it led to is reported, and its entry is gone.
+    assert_eq!(entries.show(&b).unwrap(), std::slice::from_ref(&a));
+    assert_eq!(target(&first), None);
+    assert_eq!(target(&second).as_deref(), b.to_str());
+    assert!(entries.show(&b).unwrap().is_empty());
+    entries.remove();
+    assert_eq!(target(&second), None);
+}
+
+/// What was the vault folder keeps the user's things, and says that it isn't the vault.
+#[test]
+fn a_former_vault_folder_says_so_and_keeps_what_is_the_users() {
+    let mut s = Setup::new("former");
+    s.add("P.SLDPRT", "Parts", b"one");
+    s.wait("the listing", || s.path(r"Parts\P.SLDPRT").exists());
+    fs::create_dir(s.path("Mine")).unwrap();
+    fs::write(s.path(r"Mine\notes.txt"), b"mine").unwrap();
+    fs::create_dir(s.path("Empty of mine")).unwrap();
+    s.stop();
+    let new = s.dir.join("other");
+    retire(&s.path(""), &new).unwrap();
+
+    // What was only listed is gone with its folder, which the program had made.
+    assert!(!s.path("Parts").exists());
+    assert_eq!(fs::read(s.path(r"Mine\notes.txt")).unwrap(), b"mine");
+    assert!(s.path("Empty of mine").is_dir());
+    for folder in ["", "Mine", "Empty of mine"] {
+        let note = s.path(folder).join(FORMER_NOTICE);
+        assert!(
+            fs::read_to_string(&note)
+                .unwrap()
+                .contains(new.to_str().unwrap())
+        );
+    }
+    // Taken into use again, the notes go.
+    s.start();
+    s.wait("the listing", || s.path(r"Parts\P.SLDPRT").exists());
+    assert!(!s.path(FORMER_NOTICE).exists() && !s.path("Mine").join(FORMER_NOTICE).exists());
 }

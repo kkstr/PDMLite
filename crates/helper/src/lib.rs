@@ -5,3 +5,5 @@ pub mod client;
 #[cfg(windows)]
 pub mod explorer;
 pub mod settings;
+#[cfg(windows)]
+pub mod shell;
