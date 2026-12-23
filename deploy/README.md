@@ -86,8 +86,8 @@ with `sudo systemctl start pdmlite-cloud`.
 ## Go back after a bad upgrade
 
 Without connected backups, `install.sh` stops the server and copies the database and the old `pdm` and `pdm-server` into
-a new folder under `/var/lib/pdmlite/before-upgrade/` before it installs new ones. It keeps the newest 3. Running it again
-with the same programs makes no copy. This is not a backup: it is on the same drive, and holds no CAD files.
+a new folder under `/var/lib/pdmlite/before-upgrade/` before it installs new ones. It keeps the newest 3, and removes any that a power cut left unfinished.
+Running it again with the same programs makes no copy. This is not a backup: it is on the same drive, and holds no CAD files.
 
 **Going back loses the history of everything done after the upgrade.** Check-ins, releases, renames, check-outs and keys
 made since then are gone from the vault, and part numbers given since then will be given out again. Before you go back,

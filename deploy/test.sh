@@ -59,7 +59,9 @@ saved=$(newest)
 sudo cmp "$saved/pdm" "$work/old-pdm"
 sudo ls -l "$saved"
 sudo test -s "$saved/vault.db"
-sudo test -x "$saved/pdm-server"
+# Run it, rather than ask "test -x": as root on a file that isn't root's, Ubuntu 26.04's says no.
+[ "$(sudo stat -c %a "$saved/pdm-server")" = 750 ]
+sudo -u pdmlite "$saved/pdm-server" --version
 [ "$(sudo stat -c %U "$saved/vault.db")" = pdmlite ]
 fails cmp -s /usr/local/bin/pdm "$work/old-pdm"
 
@@ -92,6 +94,10 @@ sudo mv "$copies-aside" "$copies"
 step "Only the newest 3 copies are kept, and nothing else is touched"
 # Older names than any real copy, so they would be first in line if they counted.
 sudo -u pdmlite mkdir "$copies/mine" "$copies/upgrade-2000-01-01T000000000Z"
+# What a power cut during a copy would leave.
+cut_off=$copies/upgrade-2000-01-02T000000000Z.partial
+sudo -u pdmlite mkdir "$cut_off"
+sudo -u pdmlite touch "$cut_off/made-by-install" "$cut_off/vault.db"
 for _ in 1 2 3 4; do
     older_program
     sudo "$here/install.sh"
@@ -99,6 +105,7 @@ done
 [ "$(copy_count)" -eq 3 ]
 sudo test -d "$copies/mine" -a -d "$copies/upgrade-2000-01-01T000000000Z"
 sudo test ! -e "$saved"
+sudo test ! -e "$cut_off"
 sudo cmp "$(newest)/pdm" "$work/old-pdm"
 content 1 | cmp - "$work/one"
 

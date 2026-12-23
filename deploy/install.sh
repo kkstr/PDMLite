@@ -44,7 +44,8 @@ as_pdmlite() { (cd / && umask 027 && runuser -u pdmlite -- env PDM_VAULT="$PDM_V
 # the only way back. Stored files are only ever added, so the database is enough. The old programs go
 # with it, because an old database needs them.
 copies=/var/lib/pdmlite/before-upgrade
-copy_holds=(made-by-install vault.db vault.db-wal vault.db-shm pdm pdm-server)
+# The marker last, so that a removal cut short is taken up again next time.
+copy_holds=(vault.db vault.db-wal vault.db-shm pdm pdm-server made-by-install)
 
 save_old() { # FOLDER
     local new=$1.partial file
@@ -64,12 +65,16 @@ remove_copy() { # FOLDER
     as_pdmlite rmdir "$1"
 }
 
-# Keeps the newest 3. The pattern and the marker file together mean that this script made the folder.
+# Keeps the newest 3, and none that a power cut left unfinished. The name and the marker file
+# together mean that this script made the folder.
 prune_copies() { # JUST_MADE
     local folder made=() i
     for folder in "$copies"/upgrade-*; do
-        if [[ ${folder##*/} =~ ^upgrade-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{9}Z$ ]] &&
-            [ ! -L "$folder" ] && [ -f "$folder/made-by-install" ]; then
+        [[ ${folder##*/} =~ ^upgrade-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{9}Z(\.partial)?$ ]] &&
+            [ ! -L "$folder" ] && [ -f "$folder/made-by-install" ] || continue
+        if [[ $folder == *.partial ]]; then
+            remove_copy "$folder" || echo "warning: could not remove $folder" >&2
+        else
             made+=("$folder")
         fi
     done
