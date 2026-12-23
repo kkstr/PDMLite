@@ -596,7 +596,9 @@ fn signing_in_saves_a_key_and_not_the_password() {
     );
     assert!(s.connected("NEW"));
     let saved = s.settings_file("NEW");
-    assert!(saved.contains("pdm_") && saved.contains("NEW-PC"));
+    // The key is there, sealed where Windows can do that.
+    assert!(saved.contains("NEW-PC"));
+    assert_eq!(saved.contains("pdm_"), !cfg!(windows));
     assert!(!saved.contains(&password) && !saved.contains("owner"));
 
     // Without a username, password or key, the sign-in stays and only the folder changes.
@@ -628,7 +630,8 @@ fn a_computer_keeps_its_name_and_check_outs_when_it_changes_to_signing_in() {
     let password = s.account();
     // As saved before computer names were kept.
     let old: Value = serde_json::from_str(&s.settings_file("PC")).unwrap();
-    let old = json!({"server": old["server"], "key": old["key"], "folder": old["folder"]});
+    let mut old = old;
+    old.as_object_mut().unwrap().remove("computer");
     fs::write(s.dir.path().join("PC.json"), old.to_string()).unwrap();
 
     refused(&s.sign_in("PC", &password, None), "key-revoke");

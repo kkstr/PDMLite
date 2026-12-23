@@ -112,8 +112,7 @@ impl Settings {
 
     pub fn save(&self, path: &Path) -> Result<()> {
         let folder = path.parent().context("the settings file needs a folder")?;
-        // Its own name, so that two programs saving at once can't mix their contents.
-        let partial = path.with_extension(format!("new{}", std::process::id()));
+        let partial = path.with_extension("new");
         let (mut plain, mut sealed) = (String::new(), String::new());
         if !self.key.is_empty() {
             if cfg!(windows) {
