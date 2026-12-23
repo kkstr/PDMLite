@@ -130,6 +130,38 @@ namespace PdmLite.Test
             Console.WriteLine("FAIL {0}: {1}", where, what);
         }
 
+        /// <summary>How many pixels of a control differ from its background.</summary>
+        static int Ink(Control control)
+        {
+            using (Bitmap picture = new Bitmap(control.Width, control.Height, PixelFormat.Format32bppArgb))
+            {
+                control.DrawToBitmap(picture, new Rectangle(Point.Empty, control.Size));
+                Dictionary<int, int> colours = new Dictionary<int, int>();
+                for (int y = 0; y < picture.Height; y++)
+                    for (int x = 0; x < picture.Width; x++)
+                    {
+                        int colour = picture.GetPixel(x, y).ToArgb(), count;
+                        colours.TryGetValue(colour, out count);
+                        colours[colour] = count + 1;
+                    }
+                return picture.Width * picture.Height - colours.Values.Max();
+            }
+        }
+
+        /// <summary>The first column from here on with anything but background in it.</summary>
+        static int FirstInk(Control control, int from)
+        {
+            using (Bitmap picture = new Bitmap(control.Width, control.Height, PixelFormat.Format32bppArgb))
+            {
+                control.DrawToBitmap(picture, new Rectangle(Point.Empty, control.Size));
+                int back = picture.GetPixel(picture.Width - 1, picture.Height - 1).ToArgb();
+                for (int x = from; x < picture.Width; x++)
+                    for (int y = 0; y < picture.Height; y++)
+                        if (picture.GetPixel(x, y).ToArgb() != back) return x;
+                return picture.Width;
+            }
+        }
+
         /// <summary>Nothing may be cut off: every control with words on it, and every cell of a list, has room for them.</summary>
         static void Room(Control control, string where)
         {
@@ -140,9 +172,8 @@ namespace PdmLite.Test
                 if (words && child.Text != "")
                 {
                     Size wants;
-                    if (child is Label)
-                        wants = TextRenderer.MeasureText(child.Text, child.Font, new Size(((Label)child).AutoSize ? int.MaxValue : child.Width - ((Label)child).Padding.Horizontal, int.MaxValue),
-                            TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl);
+                    // A label that wraps is judged by what it paints, below.
+                    if (child is Label) wants = ((Label)child).AutoSize ? TextRenderer.MeasureText(child.Text, child.Font) : child.Size;
                     else if (child is CheckBox) wants = child.GetPreferredSize(child.MaximumSize);
                     else if (child is ThemedButton) wants = child.GetPreferredSize(Size.Empty);
                     else wants = TextRenderer.MeasureText(child.Text, child.Font);
@@ -156,6 +187,29 @@ namespace PdmLite.Test
                     Wrong(where, "a page scrolls sideways: " + scroller.Content.Width + " in " + scroller.ClientSize.Width);
                 if (scroller != null && scroller.IsHandleCreated && (GetWindowLong(scroller.Handle, -16) & 0x100000) != 0)
                     Wrong(where, "a page has a sideways scroll bar");
+                // Measuring can be wrong about where words wrap, so what is painted is looked at too: with more height, no
+                // more of the words may show.
+                if ((child is Label && !((Label)child).AutoSize || child is CheckBox) && child.Text != "" && child.Width > 0 && child.Height > 0)
+                {
+                    Size size = child.Size;
+                    int here = Ink(child);
+                    child.Height = size.Height * 2 + 4 * child.Font.Height;
+                    int roomy = Ink(child);
+                    child.Size = size;
+                    if (roomy > here) Wrong(where, "not all of it is painted: " + child.Text + " " + size);
+                }
+                // A note under a tick box starts where the box's own words start.
+                if (child is Label && Look.Of(child).UnderTick && control.Controls.GetChildIndex(child) > 0)
+                {
+                    CheckBox tick = control.Controls[control.Controls.GetChildIndex(child) - 1] as CheckBox;
+                    if (tick != null)
+                    {
+                        // Past the box itself, which is no wider than the line is high.
+                        int ticked = tick.Left + FirstInk(tick, tick.Font.Height - 1), note = child.Left + FirstInk(child, 0);
+                        // A letter's own shape moves it a little.
+                        if (Math.Abs(ticked - note) > 1 + child.Font.Height / 16) Wrong(where, "a note starts " + (note - ticked) + " pixels beside its tick box's words: " + child.Text);
+                    }
+                }
                 ListView list = child as ListView;
                 if (list != null)
                 {

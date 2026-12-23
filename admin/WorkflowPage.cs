@@ -50,10 +50,10 @@ namespace PdmLite
             Ui.Native(_right, window.Theme.Dark ? "DarkMode_Explorer" : "Explorer");
 
             _stateButtons.Add(Make.Button("New state", NewState));
-            _stateButtons.Add(Make.Button("Up", () => Shift(_states, -1)));
+            Look.Of(_stateButtons.Add(Make.Button("Up", () => Shift(_states, -1)))).NewLine = true;
             _stateButtons.Add(Make.Button("Down", () => Shift(_states, 1)));
             _transitionButtons.Add(Make.Button("New transition", NewTransition));
-            _transitionButtons.Add(Make.Button("Up", () => Shift(_transitions, -1)));
+            Look.Of(_transitionButtons.Add(Make.Button("Up", () => Shift(_transitions, -1)))).NewLine = true;
             _transitionButtons.Add(Make.Button("Down", () => Shift(_transitions, 1)));
             _showRetired = Make.Tick("Show retired", false);
             _transitionButtons.Add(_showRetired);
