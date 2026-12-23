@@ -40,6 +40,50 @@ id pdmlite >/dev/null 2>&1 || useradd --system --home-dir /var/lib/pdmlite --she
 install -d -o pdmlite -g pdmlite -m 750 /var/lib/pdmlite
 as_pdmlite() { (cd / && umask 027 && runuser -u pdmlite -- env PDM_VAULT="$PDM_VAULT" "$@"); }
 
+# The new program changes the database as soon as it opens it, so without backups a copy made here is
+# the only way back. Stored files are only ever added, so the database is enough. The old programs go
+# with it, because an old database needs them.
+copies=/var/lib/pdmlite/before-upgrade
+# The marker last, so that a removal cut short is taken up again next time.
+copy_holds=(vault.db vault.db-wal vault.db-shm pdm pdm-server made-by-install)
+
+save_old() { # FOLDER
+    local new=$1.partial file
+    as_pdmlite mkdir -p "$copies" && as_pdmlite mkdir "$new" && as_pdmlite touch "$new/made-by-install" &&
+        as_pdmlite cp "$PDM_VAULT/vault.db" /usr/local/bin/pdm /usr/local/bin/pdm-server "$new/" || return
+    for file in vault.db-wal vault.db-shm; do
+        [ ! -e "$PDM_VAULT/$file" ] || as_pdmlite cp "$PDM_VAULT/$file" "$new/" || return
+    done
+    # On disk before anything is changed. The name without .partial means that it is complete.
+    as_pdmlite sync "$new"/* "$new" && as_pdmlite mv "$new" "$1" && as_pdmlite sync "$copies" /var/lib/pdmlite
+}
+
+# Only the files put there by save_old. Anything else in the folder keeps the folder.
+remove_copy() { # FOLDER
+    local file
+    for file in "${copy_holds[@]}"; do as_pdmlite rm -f "$1/$file" || return; done
+    as_pdmlite rmdir "$1"
+}
+
+# Keeps the newest 3, and none that a power cut left unfinished. The name and the marker file
+# together mean that this script made the folder.
+prune_copies() { # JUST_MADE
+    local folder made=() i
+    for folder in "$copies"/upgrade-*; do
+        [[ ${folder##*/} =~ ^upgrade-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{9}Z(\.partial)?$ ]] &&
+            [ ! -L "$folder" ] && [ -f "$folder/made-by-install" ] || continue
+        if [[ $folder == *.partial ]]; then
+            remove_copy "$folder" || echo "warning: could not remove $folder" >&2
+        else
+            made+=("$folder")
+        fi
+    done
+    for ((i = 0; i < ${#made[@]} - 3; i++)); do
+        # Never the new one, even if the clock has been set back.
+        [ "${made[i]}" = "$1" ] || remove_copy "${made[i]}" || echo "warning: could not remove ${made[i]}" >&2
+    done
+}
+
 connected=''   # whether backups were already on before this run
 systemctl is-enabled --quiet pdmlite-backup.timer 2>/dev/null && connected=yes
 if [ -n "$PDM_BACKUPS" ]; then
@@ -64,6 +108,18 @@ if [ -d "$PDM_VAULT" ] && [ -x /usr/local/bin/pdm ]; then
             fail "the backup failed, so nothing was changed"
     fi
     systemctl stop pdmlite.service
+    # Nothing to copy when the programs are the ones already installed. Running this again after a bad
+    # upgrade must not push the good copy out.
+    if [ -z "$connected" ] && ! { cmp -s "$built/pdm" /usr/local/bin/pdm && cmp -s "$built/pdm-server" /usr/local/bin/pdm-server; }; then
+        copy=$copies/upgrade-$(date -u +%Y-%m-%dT%H%M%S%3NZ)
+        echo "Copying the database and old programs to $copy"
+        if ! save_old "$copy"; then
+            remove_copy "$copy.partial" 2>/dev/null || true
+            systemctl start pdmlite.service
+            fail "the copy before the upgrade failed, so nothing was changed"
+        fi
+        prune_copies "$copy"
+    fi
 fi
 
 install -m 755 "$built/pdm" "$built/pdm-server" "$here/pdmlite" /usr/local/bin/

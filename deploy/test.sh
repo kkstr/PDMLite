@@ -13,6 +13,9 @@ finish() {
     exit "$code"
 }
 trap finish EXIT
+# "set -e" alone says nothing about which check it stopped at.
+set -E
+trap 'echo "failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 # "! command" doesn't stop the script when the command succeeds, so say it this way.
 fails() { if "$@"; then echo "should have failed: $*" >&2; return 1; fi; }
 step() { echo; echo "== $*"; }
@@ -37,9 +40,81 @@ head -c 3000000 /dev/urandom > "$work/one"
 upload Part.SLDPRT/add "$work/one"
 content 1 | cmp - "$work/one"
 
-step "An upgrade without backups, then connecting them"
-sudo "$here/install.sh"
+step "The server keeps retrying if its address isn't there yet"
+[ "$(systemctl show -p StartLimitIntervalUSec --value pdmlite)" = 0 ]
+
+step "Upgrades without backups keep the old database and programs"
+copies=/var/lib/pdmlite/before-upgrade
+newest() { sudo find "$copies" -mindepth 1 -maxdepth 1 -name 'upgrade-*' | sort | tail -n 1; }
+copy_count() { sudo find "$copies" -mindepth 1 -maxdepth 1 -name 'upgrade-*Z' -exec test -e '{}/made-by-install' ';' -print | wc -l; }
+# A byte on the end still runs, and stands in for an older build.
+older_program() {
+    echo | sudo tee -a /usr/local/bin/pdm >/dev/null
+    cp /usr/local/bin/pdm "$work/old-pdm"
+    # Installing this often within seconds trips systemd's limit on starts, which nobody does by hand.
+    sudo systemctl reset-failed pdmlite.service pdmlite-verify.{service,timer}
+}
+sudo "$here/install.sh"   # the same programs again, so there is nothing to copy
+sudo test ! -e "$copies"
 content 1 | cmp - "$work/one"
+older_program
+sudo "$here/install.sh"
+[ "$(copy_count)" -eq 1 ]
+saved=$(newest)
+sudo cmp "$saved/pdm" "$work/old-pdm"
+sudo ls -l "$saved"
+sudo test -s "$saved/vault.db"
+# Run it, rather than ask "test -x": as root on a file that isn't root's, Ubuntu 26.04's says no.
+[ "$(sudo stat -c %a "$saved/pdm-server")" = 750 ]
+sudo -u pdmlite "$saved/pdm-server" --version
+[ "$(sudo stat -c %U "$saved/vault.db")" = pdmlite ]
+fails cmp -s /usr/local/bin/pdm "$work/old-pdm"
+
+step "Going back, as the README says"
+head -c 1000 /dev/urandom > "$work/later"
+api -X POST "$url/api/v1/files/Part.SLDPRT/check-out" >/dev/null
+upload Part.SLDPRT/check-in "$work/later"
+content 2 | cmp - "$work/later"
+sudo systemctl stop pdmlite
+sudo install -d -o pdmlite /var/lib/pdmlite/after-upgrade
+sudo sh -c 'mv /var/lib/pdmlite/vault/vault.db* /var/lib/pdmlite/after-upgrade/'
+sudo sh -c "cp -p $saved/vault.db* /var/lib/pdmlite/vault/"
+sudo sh -c "install -m 755 $saved/pdm $saved/pdm-server /usr/local/bin/"
+sudo systemctl start pdmlite
+content 1 | cmp - "$work/one"
+fails content 2 >/dev/null
+sudo pdmlite verify
+
+step "A copy that fails leaves the old version running"
+older_program
+sudo mv "$copies" "$copies-aside"
+sudo touch "$copies"
+fails sudo "$here/install.sh"
+cmp /usr/local/bin/pdm "$work/old-pdm"
+systemctl is-active --quiet pdmlite
+content 1 | cmp - "$work/one"
+sudo rm "$copies"
+sudo mv "$copies-aside" "$copies"
+
+step "Only the newest 3 copies are kept, and nothing else is touched"
+# Older names than any real copy, so they would be first in line if they counted.
+sudo -u pdmlite mkdir "$copies/mine" "$copies/upgrade-2000-01-01T000000000Z"
+# What a power cut during a copy would leave.
+cut_off=$copies/upgrade-2000-01-02T000000000Z.partial
+sudo -u pdmlite mkdir "$cut_off"
+sudo -u pdmlite touch "$cut_off/made-by-install" "$cut_off/vault.db"
+for _ in 1 2 3 4; do
+    older_program
+    sudo "$here/install.sh"
+done
+[ "$(copy_count)" -eq 3 ]
+sudo test -d "$copies/mine" -a -d "$copies/upgrade-2000-01-01T000000000Z"
+sudo test ! -e "$saved"
+sudo test ! -e "$cut_off"
+sudo cmp "$(newest)/pdm" "$work/old-pdm"
+content 1 | cmp - "$work/one"
+
+step "Connecting backups"
 sudo "$here/install.sh" --backups "$drive"
 [ "$(count)" -eq 1 ]
 content 1 | cmp - "$work/one"
