@@ -4,12 +4,28 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+use axum::response::IntoResponse;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use vault::{Actor, Vault};
 
+/// A connection that fails once the server has done what one request asked.
+#[derive(Default)]
+struct Trouble {
+    /// The path of that request ends like this.
+    after: Option<&'static str>,
+    /// Its own answer is lost.
+    lose_it: bool,
+    /// And so are all answers from then on.
+    then_quiet: bool,
+    quiet: bool,
+}
+
 struct Setup {
+    trouble: Arc<Mutex<Trouble>>,
     dir: TempDir,
     server: String,
     _runtime: tokio::runtime::Runtime,
@@ -24,8 +40,32 @@ fn start() -> Setup {
         .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
         .unwrap();
     let server = format!("http://{}", listener.local_addr().unwrap());
-    runtime.spawn(async move { axum::serve(listener, pdm_server::app(root)).await });
+    let trouble = Arc::<Mutex<Trouble>>::default();
+    let hook = trouble.clone();
+    let app = pdm_server::app(root).layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let hook = hook.clone();
+            async move {
+                let path = request.uri().path().to_owned();
+                let answer = next.run(request).await;
+                let mut trouble = hook.lock().unwrap();
+                let mut lose = trouble.quiet;
+                if trouble.after.is_some_and(|end| path.ends_with(end)) {
+                    trouble.after = None;
+                    trouble.quiet = trouble.then_quiet;
+                    lose |= trouble.lose_it;
+                }
+                if lose {
+                    // What is left of an answer that was cut off.
+                    return "{".into_response();
+                }
+                answer
+            }
+        },
+    ));
+    runtime.spawn(async move { axum::serve(listener, app).await });
     let s = Setup {
+        trouble,
         dir,
         server,
         _runtime: runtime,
@@ -378,6 +418,72 @@ fn a_renamed_part_takes_its_assembly_along() {
         &s.on("LAPTOP", &["check-out"], "Old.SLDPRT"),
         "is now called",
     );
+}
+
+impl Setup {
+    fn trouble(&self, after: &'static str, lose_it: bool, then_quiet: bool) {
+        *self.trouble.lock().unwrap() = Trouble {
+            after: Some(after),
+            lose_it,
+            then_quiet,
+            quiet: false,
+        };
+    }
+
+    fn holder(&self, file: &str) -> Option<String> {
+        let found = self.vault().file(file).unwrap();
+        found.checkout.map(|checkout| checkout.computer)
+    }
+}
+
+/// A part that is in the vault and on this computer.
+fn with_a_part() -> Setup {
+    let s = start();
+    s.write("PC", "P.SLDPRT", "one");
+    let reply = s.check_in("PC", "P.SLDPRT", &[], json!({}));
+    assert_eq!(reply["ok"]["version"], 1, "{reply}");
+    s
+}
+
+#[test]
+fn a_check_out_whose_answer_is_lost_is_looked_up() {
+    let s = with_a_part();
+    s.trouble("/check-out", true, false);
+    let reply = s.on("PC", &["check-out"], "P.SLDPRT");
+    assert_eq!(reply["ok"]["version"], 1, "{reply}");
+    assert_eq!(s.holder("P.SLDPRT").as_deref(), Some("PC"));
+    assert!(!read_only(&s.folder("PC").join("P.SLDPRT")));
+}
+
+#[test]
+fn an_undo_whose_answer_is_lost_is_looked_up() {
+    let s = with_a_part();
+    s.on("PC", &["check-out"], "P.SLDPRT");
+    s.trouble("/undo-check-out", true, false);
+    let reply = s.on("PC", &["undo-check-out"], "P.SLDPRT");
+    assert_eq!(reply["ok"]["has_changes"], false, "{reply}");
+    assert_eq!(s.holder("P.SLDPRT"), None);
+    assert!(read_only(&s.folder("PC").join("P.SLDPRT")));
+}
+
+#[test]
+fn an_undo_is_not_failed_by_a_server_that_goes_quiet_afterwards() {
+    let s = with_a_part();
+    s.on("PC", &["check-out"], "P.SLDPRT");
+    s.write("PC", "P.SLDPRT", "two");
+    s.trouble("/undo-check-out", false, true);
+    let reply = s.on("PC", &["undo-check-out"], "P.SLDPRT");
+    assert_eq!(reply["ok"]["has_changes"], true, "{reply}");
+    assert_eq!(s.holder("P.SLDPRT"), None);
+}
+
+#[test]
+fn an_undo_that_cannot_be_looked_up_says_so() {
+    let s = with_a_part();
+    s.on("PC", &["check-out"], "P.SLDPRT");
+    s.trouble("/undo-check-out", true, true);
+    let reply = s.on("PC", &["undo-check-out"], "P.SLDPRT");
+    refused(&reply, "whether P.SLDPRT is checked out to you isn't known");
 }
 
 #[test]

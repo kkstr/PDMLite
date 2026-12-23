@@ -17,6 +17,11 @@ const TOO_OLD: &str = "the vault server is too old to rename or move files; upgr
 /// Said when a change was sent but no proper answer came back.
 const UNSURE: &str = "the change may have been stored; refresh and look before trying again";
 
+/// Whether a request that changes the vault failed without telling whether it was stored.
+pub fn unsure(error: &anyhow::Error) -> bool {
+    format!("{error:#}").contains(UNSURE)
+}
+
 /// How long the network may be silent. There is no limit on how long a whole request takes, so
 /// that a large file on a slow line still gets there.
 #[derive(Debug, Clone, Copy)]

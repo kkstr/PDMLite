@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use vault::{FileInfo, Move, Relocation, State, Update, UsedVersion, Version};
 use working::Source;
 
-use pdm_helper::client::{Client, UploadHeader};
+use pdm_helper::client::{Client, UploadHeader, unsure};
 use pdm_helper::settings::Settings;
 
 #[derive(Parser)]
@@ -284,26 +284,55 @@ fn check_out(client: &Client, path: &Path) -> Result<Value> {
     let name = file_name(path)?;
     // Checked first, so that a refusal doesn't leave the file checked out.
     working::check_replaceable(client, name, path)?;
-    let version: Version = client.act(name, "check-out")?;
-    if let Err(e) = working::place(client, name, &version, folder_of(path), true) {
-        client
-            .act::<Value>(name, "undo-check-out")
-            .with_context(|| format!("{name} is still checked out, after: {e:#}"))?;
-        return Err(e);
-    }
+    change_check_out(client, name, "check-out")?;
+    let placed = latest(client, name).and_then(|version| {
+        working::place(client, name, &version, folder_of(path), true)?;
+        Ok(version)
+    });
+    let version = match placed {
+        Ok(version) => version,
+        Err(e) => {
+            change_check_out(client, name, "undo-check-out")
+                .with_context(|| format!("after: {e:#}"))?;
+            return Err(e);
+        }
+    };
     Ok(json!({ "version": version.number }))
 }
 
 fn undo_check_out(client: &Client, path: &Path) -> Result<Value> {
     let name = file_name(path)?;
-    client.act::<Value>(name, "undo-check-out")?;
-    // Without a local copy there are no changes to keep.
+    // Without a local copy there are no changes to keep. Found out first, so that nothing has to
+    // be asked of the server once the check-out is gone.
     let exists = path.try_exists()?;
     let has_changes = exists && working::matching_version(client, name, path)?.is_none();
+    change_check_out(client, name, "undo-check-out")?;
     if exists && !has_changes {
-        working::set_writable(path, false)?;
+        working::set_writable(path, false)
+            .with_context(|| format!("{name} is no longer checked out"))?;
     }
     Ok(json!({ "has_changes": has_changes }))
+}
+
+/// Checks a file out, or lets go of it. If the server's answer is lost, asks how the file stands,
+/// so that the user isn't left guessing.
+fn change_check_out(client: &Client, name: &str, action: &str) -> Result<()> {
+    let Err(e) = client.act::<Value>(name, action) else {
+        return Ok(());
+    };
+    if !unsure(&e) {
+        return Err(e);
+    }
+    let found = client.file(name).and_then(|file| {
+        let file = file.with_context(|| format!("{name} is not in the vault"))?;
+        held_here(client, &file)
+    });
+    match found {
+        Ok(held) if held == (action == "check-out") => Ok(()),
+        Ok(true) => Err(e.context(format!("{name} is still checked out to you"))),
+        Ok(false) => Err(e.context(format!("{name} is not checked out to you"))),
+        Err(_) => Err(e.context(format!("whether {name} is checked out to you isn't known"))),
+    }
 }
 
 fn check_in(client: &Client, settings: &Settings, request: &CheckInRequest) -> Result<Value> {
