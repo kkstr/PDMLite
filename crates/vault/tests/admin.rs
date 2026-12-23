@@ -262,7 +262,7 @@ fn the_admin_log_names_no_password() {
     };
     let user = v.add_user(&admin(), &user).unwrap();
     v.reset_password(&admin(), user.id, &password).unwrap();
-    let log = v.admin_log(0).unwrap();
+    let log = v.admin_log(None, 100).unwrap();
     assert_eq!(log.len(), 3);
     assert_eq!(log[1].what, "added user u in Users");
     assert_eq!(log[1].user, "k");

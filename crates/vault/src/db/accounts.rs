@@ -335,13 +335,14 @@ impl Tx<'_> {
     }
 
     /// The admin log after entry `after`, oldest first.
-    pub fn admin_log(&self, after: i64) -> Result<Vec<AdminEntry>> {
+    pub fn admin_log(&self, before: Option<i64>, limit: u32) -> Result<Vec<AdminEntry>> {
         let mut query = self.0.prepare(
-            "SELECT seq, at, user, computer, what FROM admin_log WHERE seq > ?1 ORDER BY seq",
+            "SELECT seq, at, user, computer, what FROM admin_log
+             WHERE ?1 IS NULL OR seq < ?1 ORDER BY seq DESC LIMIT ?2",
         )?;
-        let rows = query.query_map([after], |row| {
+        let rows = query.query_map(params![before, limit], |row| {
             Ok(AdminEntry {
-                seq: row.get(0)?,
+                id: row.get(0)?,
                 at: row.get(1)?,
                 user: row.get(2)?,
                 computer: row.get(3)?,

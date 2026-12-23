@@ -150,3 +150,23 @@ R6. Folders. Renaming an empty folder in Explorer is a delete and a make. Renami
 R7. GET /admin/log?before=ID&limit=N (admin), newest first. Windows: a page "History".
 R8. Windows, small: "Drawn By" is filled with the user's full name on a new file if it is empty; the check-in window offers the last ten comments used on this PC.
     R2 also: copies used by a checked-out file, at any depth, are kept as well, so that a checked-out assembly still opens with all its parts while signed out.
+
+## Changes (server side, continued)
+
+12. GET /workflow: transitions also carry `key`. PUT /admin/workflow refuses unknown fields (400, naming the field), so send only
+    changed, states{id,key,name,kind,order,retired}, transitions{id,key,name,from,to,effect,groups,order,retired}. No "actions" until
+    the transition-actions PR. State names must be unique, transition names need not be.
+13. File answers and the card carry `state` (key), `state_name`, `state_kind` and, for a state added later only, `state_base`: the one
+    of the four first keys that behaves most like it. File answers also carry `next_revision`. In the Rust type vault::FileInfo the old
+    `state` enum is that base, and `state_key`, `state_name`, `state_kind`, `next_revision` are new fields.
+14. R1: /log entries for changes of state have `transition`, `from`, `to`, `comment`. The "file's history" is GET /files/NAME/versions:
+    each version may carry `state_changes`, a list of such entries made while it was the latest.
+15. Which revision is next, and whether an editable state can lead to both kinds of release, are judged through any chain of "none"
+    moves between editable and locked states, not only the next move.
+16. R7: GET /admin/log answers [{id, at, user, computer, what}], newest first; `before` is an id, `limit` is 100 if left out, at most 1000.
+17. R3: a check-in or relocate update that says nothing about configurations keeps the previous version's. Given "configurations" replaces
+    the whole set; "active_configuration" alone only moves which is active. Empty values are left out. Variable names in them must be
+    known ones. The card gives `configurations` and `active_configuration` only when recorded; references give `configuration` only when
+    recorded. where-used and "what is needed to open this" count a repeated child once, with the quantities added up.
+18. GET /workflow also lists retired states and transitions (`retired: true`). GET /files/NAME/transitions lists only what the asker can use now.
+19. On the server itself: `pdm admin-restore NAME` (enables and makes administrator), `pdm password-set NAME`, `pdm user-list`, `pdm admin-log`.

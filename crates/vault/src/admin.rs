@@ -74,7 +74,8 @@ pub struct SignIn {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminEntry {
-    pub seq: i64,
+    /// Higher is newer.
+    pub id: i64,
     pub at: String,
     pub user: String,
     pub computer: String,
@@ -367,8 +368,9 @@ impl Vault {
     }
 
     /// The admin log after entry `after`, oldest first.
-    pub fn admin_log(&self, after: i64) -> Result<Vec<AdminEntry>> {
-        self.db.read(|tx| tx.admin_log(after))
+    /// The newest entries first: at most `limit`, all older than the entry `before`.
+    pub fn admin_log(&self, before: Option<i64>, limit: u32) -> Result<Vec<AdminEntry>> {
+        self.db.read(|tx| tx.admin_log(before, limit))
     }
 }
 

@@ -26,6 +26,9 @@ treated as agreed.
 | 2026-12-23 | Renaming and moving update the assemblies that use the file, and keep references and history. | Done from SOLIDWORKS or File Explorer, because SOLIDWORKS has to change the paths inside the files. |
 | 2026-12-23 | The Dell OptiPlex 5000 SFF and the TP-Link 16-port switch are bought. | The 5000 SFF replaces the planned OptiPlex 3070 Micro. VaultServer records an i5-12500T processor, 16 GB of memory and one 256 GB drive. |
 | 2026-12-24 | Computers and the web page sign in with a username and password instead of a typed key, for testing purposes. | See [safety](spec.md#safety). The design is Claude's proposal. |
+| 2026-12-24 | There is an administration application, like SOLIDWORKS PDM's, for the workflow, custom variables, users and user groups. It minimises to the system tray. | The server holds users, groups, variables and the workflow, and checks every right. See the [shared contract](admin-api.md). |
+| 2026-12-24 | The vault is protected by a password outside SOLIDWORKS too, with one sign-in for everything, not one through SOLIDWORKS. | Signing in belongs to the Windows programs, and the add-in uses their sign-in. |
+| 2026-12-24 | Folders can be made in the vault folder in File Explorer. | The server keeps folders, also empty ones. |
 | 2026-12-24 | The vault in WSL held only test data, and k had it and its server deleted. | The Dell's vault is the only one. Nothing is moved from WSL, which stays for building and testing. |
 
 ## Found out by testing
@@ -48,6 +51,13 @@ Nothing at the moment.
 ## Proposed, not yet confirmed
 
 These come from the draft [spec](spec.md) and stand as working assumptions until k reviews it:
+
+- How users, groups, variables, the workflow and folders work (Claude's proposal, 2026-12-24), written out in the
+  [shared contract](admin-api.md). In short: rights are the union of a user's groups; there is always an administrator who
+  can sign in; users are disabled, never deleted; the workflow starts as the four states and six moves and can be changed,
+  including a locked state for approval, which isn't used by default; variables and states that are no longer wanted are
+  retired, not removed; comments on changes of state and the values of each configuration are recorded from now on, because
+  they couldn't be added to history afterwards. This replaces the single owner login below.
 
 - SQLite for the database, and plain folders for file contents named by checksum.
 - A Rust helper on Windows, with a thin C# add-in inside SOLIDWORKS.
@@ -89,7 +99,7 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   restic and is off until k picks a provider. Nothing about backups runs or warns until k connects them. Until then, an
   upgrade first copies the database and the old programs aside and keeps the newest 3, and the server removes temporary files
   left by cut-off uploads once they are a day old.
-- One owner login, optional check-in comments, and revisions 0, 1, 2 set by the system.
+- Optional check-in comments, and revisions 0, 1, 2 set by the system.
 - Details Claude chose for signing in (2026-12-24): keys stay underneath. Signing in makes a key for that computer, and only
   the key is stored there. The server keeps an Argon2id hash of the password, set with `pdm password-set`, which needs at
   least 8 characters. Setting it again ends every sign-in, and leaves keys from `pdm key-add` alone. Signing in never

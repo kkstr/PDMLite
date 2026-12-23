@@ -44,6 +44,7 @@ const ROUTES: &[(&str, &str, Needs)] = &[
     ("GET", "/files/{name}/transitions", R(View)),
     ("GET", "/workflow", R(View)),
     ("PUT", "/admin/workflow", R(Admin)),
+    ("GET", "/admin/log", R(Admin)),
     ("GET", "/folders", R(View)),
     ("POST", "/folders", R(Folders)),
     ("POST", "/folders/delete", R(Folders)),
@@ -453,4 +454,24 @@ fn configurations_travel_in_the_first_line_of_an_upload() {
     assert_eq!(status, 200, "{reply}");
     let (_, card) = s.send(&key, "GET", "/files/A.SLDASM/versions/2/card", b"");
     assert_eq!(card["configurations"], json!({"Default": {}}));
+}
+
+#[test]
+fn the_admin_log_is_read_a_page_at_a_time() {
+    let s = start();
+    let boss = s.user("boss", &[View, Admin], true);
+    s.user("other", &[View], true);
+    let (status, all) = s.send(&boss, "GET", "/admin/log", b"");
+    assert_eq!(status, 200, "{all}");
+    let ids: Vec<i64> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_i64().unwrap())
+        .collect();
+    assert!(ids.len() > 2 && ids.is_sorted_by(|a, b| a > b), "{ids:?}");
+    let path = format!("/admin/log?before={}&limit=1", ids[0]);
+    let (_, page) = s.send(&boss, "GET", &path, b"");
+    assert_eq!(page.as_array().unwrap().len(), 1);
+    assert_eq!(page[0]["id"], ids[1]);
 }

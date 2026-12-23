@@ -2,12 +2,12 @@
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
 use vault::{
-    Group, GroupInput, NewUser, SignIn, Transition, User, UserInput, Variable, VariableInput,
-    Vault, Workflow, WorkflowInput,
+    AdminEntry, Group, GroupInput, NewUser, SignIn, Transition, User, UserInput, Variable,
+    VariableInput, Vault, Workflow, WorkflowInput,
 };
 
 use crate::{Caller, Done, Failure, Key, Reply, Root, from_json, with_vault};
@@ -201,4 +201,19 @@ pub(crate) async fn set_workflow(
         Failure(StatusCode::BAD_REQUEST, message)
     })?;
     answer(root, move |vault| vault.set_workflow(&actor, &workflow)).await
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Page {
+    before: Option<i64>,
+    limit: Option<u32>,
+}
+
+/// The admin log, newest first, a page at a time.
+pub(crate) async fn log(
+    Query(page): Query<Page>,
+    State(root): State<Root>,
+) -> Reply<Vec<AdminEntry>> {
+    let limit = page.limit.unwrap_or(100).min(1000);
+    answer(root, move |vault| vault.admin_log(page.before, limit)).await
 }

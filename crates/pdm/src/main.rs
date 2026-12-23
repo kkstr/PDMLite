@@ -132,9 +132,21 @@ enum Command {
     },
     /// Show the change log
     Log,
-    /// Set the username and password to sign in to pdm-server with. Whoever signed in before has
-    /// to do it again. Asks twice, or reads one line if the password is piped in
+    /// Set a user's password for signing in to pdm-server, adding an administrator of that name
+    /// if there is no such user. Whoever signed in as them before has to do it again. Asks
+    /// twice, or reads one line if the password is piped in
     PasswordSet { username: String },
+    /// For when nobody can get in: enable a user and make them an administrator. Set a password
+    /// with password-set if it is forgotten too
+    AdminRestore { username: String },
+    /// List the users, and which of them are administrators or disabled
+    UserList,
+    /// What administrators have changed, newest first
+    AdminLog {
+        /// How many entries to show
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+    },
     /// Make a key that lets a computer use the vault through pdm-server
     KeyAdd {
         /// The computer's name, which will hold its check-outs
@@ -431,6 +443,30 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::PasswordSet { username } => {
             vault.set_password(&username, &new_password()?)?;
             println!("{username} can now sign in with that password");
+        }
+        Command::AdminRestore { username } => {
+            vault.restore_administrator(&actor()?, &username)?;
+            println!("{username} is enabled and an administrator");
+        }
+        Command::UserList => {
+            let groups = vault.groups()?;
+            for user in vault.accounts()? {
+                let names: Vec<&str> = groups
+                    .iter()
+                    .filter(|g| user.groups.contains(&g.id))
+                    .map(|g| g.name.as_str())
+                    .collect();
+                let disabled = if user.enabled { "" } else { "  disabled" };
+                println!("{}  {}{disabled}", user.username, names.join(", "));
+            }
+        }
+        Command::AdminLog { limit } => {
+            for entry in vault.admin_log(None, limit)? {
+                println!(
+                    "{}  {}  {} on {}  {}",
+                    entry.id, entry.at, entry.user, entry.computer, entry.what
+                );
+            }
         }
         Command::KeyAdd { name, read_only } => {
             let actor = Actor {

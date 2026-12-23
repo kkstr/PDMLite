@@ -328,3 +328,40 @@ fn the_password_is_read_from_standard_input() {
         "{keys}"
     );
 }
+
+#[test]
+fn an_administrator_can_be_got_back_on_the_server() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    ok(dir, &["init"]);
+    refused(dir, &["admin-restore", "nobody"], "no user called");
+    let password = format!("pw {:?}", Instant::now());
+    {
+        let vault = vault::Vault::open(&dir.join("vault")).unwrap();
+        let actor = vault::Actor {
+            user: "test".into(),
+            computer: "test".into(),
+        };
+        let user = |name: &str, groups: &[i64]| vault::NewUser {
+            username: name.into(),
+            full_name: String::new(),
+            password: password.clone(),
+            groups: groups.to_vec(),
+        };
+        vault.add_user(&actor, &user("boss", &[1])).unwrap();
+        let other = vault.add_user(&actor, &user("other", &[2])).unwrap();
+        let change = serde_json::from_value(serde_json::json!({
+            "username": "other", "full_name": "", "enabled": false, "groups": [2],
+            "changed": other.changed,
+        }))
+        .unwrap();
+        vault.change_user(&actor, other.id, &change).unwrap();
+    }
+    assert!(ok(dir, &["user-list"]).contains("other  Users  disabled"));
+    ok(dir, &["admin-restore", "other"]);
+    let users = ok(dir, &["user-list"]);
+    assert!(users.contains("other  Administrators, Users\n"), "{users}");
+    let log = ok(dir, &["admin-log", "--limit", "1"]);
+    assert!(log.contains("enabled other as an administrator"), "{log}");
+    assert!(!log.contains(&password));
+}

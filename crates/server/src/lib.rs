@@ -131,6 +131,7 @@ fn table(guessing: Arc<Mutex<Guessing>>) -> Vec<Route> {
         get("/files/{name}/transitions", view, admin::transitions),
         get("/workflow", view, admin::workflow),
         put("/admin/workflow", admin, admin::set_workflow),
+        get("/admin/log", admin, admin::log),
         get("/folders", view, folders),
         post("/folders", folder, make_folder),
         post("/folders/delete", folder, remove_folder),
