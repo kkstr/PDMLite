@@ -306,20 +306,7 @@ namespace PdmLite
             box.AcceptsReturn = true;
             box.WordWrap = false;
             Look.Of(box).Height = height;
-            // A scroll bar only once there is more than fits.
-            Action scroll = delegate
-            {
-                ScrollBars wanted = box.Lines.Length * box.Font.Height > box.ClientSize.Height ? ScrollBars.Vertical : ScrollBars.None;
-                if (box.ScrollBars != wanted) box.ScrollBars = wanted;
-            };
-            // Put off, because a box can't be given a scroll bar while it is being made or laid out.
-            EventHandler later = delegate
-            {
-                Ui.Guard(delegate { if (box.IsHandleCreated) box.BeginInvoke((Action)delegate { Ui.Guard(scroll); }); });
-            };
-            box.TextChanged += later;
-            box.SizeChanged += later;
-            box.HandleCreated += later;
+            Ui.ScrollWhenNeeded(box, delegate { return box.Lines.Length; });
             Ui.Native(box, _theme.Dark ? "DarkMode_Explorer" : "Explorer");
             return box;
         }

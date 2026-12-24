@@ -199,14 +199,14 @@ namespace PdmLite
             Cursor.Current = Cursors.WaitCursor;
             try { action(); }
             catch (VaultException ex) { Failed(ex); }
-            catch (Exception ex) { _dialogs.Tell("Something went wrong inside PDMLite.\n\n" + ex); }
+            catch (Exception ex) { Ui.Log(ex.ToString()); _dialogs.Tell("Something went wrong inside PDMLite.\n\n" + ex); }
             Cursor.Current = Cursors.Default;
             Refresh();
         }
 
         void Failed(VaultException failure)
         {
-            if (!failure.SignedOut) { _dialogs.Tell(failure.Message); return; }
+            if (!failure.SignedOut) { Ui.Log("Refused or failed: " + failure); _dialogs.Tell(failure.Message); return; }
             try { if (_dialogs.Confirm(Helper.SignInOffer)) _helper.OpenSignIn(); }
             catch (VaultException ex) { _dialogs.Tell(ex.Message); }
         }

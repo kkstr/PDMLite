@@ -70,16 +70,22 @@ namespace PdmLite
         public static void Report(Exception error)
         {
             if (!_said.Add(error.GetType().FullName + error.StackTrace)) return;
+            Log(error.ToString());
+            Failed(error);
+        }
+
+        /// <summary>Kept so that what went wrong can still be found out after its message was closed.</summary>
+        public static void Log(string text)
+        {
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(ErrorLog));
                 // Started anew when it has grown large.
                 if (File.Exists(ErrorLog) && new FileInfo(ErrorLog).Length > 200000) File.Delete(ErrorLog);
-                File.AppendAllText(ErrorLog, DateTime.Now.ToString("s") + " " + error + Environment.NewLine);
+                File.AppendAllText(ErrorLog, DateTime.Now.ToString("s") + " " + text + Environment.NewLine);
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
-            Failed(error);
         }
 
         /// <summary>Windows' "Text size" setting, from 1 to 2.25.</summary>
@@ -168,6 +174,26 @@ namespace PdmLite
         {
             if (control.IsHandleCreated) SetWindowTheme(control.Handle, look, null);
             else control.HandleCreated += delegate { Ui.Guard(delegate { SetWindowTheme(control.Handle, look, null); }); };
+        }
+
+        /// <summary>Gives a box a scroll bar only once there are more lines than fit.</summary>
+        public static void ScrollWhenNeeded(TextBox box, Func<int> lines)
+        {
+            Action scroll = delegate
+            {
+                // It may have gone while this waited.
+                if (!box.IsHandleCreated || box.IsDisposed) return;
+                ScrollBars wanted = lines() * box.Font.Height > box.ClientSize.Height ? ScrollBars.Vertical : ScrollBars.None;
+                if (box.ScrollBars != wanted) box.ScrollBars = wanted;
+            };
+            // Put off, because Windows makes the box anew for this, and can't while it is being made or laid out.
+            EventHandler later = delegate
+            {
+                Guard(delegate { if (box.IsHandleCreated) box.BeginInvoke((Action)delegate { Guard(scroll); }); });
+            };
+            box.TextChanged += later;
+            box.SizeChanged += later;
+            box.HandleCreated += later;
         }
 
         /// <summary>Makes each column as wide as what is in it, within reason.</summary>
