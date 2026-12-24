@@ -92,13 +92,22 @@ namespace PdmLite
         }
 
         /// <summary>Finds out who is signed in, without making anything wait.</summary>
+        /// <summary>How many exports wait for SOLIDWORKS, as last counted, and how many looks ago that was.</summary>
+        int _waiting, _since = int.MaxValue / 2;
+
         void Look(Action then = null)
         {
+            // Counting asks the vault more than the other looks do, so about once a minute.
+            bool count = ++_since >= 12;
+            if (count) _since = 0;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 Session found = null;
                 try { found = Session.Read(_helper); }
                 catch (VaultException) { }
+                int waiting = -1;
+                try { if (count) waiting = found != null && found.SignedIn && found.Reachable ? _helper.RunList("jobs").Count : 0; }
+                catch (VaultException) { } // No right to do them, so none wait for this user.
                 _ui.BeginInvoke((Action)delegate
                 {
                     Ui.Guard(delegate
@@ -110,6 +119,11 @@ namespace PdmLite
                             if (other && _admin != null && !_admin.IsDisposed && _admin.Visible) Reload();
                         }
                         else if (found != null) _session = found;
+                        if (waiting >= 0 && waiting != _waiting)
+                        {
+                            _waiting = waiting;
+                            Say();
+                        }
                         if (then != null) then();
                     });
                 });
@@ -124,7 +138,13 @@ namespace PdmLite
             Icon old = _icon.Icon;
             _icon.Icon = Draw(dot);
             if (old != null) old.Dispose();
-            string text = "PDMLite: " + session.Said;
+            Say();
+        }
+
+        void Say()
+        {
+            string text = "PDMLite: " + _session.Said;
+            if (_waiting > 0 && _session.SignedIn) text += "\n" + (_waiting == 1 ? "1 export waits" : _waiting + " exports wait") + " for SOLIDWORKS";
             // The most Windows takes.
             _icon.Text = text.Length > 63 ? text.Substring(0, 63) : text;
         }

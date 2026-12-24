@@ -57,7 +57,7 @@ namespace PdmLite.Test
             // As small as the window can be made: nothing may be cut off there either.
             Press(window, "Refresh");
             window.ClientSize = window.MinimumSize - (window.Size - window.ClientSize);
-            foreach (string page in new[] { "Users", "Groups", "Variables", "Workflow", "History", "Vault status" })
+            foreach (string page in new[] { "Users", "Groups", "Variables", "Workflow", "Jobs", "History", "Vault status" })
             {
                 window.Open(page);
                 Picture(window, "smallest-" + page.ToLowerInvariant().Replace(' ', '-') + tail);

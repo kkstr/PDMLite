@@ -63,6 +63,7 @@ namespace PdmLite
             AddPage(new GroupsPage(this));
             AddPage(new VariablesPage(this));
             AddPage(new WorkflowPage(this));
+            AddPage(new JobsPage(this));
             AddPage(new HistoryPage(this));
             AddPage(new StatusPage(this));
             _nav.Controls.Add(_who);

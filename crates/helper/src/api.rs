@@ -57,12 +57,16 @@ fn allowed(method: &str, path: &str) -> bool {
         && path
             .chars()
             .all(|c| c.is_ascii_graphic() && c != '\\' && c != '#');
+    // An action names a macro by its version and checksum.
+    let versions = route.starts_with("/files/") && route.ends_with("/versions");
     let known = ["/admin", "/variables", "/workflow", "/me", "/folders"]
         .iter()
         .any(|start| under(start));
     plain
         && ["GET", "POST", "PUT", "DELETE"].contains(&method)
-        && (known || (method == "GET" && route == "/warnings"))
+        && (known
+            || (method == "GET" && (route == "/warnings" || route == "/jobs" || versions))
+            || (method == "POST" && route.starts_with("/jobs/") && route.ends_with("/again")))
 }
 
 /// Whether the server says that it knows about users and groups.

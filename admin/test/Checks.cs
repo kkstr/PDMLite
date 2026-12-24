@@ -55,6 +55,7 @@ namespace PdmLite.Test
             Groups();
             Variables();
             Workflows();
+            Actions();
             Frame();
             Helpers();
         }
@@ -221,6 +222,31 @@ namespace PdmLite.Test
             }
             finally { Directory.Delete(folder, true); }
             Close(window);
+        }
+
+        /// <summary>The Jobs page, and the actions on a transition.</summary>
+        static void Actions()
+        {
+            FakeServer server = new FakeServer();
+            AdminWindow window = Open(server, false, 1);
+            window.Open("Jobs");
+            Pump();
+            int from = server.Asked.Count;
+            Is(Enabled(window, "Try again"), "a job that went wrong can be tried again");
+            Press(window, "Try again");
+            Is(Changes(server, from).Count == 1 && server.JobTried, "trying again is sent");
+
+            window.Open("Workflow");
+            Pump();
+            WorkflowPage page = (WorkflowPage)window.Current;
+            Pick(window, "1  Check");
+            Press(window, "Add an action");
+            Is(page.Dirty && Enabled(window, "Save the workflow"), "an added action can be saved");
+            from = server.Asked.Count;
+            Press(window, "Save the workflow");
+            Is(Changes(server, from).Count == 1 && Changes(server, from)[0].Contains("\"kind\":\"pdf\""), "the action is sent with its transition");
+            Press(window, "Remove this action");
+            Is(page.Dirty, "removing it is a change too");
         }
 
         static void Workflows()

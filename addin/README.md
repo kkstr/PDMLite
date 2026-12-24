@@ -73,7 +73,8 @@ The panel lists the open file and everything it uses:
 - **Actions on a change of state** (set up by an administrator) make files such as STEP, STL, DXF or PDF. While
   SOLIDWORKS is open and the keyboard and mouse have been still for ten seconds, the add-in does the waiting ones, one at a
   time, on copies from the vault that are never shown. One whose files you have open waits until you close them, and a macro
-  waits until nothing is open.
+  waits until nothing is open. The icon by the clock says how many wait, and PDM Admin lists them
+  under Jobs, with why one failed.
 
 Check in, release and the other changes first show every file they are about to touch, with tick boxes. When you check in an
 assembly, its new and changed parts are ticked too, and a release includes the parts that aren't released yet.

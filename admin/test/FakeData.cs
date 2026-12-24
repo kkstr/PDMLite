@@ -76,12 +76,13 @@ namespace PdmLite.Test
         Dictionary<string, object> Transition(int id, string key, string name, int from, int to, string effect, int group, params object[] asks)
         {
             Dictionary<string, object> made = Json.Object("id", id, "key", key, "name", name, "from", from, "to", to, "effect", effect,
-                "groups", group == 0 ? new int[0] : new[] { group }, "asks", asks, "comment_required", false, "not_by_checker", false,
+                "groups", group == 0 ? new int[0] : new[] { group }, "asks", asks, "comment_required", false, "not_by_checker", false, "actions", new object[0],
                 "order", id, "retired", false);
             _transitions.Add(made);
             return made;
         }
 
+        public bool JobTried;
         object Workflow() { return Json.Object("changed", _workflowChanged, "states", _states, "transitions", _transitions); }
 
         /// <summary>Someone else changes the workflow or a user meanwhile.</summary>
@@ -154,6 +155,16 @@ namespace PdmLite.Test
                     answer = Workflow();
                     return;
                 }
+                case "GET /jobs":
+                    answer = new object[]
+                    {
+                        Json.Object("id", 1, "file", "Bracket left.SLDPRT", "version", 4, "state", "failed", "message", "SOLIDWORKS could not open the copy, error 2.",
+                            "at", "2026-01-05T09:00:00Z", "action", Json.Object("name", "STEP")),
+                        Json.Object("id", 2, "file", "Workbench frame.SLDASM", "version", 2, "state", JobTried ? "waiting" : "skipped", "message", "Not sheet metal.",
+                            "at", "2026-01-05T09:00:00Z", "action", Json.Object("name", "DXF")),
+                    };
+                    return;
+                case "POST /jobs/#/again": JobTried = true; answer = Json.Object(); return;
                 case "GET /warnings": answer = Warnings; return;
                 case "GET /admin/log":
                 {

@@ -35,6 +35,7 @@ namespace PdmLite
         string _original;
         /// <summary>Whether the server knows of what a transition can ask for.</summary>
         bool _asks;
+        bool _actions;
         bool _filling, _busy;
         int _new;
 
@@ -111,6 +112,7 @@ namespace PdmLite
             _states = Json.List(workflow, "states").Cast<Dictionary<string, object>>().ToList();
             _transitions = Json.List(workflow, "transitions").Cast<Dictionary<string, object>>().ToList();
             _asks = _transitions.Count > 0 && _transitions[0].ContainsKey("asks");
+            _actions = _transitions.Count > 0 && _transitions[0].ContainsKey("actions");
             _original = Json.Write(Body());
             _chosen = (wasTransition ? _transitions : _states).FirstOrDefault(x => Json.Text(x, "key") == chosenKey)
                 ?? _states.FirstOrDefault(state => !Json.Is(state, "retired"));
@@ -145,6 +147,8 @@ namespace PdmLite
                     sent["comment_required"] = Json.Is(t, "comment_required");
                     sent["not_by_checker"] = Json.Is(t, "not_by_checker");
                 }
+                // Left out, the server keeps them, so they are only sent to one that knows them.
+                if (_actions) sent["actions"] = Json.List(t, "actions").ToList();
                 transitions.Add(sent);
             }
             return Json.Object("changed", _changed, "states", states, "transitions", transitions);
@@ -391,6 +395,7 @@ namespace PdmLite
                 };
             }
             if (_asks) Asks(into, t);
+            if (_actions) Actions(into, t);
             EndButton(into, t, "transition");
         }
 
@@ -433,6 +438,94 @@ namespace PdmLite
             other.CheckedChanged += delegate { Ui.Guard(delegate { t["not_by_checker"] = other.Checked; Changed(); }); };
         }
 
+        static readonly string[] MadeKinds = { "pdf", "step", "stl", "dxf_flat", "dxf_bend", "macro" };
+        static readonly string[] MadeNames =
+        {
+            "PDF of a drawing", "STEP of a part or assembly", "STL of a part or assembly",
+            "DXF flat pattern of sheet metal", "DXF with bend lines", "Run a macro from the vault",
+        };
+
+        static List<Dictionary<string, object>> ActionsOf(Dictionary<string, object> t)
+        {
+            return Json.List(t, "actions").Cast<Dictionary<string, object>>().ToList();
+        }
+
+        void Actions(Stack into, Dictionary<string, object> t)
+        {
+            into.Add(Make.Heading("What it makes"), 20);
+            into.Add(Make.Note("Done afterwards by the add-in, on a copy. The change of state never waits for it."), 4);
+            foreach (Dictionary<string, object> one in ActionsOf(t))
+            {
+                Dictionary<string, object> action = one;
+                into.Add(Make.Text("Name"), 14);
+                TextBox name = into.Add(Make.Box(Json.Text(action, "name")), 4, 300);
+                name.TextChanged += delegate { Ui.Guard(delegate { action["name"] = name.Text; Changed(); }); };
+                ComboBox kind = into.Add(Make.Choice(MadeNames, Math.Max(0, Array.IndexOf(MadeKinds, Json.Text(action, "kind")))), 6, 300);
+                kind.SelectedIndexChanged += delegate
+                {
+                    Ui.Guard(delegate
+                    {
+                        action["kind"] = MadeKinds[kind.SelectedIndex];
+                        // What the kind before could be done to may not be what this one can.
+                        action.Remove("applies_to");
+                        action["options"] = new Dictionary<string, object>();
+                        Changed();
+                        Later(Details);
+                    });
+                };
+                if (Json.Text(action, "kind") == "stl")
+                {
+                    ThemedCheckBox coarse = into.Add(Make.Tick("Coarse, for a smaller file", Json.Text(Json.Get(action, "options"), "quality") == "coarse"), 8);
+                    coarse.CheckedChanged += delegate
+                    {
+                        Ui.Guard(delegate { action["options"] = Json.Object("quality", coarse.Checked ? "coarse" : "fine"); Changed(); });
+                    };
+                }
+                if (Json.Text(action, "kind") == "macro") Macro(into, action);
+                into.Add(Make.Text("Name of the file made"), 6);
+                TextBox pattern = into.Add(Make.Box(Json.Text(action, "name_pattern")), 4, 300);
+                pattern.TextChanged += delegate { Ui.Guard(delegate { action["name_pattern"] = pattern.Text; Changed(); }); };
+                ThemedCheckBox enabled = into.Add(Make.Tick("In use", !action.ContainsKey("enabled") || Json.Is(action, "enabled")), 8);
+                enabled.CheckedChanged += delegate { Ui.Guard(delegate { action["enabled"] = enabled.Checked; Changed(); }); };
+                into.Add(Make.Button("Remove this action", () => Later(() =>
+                {
+                    t["actions"] = ActionsOf(t).Where(a => a != action).Cast<object>().ToArray();
+                    Changed();
+                    Details();
+                })), 8);
+            }
+            into.Add(Make.Button("Add an action", () => Later(() =>
+            {
+                List<object> actions = Json.List(t, "actions");
+                actions.Add(Json.Object("name", "PDF", "kind", "pdf", "options", new Dictionary<string, object>(), "name_pattern", "{name}_R{revision}", "enabled", true));
+                t["actions"] = actions.ToArray();
+                Changed();
+                Details();
+            })), 14);
+        }
+
+        /// <summary>A macro is named by the vault file, and held to the version it has now.</summary>
+        void Macro(Stack into, Dictionary<string, object> action)
+        {
+            object options = Json.Get(action, "options");
+            string file = Json.Text(options, "file"), version = Json.Text(options, "version");
+            into.Add(Make.Note(version == "" ? "Give the macro's file name in the vault. It has to be released."
+                : "Runs version " + version + ". A newer one is not run until it is chosen here."), 6);
+            TextBox name = into.Add(Make.Box(file), 4, 300);
+            into.Add(Make.Button("Use its latest version", delegate { Window.Go(() => Latest(action, name.Text.Trim())); }), 6);
+        }
+
+        async Task Latest(Dictionary<string, object> action, string file)
+        {
+            if (file == "") return;
+            // Newest first.
+            object latest = Json.Items(await Client.Send("GET", "/files/" + Uri.EscapeDataString(file) + "/versions", null)).FirstOrDefault();
+            if (latest == null) return;
+            action["options"] = Json.Object("file", file, "version", Json.Int(latest, "number"), "checksum", Json.Text(latest, "checksum"));
+            Changed();
+            Details();
+        }
+
         string Unused(List<Dictionary<string, object>> items, string name)
         {
             string made = name;
@@ -459,7 +552,7 @@ namespace PdmLite
             object from = states[at], to = states[(at + 1) % states.Count];
             Dictionary<string, object> t = Json.Object("id", --_new, "name", Unused(_transitions, "New transition"),
                 "from", Json.Get(from, "id"), "to", Json.Get(to, "id"), "effect", "none", "groups", new object[0], "retired", false,
-                "asks", new object[0], "comment_required", false, "not_by_checker", false);
+                "asks", new object[0], "comment_required", false, "not_by_checker", false, "actions", new object[0]);
             SettleEffect(t);
             _transitions.Add(t);
             _chosen = t;
