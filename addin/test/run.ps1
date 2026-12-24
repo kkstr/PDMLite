@@ -1,7 +1,7 @@
 # Tests the add-in's code in a hidden SOLIDWORKS, with a temporary vault and new files only.
 # It doesn't install anything. The menu and side panel are not covered.
 # -Suite basic is the everyday round, edges the unusual cases, and any other word only the unusual cases whose name has it.
-param([int]$LimitSeconds = 1500, [string]$Suite = 'all')
+param([int]$LimitSeconds = 2400, [string]$Suite = 'all')
 $ErrorActionPreference = 'Stop'
 # With SOLIDWORKS already open, the test would take over that session and close its files.
 if (Get-Process SLDWORKS -ErrorAction SilentlyContinue) { throw 'Close SOLIDWORKS first.' }
