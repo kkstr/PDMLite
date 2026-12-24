@@ -129,6 +129,7 @@ mod background {
             *current = Some((settings, folder));
         }
         let (settings, folder) = current.as_mut().context("no folder")?;
+        folder.pass_on(adder)?;
         if settings.key.is_empty() {
             let mut problems = clear(path, settings)?;
             if settings.add_new_files {

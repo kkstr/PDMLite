@@ -514,7 +514,7 @@ impl Adder {
     }
 
     /// Adds to what the program by the clock has yet to show.
-    fn tell(&self, text: &str) -> Result<()> {
+    pub(crate) fn tell(&self, text: &str) -> Result<()> {
         let path = self.beside("tell.json");
         let unread = fs::read(&path)
             .ok()

@@ -94,6 +94,9 @@ assembly, its new and changed parts are ticked too, and a release includes the p
 - If the network goes quiet for a minute, the action gives up, so that SOLIDWORKS doesn't hang. After a check-in or
   another change it then says that it may have been stored: refresh and look before trying again.
 - Toolbox parts count as parts the assembly uses, so they have to be in the vault too.
+- Folders are the same here and in the vault, empty ones too: one made here is added, and one made in PDM Admin appears.
+  Deleting or renaming an empty folder does the same in the vault. A folder that holds files of the vault can't be renamed,
+  moved or deleted: use **Rename or move** on the files. Hidden folders and temporary ones are never sent.
 - New files get the same folder in the vault as they have in the vault folder on this computer.
 - A file that is in the vault can only be checked in, checked out or changed from its own place in the vault folder. Another
   file with the same name, in Downloads for instance, is refused, and the message says where the vault's copy belongs. That

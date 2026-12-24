@@ -400,16 +400,20 @@ fn files_are_listed_first_and_downloaded_when_opened() {
     mark(["-U", "+P"]);
     s.wait("the download", || !online_only(&part));
 
-    // Moving it in the vault moves it here, and empty vault folders go.
+    // Moving it in the vault moves it here. The folder it leaves is still the vault's, and stays
+    // until it is removed there.
     s.vault()
         .move_to(&s.actor("PC"), "Bærearm 1.SLDPRT", "Done")
         .unwrap();
     let moved = s.path(r"Done\Bærearm 1.SLDPRT");
-    s.wait("the move", || {
-        moved.exists() && !s.path("Projects").exists()
-    });
+    s.wait("the move", || moved.exists());
+    assert!(s.path("Projects").is_dir());
     assert!(read_only(&moved));
     assert_eq!(fs::read(&moved).unwrap(), b"three");
+    for folder in ["Projects/Bracket", "Projects"] {
+        s.vault().remove_folder(folder).unwrap();
+    }
+    s.wait("the folders to go", || !s.path("Projects").exists());
 }
 
 #[test]
@@ -1074,4 +1078,62 @@ fn a_sign_out_that_is_cut_short_leaves_every_file_whole_or_listed() {
         names[1..].iter().all(|name| online_only(&s.path(name)))
     });
     assert_eq!(fs::read(&held).unwrap(), b"half done");
+}
+
+#[test]
+fn folders_are_the_same_here_and_in_the_vault() {
+    let mut s = Setup::new("folder-sync");
+    s.add("P.SLDPRT", "Parts", b"one");
+    s.wait("the listing", || s.path(r"Parts\P.SLDPRT").exists());
+    let root = s.dir.join("vault");
+    let has = |folder: &str| {
+        Vault::open(&root)
+            .unwrap()
+            .folders()
+            .unwrap()
+            .iter()
+            .any(|f| f == folder)
+    };
+
+    // Made here, also empty, and also inside one that holds files.
+    fs::create_dir_all(s.path(r"Jigs\Drill")).unwrap();
+    fs::create_dir(s.path(r"Parts\Spare")).unwrap();
+    fs::create_dir(s.path("~$lock")).unwrap();
+    s.wait("the folders in the vault", || {
+        has("Jigs/Drill") && has("Parts/Spare")
+    });
+    assert!(!has("~$lock"));
+
+    // Made in the vault, and removed there again.
+    s.vault().make_folder("Empty/Sub").unwrap();
+    s.wait("the folder from the vault", || {
+        s.path(r"Empty\Sub").is_dir()
+    });
+    s.vault().remove_folder("Empty/Sub").unwrap();
+    s.wait("its removal", || !s.path(r"Empty\Sub").exists());
+    assert!(s.path("Empty").is_dir());
+
+    // Renamed here while empty.
+    s.a_while();
+    fs::rename(s.path("Jigs"), s.path("Tools")).unwrap();
+    s.wait("the new name", || has("Tools/Drill") && !has("Jigs"));
+    s.a_while();
+    assert!(!s.path("Jigs").exists());
+
+    // Removed here.
+    fs::remove_dir(s.path(r"Tools\Drill")).unwrap();
+    s.wait("the removal in the vault", || !has("Tools/Drill"));
+    s.a_while();
+    assert!(!s.path(r"Tools\Drill").exists());
+
+    // One with files of the vault stays where it is, whether or not the program knows better.
+    assert!(fs::rename(s.path("Parts"), s.path("Other")).is_err());
+    assert!(s.path(r"Parts\P.SLDPRT").exists());
+    assert!(has("Parts"));
+
+    // What was made while the program was not running is sent when it is.
+    s.stop();
+    fs::create_dir(s.path("Offline")).unwrap();
+    s.start();
+    s.wait("the folder made meanwhile", || has("Offline"));
 }
