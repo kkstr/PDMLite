@@ -68,7 +68,12 @@ The panel lists the open file and everything it uses:
 - **Version** shows yours and the latest, so `2/3` means there is a newer one, and `edited/3` that yours has changes.
 - A pencil means checked out by you, a red padlock by someone else, a blue padlock that it is waiting to be approved or released, a green tick released, and a plus not in the vault yet.
 - Select one or more files, then use a button or right-click. With nothing selected, the open file is used.
-- Below the list are the data card, history and where used of the selected file.
+- Below the list are the data card, history, where used and exports of the selected file. Double-click an export to
+  open it, or right-click it to save a copy.
+- **Actions on a change of state** (set up by an administrator) make files such as STEP, STL, DXF or PDF. While
+  SOLIDWORKS is open and the keyboard and mouse have been still for ten seconds, the add-in does the waiting ones, one at a
+  time, on copies from the vault that are never shown. One whose files you have open waits until you close them, and a macro
+  waits until nothing is open.
 
 Check in, release and the other changes first show every file they are about to touch, with tick boxes. When you check in an
 assembly, its new and changed parts are ticked too, and a release includes the parts that aren't released yet.

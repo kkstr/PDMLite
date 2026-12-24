@@ -29,6 +29,7 @@ namespace PdmLite
         Helper _helper;
         Dialogs _dialogs;
         VaultActions _actions;
+        ExportRunner _exports;
 
         public bool ConnectToSW(object ThisSW, int Cookie)
         {
@@ -45,6 +46,7 @@ namespace PdmLite
                 AddPanel();
                 _sw.ActiveModelDocChangeNotify += Refresh;
                 _sw.FileCloseNotify += FileClosed;
+                _exports = new ExportRunner(_sw, _helper);
                 Refresh();
                 return true;
             }
@@ -62,6 +64,8 @@ namespace PdmLite
                 _sw.ActiveModelDocChangeNotify -= Refresh;
                 _sw.FileCloseNotify -= FileClosed;
             }
+            if (_exports != null) _exports.Dispose();
+            _exports = null;
             if (_pane != null) _pane.DeleteView();
             if (_panel != null) _panel.Dispose();
             if (_commands != null) _commands.RemoveCommandGroup2(CommandGroupId, true);

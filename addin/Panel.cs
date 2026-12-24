@@ -25,7 +25,7 @@ namespace PdmLite
         readonly FileIcons _icons;
         readonly ToolStrip _buttons = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Top, Padding = new Padding(4, 3, 4, 3) };
         readonly ToolStripDropDownButton _state = new ToolStripDropDownButton("State") { ToolTipText = "Change state" };
-        readonly ListView _files, _card, _history, _uses;
+        readonly ListView _files, _card, _history, _uses, _exports;
         readonly Label _message = new Label { Dock = DockStyle.Bottom, AutoEllipsis = true, Padding = new Padding(6, 5, 6, 5) };
         readonly Dictionary<string, FileStatus> _statuses = new Dictionary<string, FileStatus>(StringComparer.OrdinalIgnoreCase);
         /// <summary>Branches the user closed, by the path from the top, so they stay closed after a refresh.</summary>
@@ -98,8 +98,15 @@ namespace PdmLite
             _history = NewList("Version", 58, "Date", 118, "By", 70, "Comment", 260);
             _uses = NewList("File", 200, "Version", 58, "Quantity", 62);
             _uses.SmallImageList = _icons.List;
+            _exports = NewList("File", 190, "Action", 90, "Rev", 36, "Made", 118);
+            ContextMenuStrip made = new ContextMenuStrip();
+            _theme.Apply(made);
+            made.Items.Add("Open", null, delegate { Ui.Guard(delegate { OpenExport(); }); });
+            made.Items.Add("Save a copy...", null, delegate { Ui.Guard(delegate { SaveExport(); }); });
+            _exports.ContextMenuStrip = made;
+            _exports.ItemActivate += delegate { Ui.Guard(delegate { OpenExport(); }); };
             // Windows can't draw dark tabs, so these buttons stand in for them.
-            Control below = Tabs("Data card", _card, "History", _history, "Where used", _uses);
+            Control below = Tabs("Data card", _card, "History", _history, "Where used", _uses, "Exports", _exports);
 
             SplitContainer split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal, BackColor = _theme.Line, SplitterWidth = Px(4) };
             _sizes.Add(delegate { split.SplitterWidth = Px(4); });
@@ -464,7 +471,7 @@ namespace PdmLite
             if (name == _detailsOf) return;
             _detailsOf = name;
             int turn = ++_detailsTurn;
-            foreach (ListView list in new[] { _card, _history, _uses }) list.Items.Clear();
+            foreach (ListView list in new[] { _card, _history, _uses, _exports }) list.Items.Clear();
             if (name == "") return;
             InBackground(delegate { return _helper.Run("details", name); }, delegate(object answer, string error)
             {
@@ -497,7 +504,43 @@ namespace PdmLite
                 _uses.Items.Add(new ListViewItem(new[] { use.Text("name"), use.Text("version"), use.Text("quantity") })
                     { ImageKey = _icons.For(FileStatus.KindOf(use.Text("name")), "") });
             if (_uses.Items.Count == 0) _uses.Items.Add(new ListViewItem(new[] { "Not used by anything", "", "" }) { ForeColor = _theme.Faint });
-            foreach (ListView list in new[] { _card, _history, _uses }) Ui.FitColumns(list, _scale);
+            foreach (Answer export in details.List("exports"))
+                _exports.Items.Add(new ListViewItem(new[] { export.Text("name"), export.Text("action_name"), export.Text("revision"),
+                    Local(export.Text("at")) }) { Tag = export });
+            if (_exports.Items.Count == 0) _exports.Items.Add(new ListViewItem(new[] { "Nothing made from this file", "", "", "" }) { ForeColor = _theme.Faint });
+            foreach (ListView list in new[] { _card, _history, _uses, _exports }) Ui.FitColumns(list, _scale);
+        }
+
+        Answer ChosenExport()
+        {
+            return _exports.SelectedItems.Count == 0 ? null : _exports.SelectedItems[0].Tag as Answer;
+        }
+
+        /// <summary>Fetched to a new folder in Temp, and opened with whatever opens such files.</summary>
+        void OpenExport()
+        {
+            Answer export = ChosenExport();
+            if (export == null) return;
+            Fetch(export, null, delegate(string path) { System.Diagnostics.Process.Start(path); });
+        }
+
+        void SaveExport()
+        {
+            Answer export = ChosenExport();
+            if (export == null) return;
+            using (SaveFileDialog ask = new SaveFileDialog { FileName = export.Text("name"), OverwritePrompt = true })
+                if (ask.ShowDialog(this) == DialogResult.OK) Fetch(export, ask.FileName, delegate { });
+        }
+
+        void Fetch(Answer export, string to, Action<string> then)
+        {
+            Dictionary<string, object> request = new Dictionary<string, object> { { "file", export.Text("file") }, { "id", export.Number("id") } };
+            if (to != null) request["to"] = to;
+            InBackground(delegate { return _helper.Send(request, "save-export"); }, delegate(object answer, string error)
+            {
+                if (error != null) { Say(error, true); return; }
+                then(((Answer)answer).Text("path"));
+            });
         }
 
         /// <summary>The vault keeps time in UTC.</summary>

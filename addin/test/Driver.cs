@@ -146,6 +146,7 @@ namespace PdmLite.Test
                 Test(new Helper(args[0]), args[1]);
                 NumberNotAdded(new Helper(args[0]), args[0], args[1]);
                 NothingIsLost(new Helper(args[0]), args[1]);
+                Exports(args[1]);
             }
             catch (Exception ex) { Check("Finished without an error", false, ex.ToString()); }
             finally { if (_sw != null) { _sw.CloseAllDocuments(true); _sw.ExitApp(); } }
@@ -293,6 +294,91 @@ namespace PdmLite.Test
             Check("The panel's tree", tree.Children.Count == 1 && tree.Children[0].Path == partPath, "");
             WhileOpen(helper, partPath);
             Renamed(helper, folder);
+        }
+
+        /// <summary>Every kind of action, on sheet metal, a drawing, other parts and an assembly. Needs no server.</summary>
+        static void Exports(string folder)
+        {
+            _sw.CloseAllDocuments(true);
+            string root = Path.Combine(folder, "Exports test");
+            Directory.CreateDirectory(root);
+            string sheet = Path.Combine(root, "Bracket sheet.SLDPRT"), drawing = Path.Combine(root, "Bracket sheet.SLDDRW");
+            string solid = Path.Combine(root, "Solid.SLDPRT"), two = Path.Combine(root, "Two bodies.SLDPRT"), both = Path.Combine(root, "Both.SLDASM");
+
+            IModelDoc2 doc = New(swUserPreferenceStringValue_e.swDefaultTemplatePart, 0);
+            Sketch(doc);
+            // An open L, so that the flange has a bend.
+            doc.SketchManager.CreateLine(0, 0.03, 0, 0, 0, 0);
+            doc.SketchManager.CreateLine(0, 0, 0, 0.05, 0, 0);
+            Check("Made sheet metal", doc.FeatureManager.InsertSheetMetalBaseFlange2(0.001, false, 0.001, 0.04, 0.01, false, 0, 0, 1, null,
+                false, 0, 0.0001, 0.0001, 0.5, true, false, true, true) != null, "");
+            SaveAs(doc, sheet);
+            IModelDoc2 page = New(swUserPreferenceStringValue_e.swDefaultTemplateDrawing, 0);
+            if (((IDrawingDoc)page).CreateDrawViewFromModelView3(sheet, "*Front", 0.15, 0.15, 0) == null)
+                ((IDrawingDoc)page).CreateDrawViewFromModelView3(sheet, "*Current", 0.15, 0.15, 0);
+            SaveAs(page, drawing);
+            doc = New(swUserPreferenceStringValue_e.swDefaultTemplatePart, 0);
+            Block(doc);
+            SaveAs(doc, solid);
+            doc = New(swUserPreferenceStringValue_e.swDefaultTemplatePart, 0);
+            Sketch(doc);
+            doc.SketchManager.CreateCornerRectangle(0, 0, 0, 0.02, 0.02, 0);
+            doc.SketchManager.CreateCornerRectangle(0.04, 0, 0, 0.06, 0.02, 0);
+            int blind = (int)swEndConditions_e.swEndCondBlind;
+            Check("Made two bodies", doc.FeatureManager.FeatureExtrusion3(true, false, false, blind, blind, 0.01, 0, false, false, false, false, 0, 0,
+                false, false, false, false, true, true, true, (int)swStartConditions_e.swStartSketchPlane, 0, false) != null, "");
+            SaveAs(doc, two);
+            doc = New(swUserPreferenceStringValue_e.swDefaultTemplateAssembly, 0);
+            ((IAssemblyDoc)doc).AddComponent5(solid, 0, "", false, "", 0, 0, 0);
+            ((IAssemblyDoc)doc).AddComponent5(two, 0, "", false, "", 0.1, 0, 0);
+            SaveAs(doc, both);
+            _sw.CloseAllDocuments(true);
+
+            swUserPreferenceToggle_e binary = swUserPreferenceToggle_e.swSTLBinaryFormat;
+            bool before = _sw.GetUserPreferenceToggle((int)binary);
+            _sw.SetUserPreferenceToggle((int)binary, false);
+            int step = _sw.GetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swStepAP);
+            int units = _sw.GetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swExportStlUnits);
+            try
+            {
+                Made(drawing, "pdf");
+                foreach (string model in new[] { sheet, solid, two, both })
+                {
+                    Made(model, "step");
+                    Made(model, "stl");
+                }
+                string flat = Made(sheet, "dxf_flat"), bend = Made(sheet, "dxf_bend");
+                Check("Export: bend lines add to the flat pattern", flat != null && bend != null && new FileInfo(bend).Length > new FileInfo(flat).Length, "");
+                foreach (string model in new[] { solid, two })
+                {
+                    try { Made(model, "dxf_flat"); Check("Export: no flat pattern of " + Path.GetFileName(model), false, "it made one"); }
+                    catch (SkippedException ex) { Equal("Export: skipped, " + Path.GetFileName(model), "Not sheet metal.", ex.Message); }
+                }
+                Check("Export: STL settings are put back", !_sw.GetUserPreferenceToggle((int)binary) &&
+                    units == _sw.GetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swExportStlUnits), "");
+                Equal("Export: the STEP setting too", step, _sw.GetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swStepAP));
+                Check("Export: nothing is left open", _sw.GetDocumentCount() == 0, _sw.GetDocumentCount().ToString());
+            }
+            finally { _sw.SetUserPreferenceToggle((int)binary, before); }
+        }
+
+        static void Sketch(IModelDoc2 doc)
+        {
+            IFeature plane = doc.FirstFeature() as IFeature;
+            while (plane != null && plane.GetTypeName2() != "RefPlane") plane = plane.GetNextFeature() as IFeature;
+            plane.Select2(false, 0);
+            doc.SketchManager.InsertSketch(true);
+        }
+
+        /// <summary>Does the action as a job would, and returns what it made.</summary>
+        static string Made(string file, string kind)
+        {
+            Dictionary<string, object> action = new Dictionary<string, object> { { "kind", kind }, { "name_pattern", "{name}_R{revision}_" + kind }, { "options", new Dictionary<string, object>() } };
+            Dictionary<string, object> job = new Dictionary<string, object> { { "action", action }, { "revision", 0 }, { "version", 1 } };
+            string made = new Exporter(_sw).Make(new Answer(new Dictionary<string, object>
+                { { "job", job }, { "file", file }, { "folder", Path.GetDirectoryName(file) }, { "part_number", "P-1" } }));
+            Check("Export: " + kind + " of " + Path.GetFileName(file), File.Exists(made) && new FileInfo(made).Length > 0, made);
+            return made;
         }
 
         /// <summary>A weight typed into a part without a material, and one linked to the mass, are not replaced.</summary>

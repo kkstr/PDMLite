@@ -60,6 +60,7 @@ static class FakeHelper
                         new { number = 1, at = "2026-01-04T17:39:00Z", user = "tester", comment = "First version" },
                     },
                     where_used = new object[] { new { name = "Workbench frame.SLDASM", version = 2, quantity = 4 } },
+                    exports = new object[] { new { id = 1, file = "Bracket left.SLDPRT", name = "Bracket left_R0.step", action_name = "STEP", revision = 0, at = "2026-01-05T09:00:00Z" } },
                 };
                 break;
             case "search":

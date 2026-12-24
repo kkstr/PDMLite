@@ -88,6 +88,15 @@ namespace PdmLite
 
         public Answer Run(string command, params string[] arguments) { return new Answer(Ask(null, command, arguments)); }
 
+        /// <summary>For a command that answers a list.</summary>
+        public List<Answer> RunList(string command, params string[] arguments)
+        {
+            List<Answer> items = new List<Answer>();
+            IEnumerable values = Ask(null, command, arguments) as IEnumerable;
+            if (values != null) foreach (object value in values) items.Add(new Answer(value));
+            return items;
+        }
+
         public Answer Send(object request, string command)
         {
             return new Answer(Ask(new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(request), command));

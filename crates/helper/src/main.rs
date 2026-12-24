@@ -888,6 +888,7 @@ fn details(client: &Client, name: &str) -> Result<Value> {
         "card": client.card(name, file.latest_version)?,
         "versions": client.history(name)?,
         "where_used": client.where_used(name, file.latest_version)?,
+        "exports": client.exports(name)?,
     }))
 }
 

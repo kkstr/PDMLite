@@ -266,7 +266,7 @@ namespace PdmLite.Test
 
             FileNode root = new FileNode(@"C:\PDMLite vault\Projects\Workbench frame.SLDASM");
             foreach (string name in names.Skip(1)) root.Children.Add(new FileNode(@"C:\PDMLite vault\Projects\" + name));
-            foreach (string page in new[] { "Data card", "History" })
+            foreach (string page in new[] { "Data card", "History", "Exports" })
                 using (Form host = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, ShowInTaskbar = false, AutoScaleMode = AutoScaleMode.None })
                 {
                     host.Location = Away.Location;
@@ -277,7 +277,7 @@ namespace PdmLite.Test
                     panel.ShowFiles(root, new HashSet<string>());
                     Pump(2500);
                     // Each page in turn, ending on the one to be drawn, also after the panel has been at another scale.
-                    foreach (string tab in new[] { "Data card", "History", "Where used", page })
+                    foreach (string tab in new[] { "Data card", "History", "Where used", "Exports", page })
                     {
                         Press(panel, tab);
                         Pump(100);
