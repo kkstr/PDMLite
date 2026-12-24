@@ -110,6 +110,7 @@ fn table(guessing: Arc<Mutex<Guessing>>) -> Vec<Route> {
         get("/jobs", edit, jobs),
         post("/jobs/{id}/take", edit, take_job),
         post("/jobs/{id}/renew", edit, renew_job),
+        post("/jobs/{id}/give-back", edit, give_back_job),
         post("/jobs/{id}/done", edit, finish_job),
         post("/jobs/{id}/skipped", edit, skip_job),
         post("/jobs/{id}/failed", edit, fail_job),
@@ -966,6 +967,10 @@ async fn take_job(Key(key): Key, State(root): State<Root>, Path(id): Path<i64>) 
 
 async fn renew_job(Key(key): Key, State(root): State<Root>, Path(id): Path<i64>) -> Reply<Job> {
     with_vault(root, move |vault| Ok(Json(vault.renew_job(&key, id)?))).await
+}
+
+async fn give_back_job(Key(key): Key, State(root): State<Root>, Path(id): Path<i64>) -> Reply<Job> {
+    with_vault(root, move |vault| Ok(Json(vault.give_back_job(&key, id)?))).await
 }
 
 #[derive(Deserialize)]

@@ -93,6 +93,9 @@ enum Command {
     TakeJob,
     /// Keep a job that takes long. {id} on standard input.
     RenewJob,
+    /// Put a job back that can't be started now, so that it was no attempt. {id} on standard
+    /// input.
+    GiveBackJob,
     /// Store what a job made. {id, name, path} on standard input.
     FinishJob,
     /// End a job as failed for good, so that only a person starts it again. {id, message} on
@@ -386,6 +389,7 @@ fn run(cli: Cli) -> Result<Value> {
             "renew",
             None
         )?)),
+        Command::GiveBackJob => give_back_job(&client, from_input::<JobRequest>()?.id),
         Command::FinishJob => finish_job(&client, from_input()?),
         Command::EndJob => end_job(&client, from_input()?),
         Command::StopJob => stop_job(&client, from_input()?),
@@ -1232,6 +1236,24 @@ fn version_of(client: &Client, name: &str, number: u32) -> Result<Version> {
         .into_iter()
         .find(|version| version.number == number)
         .with_context(|| format!("{name} has no version {number}"))
+}
+
+/// `given_back` is false from a server that can't take a job back, which the add-in then holds on
+/// to. `not_held` says that it isn't this computer's any more, so there is nothing to hold.
+fn give_back_job(client: &Client, id: i64) -> Result<Value> {
+    let (status, reply) = client.request("POST", &format!("/jobs/{id}/give-back"), None)?;
+    match status {
+        200 => Ok(json!({ "given_back": true, "not_held": false })),
+        404 | 405 => Ok(json!({ "given_back": false, "not_held": false })),
+        409 => Ok(json!({ "given_back": false, "not_held": true })),
+        _ => bail!(
+            "{}",
+            reply["error"].as_str().map_or_else(
+                || format!("the server answered with status {status}"),
+                Into::into
+            )
+        ),
+    }
 }
 
 fn finish_job(client: &Client, request: FinishRequest) -> Result<Value> {

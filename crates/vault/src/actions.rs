@@ -338,6 +338,17 @@ impl Vault {
         })
     }
 
+    /// Puts a job back for later, by the computer that has it, when it can't be started now. The
+    /// take then doesn't count as an attempt. Once the lease has ended it does.
+    pub fn give_back_job(&self, key: &KeyInfo, id: i64) -> Result<Job> {
+        self.db.write(|tx| {
+            tx.end_old_leases()?;
+            held(tx, key, id)?;
+            tx.give_back_job(id, &key.actor)?;
+            tx.job(id)
+        })
+    }
+
     /// Keeps what a job made and marks it done.
     pub fn finish_job(
         &self,

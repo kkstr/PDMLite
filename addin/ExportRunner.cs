@@ -36,6 +36,8 @@ namespace PdmLite
             public Answer Job, Taken;
             public DateTime End;
             public System.Threading.Timer Keep;
+            /// <summary>The server is an older one that can't take it back.</summary>
+            public bool Stays;
         }
 
         public ExportRunner(ISldWorks sw, Helper helper)
@@ -51,7 +53,7 @@ namespace PdmLite
         {
             _disposed = true;
             _timer.Dispose();
-            // The lease of a job that was never started runs out by itself.
+            // The lease of a job that was never started runs out by itself, where it couldn't be given back.
             if (_held != null) _held.Keep.Dispose();
         }
 
@@ -149,17 +151,37 @@ namespace PdmLite
         void Try()
         {
             Held held = _held;
-            ExportRules.Next next = ExportRules.Taken(Idle(), Unsaved(), May(held.Job), DateTime.UtcNow, held.End);
+            ExportRules.Next next = ExportRules.Taken(Idle(), Unsaved(), May(held.Job), DateTime.UtcNow, held.End, !held.Stays);
             if (next == ExportRules.Next.Hold) return;
+            if (next == ExportRules.Next.GiveBack) { GiveBack(held); return; }
             if (next == ExportRules.Next.LetGo)
             {
-                held.Keep.Dispose();
-                Remove(held.Taken.Text("folder"));
-                _held = null;
+                Drop(held);
                 return;
             }
             _working = true;
             Do(held);
+        }
+
+        /// <summary>Puts the job back for later. Without an answer it stays held, and this is tried again.</summary>
+        void GiveBack(Held held)
+        {
+            _working = true;
+            Away(delegate { return _helper.Send(new { id = held.Id }, "give-back-job"); }, delegate(object answer)
+            {
+                _working = false;
+                Answer back = (Answer)answer;
+                if (back == null) return;
+                if (back.Is("given_back") || back.Is("not_held")) Drop(held);
+                else held.Stays = true;
+            });
+        }
+
+        void Drop(Held held)
+        {
+            held.Keep.Dispose();
+            Remove(held.Taken.Text("folder"));
+            _held = null;
         }
 
         void Do(Held held)

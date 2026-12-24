@@ -24,6 +24,8 @@ struct Trouble {
     quiet: bool,
     /// Answers as a server from before users and workflows.
     older: bool,
+    /// Answers as a server from before jobs could be given back.
+    keeps_jobs: bool,
 }
 
 struct Setup {
@@ -49,6 +51,9 @@ fn start() -> Setup {
             let hook = hook.clone();
             async move {
                 let path = request.uri().path().to_owned();
+                if path.ends_with("/give-back") && hook.lock().unwrap().keeps_jobs {
+                    return axum::http::StatusCode::NOT_FOUND.into_response();
+                }
                 let answer = next.run(request).await;
                 let mut trouble = hook.lock().unwrap();
                 let mut lose = trouble.quiet;
@@ -477,6 +482,7 @@ impl Setup {
             then_quiet,
             quiet: false,
             older: false,
+            keeps_jobs: false,
         };
     }
 
@@ -1130,6 +1136,37 @@ fn a_job_from_a_release_is_taken_done_and_its_export_fetched() {
     assert!(read_only(&file));
     let kept = s.ask("PC", &["renew-job"], &json!({"id": id}).to_string());
     assert_eq!(kept["ok"]["state"], "running", "{kept}");
+    // Given back, it was no attempt and can be taken again.
+    let back = s.ask("PC", &["give-back-job"], &json!({"id": id}).to_string());
+    assert_eq!(
+        back["ok"],
+        json!({"given_back": true, "not_held": false}),
+        "{back}"
+    );
+    let jobs = s.vault().export_jobs(None).unwrap();
+    assert_eq!(
+        (jobs[0].state, jobs[0].attempts),
+        (vault::JobState::Waiting, 0)
+    );
+    let back = s.ask("PC", &["give-back-job"], &json!({"id": id}).to_string());
+    assert_eq!(
+        back["ok"],
+        json!({"given_back": false, "not_held": true}),
+        "{back}"
+    );
+    s.ask("PC", &["take-job"], &json!({"id": id}).to_string());
+    // An older server has no such request, and the job stays taken.
+    s.trouble.lock().unwrap().keeps_jobs = true;
+    let back = s.ask("PC", &["give-back-job"], &json!({"id": id}).to_string());
+    assert_eq!(
+        back["ok"],
+        json!({"given_back": false, "not_held": false}),
+        "{back}"
+    );
+    assert_eq!(
+        s.vault().export_jobs(None).unwrap()[0].state,
+        vault::JobState::Running
+    );
     let folder = PathBuf::from(taken["folder"].as_str().unwrap());
     let made = folder.join("out.step");
     fs::write(&made, "solid").unwrap();

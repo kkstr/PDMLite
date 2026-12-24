@@ -182,6 +182,10 @@ namespace PdmLite
             if (HeldHere || HeldElsewhere)
                 return Name + " is checked out by " + (HeldHere ? "you. Check it in first." : CheckedOutBy + ".");
             if (action == "rename") return null;
+            // Nothing has read it, so it can't be moved on. The server would refuse checking and releasing it.
+            if (_file.Is("unread") && (action == "change-state" || action.StartsWith("step:")))
+                return Name + " was added from File Explorer, so nobody has read its properties and references. " +
+                    "Open it in SOLIDWORKS and check it in once.";
             if (action == "check-out")
             {
                 if (HasWorkflow && _file.Text("state_kind") == "locked")

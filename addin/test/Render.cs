@@ -64,6 +64,7 @@ namespace PdmLite.Test
             Directory.CreateDirectory(_out);
             OwnAccordRule();
             ExportRule();
+            UnreadRule();
             foreach (bool dark in new[] { true, false })
             {
                 Contrast(new Theme(dark));
@@ -73,6 +74,29 @@ namespace PdmLite.Test
             GC.KeepAlive(never);
             Console.WriteLine(_failures == 0 ? "PASS" : "FAIL: " + _failures);
             return _failures;
+        }
+
+        /// <summary>A file that nothing has read can be checked out and in, but not moved on.</summary>
+        static void UnreadRule()
+        {
+            Func<bool, FileStatus> part = delegate(bool unread)
+            {
+                return new FileStatus(@"C:\PDMLite vault\A.SLDPRT", Object(new
+                {
+                    in_vault = true, missing = false, workflow = true, held_here = false,
+                    transitions = new object[] { new { id = 1, name = "Check", effect = "none" } },
+                    file = new { name = "A.SLDPRT", unread = unread, state = "in_work", state_name = "In Work", state_kind = "editable" },
+                }));
+            };
+            Action<string, bool> need = delegate(string what, bool good)
+            {
+                if (!good) _failures++;
+                Console.WriteLine("{0} unread: {1}", good ? "ok  " : "FAIL", what);
+            };
+            need("change of state is refused, saying why", new[] { "change-state", "step:Check" }.All(action =>
+                (part(true).Refusal(action) ?? "").Contains("Open it in SOLIDWORKS and check it in once")));
+            need("it can still be checked out", part(true).Refusal("check-out") == null);
+            need("a file that has been read moves on", part(false).Refusal("change-state") == null);
         }
 
         /// <summary>A sign-in window that nobody asked for stays away after Cancel. No window is involved.</summary>
@@ -86,12 +110,17 @@ namespace PdmLite.Test
             need("taken only when still and nothing is unsaved",
                 ExportRules.MayTake(true, false) && !ExportRules.MayTake(false, false) && !ExportRules.MayTake(true, true));
             DateTime now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc), end = now.AddMinutes(30);
-            need("done when all is still clear", ExportRules.Taken(true, false, true, now, end) == ExportRules.Next.Export);
+            need("done when all is still clear", ExportRules.Taken(true, false, true, now, end, false) == ExportRules.Next.Export);
             need("held while the user is back, has unsaved work or has the file open",
-                ExportRules.Taken(false, false, true, now, end) == ExportRules.Next.Hold &&
-                ExportRules.Taken(true, true, true, now, end) == ExportRules.Next.Hold &&
-                ExportRules.Taken(true, false, false, now, end) == ExportRules.Next.Hold);
-            need("let go of after the limit", ExportRules.Taken(true, false, true, end.AddSeconds(1), end) == ExportRules.Next.LetGo);
+                ExportRules.Taken(false, false, true, now, end, false) == ExportRules.Next.Hold &&
+                ExportRules.Taken(true, true, true, now, end, false) == ExportRules.Next.Hold &&
+                ExportRules.Taken(true, false, false, now, end, false) == ExportRules.Next.Hold);
+            need("let go of after the limit", ExportRules.Taken(true, false, true, end.AddSeconds(1), end, true) == ExportRules.Next.LetGo);
+            need("given back while the user is at work, where the server can",
+                ExportRules.Taken(false, false, true, now, end, true) == ExportRules.Next.GiveBack &&
+                ExportRules.Taken(true, true, true, now, end, true) == ExportRules.Next.GiveBack &&
+                ExportRules.Taken(true, false, false, now, end, true) == ExportRules.Next.GiveBack &&
+                ExportRules.Taken(true, false, true, now, end, true) == ExportRules.Next.Export);
 
             string file = Path.Combine(_out, "rule.exporting");
             ExportMark mark = new ExportMark(file);

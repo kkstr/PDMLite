@@ -98,6 +98,21 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// Undoes a take, and says in the log that it was done.
+    pub fn give_back_job(&self, id: i64, actor: &Actor) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO log (user, computer, action, file_id, version_id, user_id)
+             SELECT ?2, ?3, 'give_back_job', file_id, version_id, ?4 FROM jobs WHERE id = ?1",
+            params![id, actor.user, actor.computer, self.acting()],
+        )?;
+        self.0.execute(
+            "UPDATE jobs SET state = 'waiting', attempts = attempts - 1, taken_by = NULL,
+                 computer = NULL, lease_until = NULL WHERE id = ?1",
+            [id],
+        )?;
+        Ok(())
+    }
+
     pub fn end_job(&self, id: i64, state: JobState, message: &str) -> Result<()> {
         self.0.execute(
             "UPDATE jobs SET state = ?2, message = ?3, taken_by = NULL, computer = NULL,

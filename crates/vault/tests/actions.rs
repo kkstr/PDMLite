@@ -230,6 +230,45 @@ fn whoever_holds_a_job_can_keep_it_longer() {
 }
 
 #[test]
+fn a_job_given_back_is_waiting_again_and_was_no_attempt() {
+    let (dir, v, id) = with_a_job();
+    let (anna, bo) = (signed_in(&v, "anna"), signed_in(&v, "bo"));
+    let refused = |key: &KeyInfo| matches!(v.give_back_job(key, id), Err(Error::Conflict(_)));
+    assert!(refused(&anna), "nobody has it yet");
+    // Taken and given back more often than it may be tried.
+    for _ in 0..5 {
+        v.take_job(&anna, id).unwrap();
+        let job = v.give_back_job(&anna, id).unwrap();
+        assert_eq!((job.state, job.attempts), (JobState::Waiting, 0));
+        assert!(job.computer.is_none() && job.lease_until.is_none());
+    }
+    let log = v.log(0).unwrap();
+    let said: Vec<_> = log.iter().filter(|e| e.action == "give_back_job").collect();
+    assert_eq!(said.len(), 5);
+    assert_eq!(
+        (said[0].user.as_str(), said[0].file_name.as_str()),
+        ("anna", "P.SLDPRT")
+    );
+    assert_eq!(said[0].version, Some(1));
+
+    // An attempt that failed stays counted.
+    v.take_job(&anna, id).unwrap();
+    v.fail_job(&anna, id, "no licence").unwrap();
+    v.take_job(&anna, id).unwrap();
+    assert!(refused(&bo));
+    let mut elsewhere = anna.clone();
+    elsewhere.actor.computer = "LAPTOP".into();
+    assert!(refused(&elsewhere));
+    assert_eq!(v.give_back_job(&anna, id).unwrap().attempts, 1);
+
+    // Too late once the lease has ended, and that attempt counts.
+    v.take_job(&anna, id).unwrap();
+    run_out(&dir);
+    assert!(refused(&anna));
+    assert_eq!((one(&v).state, one(&v).attempts), (JobState::Waiting, 2));
+}
+
+#[test]
 fn a_job_is_tried_three_times() {
     let (dir, v, id) = with_a_job();
     let anna = signed_in(&v, "anna");

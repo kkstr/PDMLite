@@ -21,16 +21,18 @@ namespace PdmLite
         /// </summary>
         public static bool MayTake(bool still, bool unsaved) { return still && !unsaved; }
 
-        public enum Next { Export, Hold, LetGo }
+        public enum Next { Export, Hold, LetGo, GiveBack }
 
         /// <summary>
-        /// What to do with a job that has been taken, asked right before the export. It is held, not given back, while the
-        /// user is at work, because the server counts every take as an attempt. In the end its lease is left to run out.
+        /// What to do with a job that has been taken, asked right before the export. While the user is at work it is given
+        /// back to the vault. An older server can't take it back and counts every take as an attempt, so then it is held,
+        /// and in the end its lease is left to run out.
         /// </summary>
-        public static Next Taken(bool still, bool unsaved, bool namesFree, DateTime now, DateTime end)
+        public static Next Taken(bool still, bool unsaved, bool namesFree, DateTime now, DateTime end, bool canGiveBack)
         {
             if (now > end) return Next.LetGo;
-            return MayTake(still, unsaved) && namesFree ? Next.Export : Next.Hold;
+            if (MayTake(still, unsaved) && namesFree) return Next.Export;
+            return canGiveBack ? Next.GiveBack : Next.Hold;
         }
     }
 

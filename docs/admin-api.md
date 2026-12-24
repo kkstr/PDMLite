@@ -387,3 +387,8 @@ X10. A file that replaces a checked-out one stays checked out. One that replaces
 51. X6, X7: a file at the place the vault has that name, or a read-only copy, is a copy of the vault's file and nothing is
     said. An upload that got no answer is looked up and, if not stored, sent again after 30 seconds; a refused one after 5
     minutes, or when the file changes.
+52. Replaces the holding of a job while the user is at work: POST /jobs/ID/give-back (empty body, right as for take) puts a
+    running job back to waiting for the user and computer that hold it. That take isn't counted as an attempt, and the log
+    of the file gets "give_back_job". 409 for anyone else and once the lease has ended. The add-in gives a job back when it
+    can't be started right after it was taken; against a server without the request it holds and renews it as before.
+53. A file marked "unread" is offered no change of state by the add-in, whatever the state it would lead to.

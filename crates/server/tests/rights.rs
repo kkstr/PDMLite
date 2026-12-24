@@ -25,6 +25,7 @@ const ROUTES: &[(&str, &str, Needs)] = &[
     ("GET", "/jobs", R(Edit)),
     ("POST", "/jobs/{id}/take", R(Edit)),
     ("POST", "/jobs/{id}/renew", R(Edit)),
+    ("POST", "/jobs/{id}/give-back", R(Edit)),
     ("POST", "/jobs/{id}/done", R(Edit)),
     ("POST", "/jobs/{id}/skipped", R(Edit)),
     ("POST", "/jobs/{id}/failed", R(Edit)),
