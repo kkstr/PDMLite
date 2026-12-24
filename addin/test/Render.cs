@@ -208,6 +208,7 @@ namespace PdmLite.Test
             List<FileStatus> statuses = helper.Overview(names.Select(n => @"C:\PDMLite vault\Projects\" + n));
             for (int i = 0; i < names.Length; i++)
                 question.Files.Add(new FileChoice { Status = statuses[i], Depth = i == 0 ? 0 : 1, Ticked = i != 2 });
+            Comments.Given = new[] { "Hole moved 2 mm", "Material changed to 6082" };
             dialogs.Ask(question);
 
             next = "check-state";

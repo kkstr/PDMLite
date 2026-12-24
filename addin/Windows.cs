@@ -13,8 +13,12 @@ namespace PdmLite
     {
         const string Value = "Comments";
 
+        /// <summary>Comments to show instead of the stored ones, for drawing the window without the registry.</summary>
+        public static string[] Given = null;
+
         public static List<string> Earlier()
         {
+            if (Given != null) return new List<string>(Given);
             List<string> found = new List<string>();
             if (Ui.Store == null) return found;
             using (RegistryKey key = Registry.CurrentUser.OpenSubKey(Ui.Store))
@@ -122,7 +126,6 @@ namespace PdmLite
                 {
                     below = new Panel { Dock = DockStyle.Bottom };
                     below.Controls.Add(comment);
-                    below.Controls.Add(new Label { Text = question.CommentRequired ? "&Comment (say why)" : "&Comment (can be left blank)", Dock = DockStyle.Top, AutoSize = true });
                     List<string> earlier = Comments.Earlier();
                     if (earlier.Count > 0)
                     {
@@ -134,6 +137,7 @@ namespace PdmLite
                         again.SelectedIndexChanged += delegate { Ui.Guard(delegate { if (again.SelectedIndex > 0) comment.Text = earlier[again.SelectedIndex - 1]; }); };
                         below.Controls.Add(again);
                     }
+                    below.Controls.Add(new Label { Text = question.CommentRequired ? "&Comment (say why)" : "&Comment (can be left blank)", Dock = DockStyle.Top, AutoSize = true });
                     if (question.AsksKeep) below.Controls.Add(keep);
                     form.Controls.Add(below);
                     form.Shown += delegate { Ui.Guard(delegate { comment.Focus(); }); };
