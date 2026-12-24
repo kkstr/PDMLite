@@ -601,7 +601,7 @@ impl Tx<'_> {
         Ok(self.0.query_row(
             &format!("SELECT {VERSION}, v.file_id FROM versions v WHERE v.id = ?1"),
             [id],
-            |row| Ok((row.get(8)?, version(row)?.1)),
+            |row| Ok((row.get(9)?, version(row)?.1)),
         )?)
     }
 
