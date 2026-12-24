@@ -111,15 +111,7 @@ namespace PdmLite
                 TextBox comment = new TextBox { Multiline = true, Dock = DockStyle.Fill, AcceptsReturn = true };
                 form.Theme.Apply(comment);
                 Ui.Native(comment, form.Theme.Dark ? "DarkMode_Explorer" : "Explorer");
-                // A scroll bar only once there is more than fits.
-                Action scroll = delegate
-                {
-                    int lines = comment.IsHandleCreated && comment.TextLength > 0 ? comment.GetLineFromCharIndex(comment.TextLength) + 1 : 1;
-                    ScrollBars wanted = lines * comment.Font.Height > comment.ClientSize.Height ? ScrollBars.Vertical : ScrollBars.None;
-                    if (comment.ScrollBars != wanted) comment.ScrollBars = wanted;
-                };
-                comment.TextChanged += delegate { Ui.Guard(scroll); };
-                comment.SizeChanged += delegate { Ui.Guard(scroll); };
+                Ui.ScrollWhenNeeded(comment, delegate { return comment.TextLength > 0 ? comment.GetLineFromCharIndex(comment.TextLength) + 1 : 1; });
                 CheckBox keep = new ThemedCheckBox(form.Theme, "&Keep checked out") { Dock = DockStyle.Bottom, AutoSize = true };
                 Panel below = null;
                 if (question.AsksComment)

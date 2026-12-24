@@ -170,6 +170,26 @@ namespace PdmLite
             else control.HandleCreated += delegate { Ui.Guard(delegate { SetWindowTheme(control.Handle, look, null); }); };
         }
 
+        /// <summary>Gives a box a scroll bar only once there are more lines than fit.</summary>
+        public static void ScrollWhenNeeded(TextBox box, Func<int> lines)
+        {
+            Action scroll = delegate
+            {
+                // It may have gone while this waited.
+                if (!box.IsHandleCreated || box.IsDisposed) return;
+                ScrollBars wanted = lines() * box.Font.Height > box.ClientSize.Height ? ScrollBars.Vertical : ScrollBars.None;
+                if (box.ScrollBars != wanted) box.ScrollBars = wanted;
+            };
+            // Put off, because Windows makes the box anew for this, and can't while it is being made or laid out.
+            EventHandler later = delegate
+            {
+                Guard(delegate { if (box.IsHandleCreated) box.BeginInvoke((Action)delegate { Guard(scroll); }); });
+            };
+            box.TextChanged += later;
+            box.SizeChanged += later;
+            box.HandleCreated += later;
+        }
+
         /// <summary>Makes each column as wide as what is in it, within reason.</summary>
         public static void FitColumns(ListView list, float scale, int first = 0)
         {
