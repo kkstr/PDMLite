@@ -90,7 +90,7 @@ assembly, its new and changed parts are ticked too, and a release includes the p
   kept, with a note), `ProjectPath` and the watermark `NOT RELEASED`. `DrawnBy` and `DateOfDrawing` are filled in when a
   file is first added, if empty.
 - The weight is SOLIDWORKS' mass of the active configuration in kg. A part without a material gets none, unless its mass
-  is overridden, and you are told. The other configurations keep their own properties and materials, but no weight,
+  is overridden, and you are told. A weight typed into such a part stays in the file but is not used, and a Weight linked to the mass is never replaced. The other configurations keep their own properties and materials, but no weight,
   because reading it would mean switching configuration.
 - Release and Finish minor edit write `CheckedBy`, `CheckedDate`, `ApprovedBy`, `ApprovedDate` and `Revision` into the
   files, and clear a drawing's watermark, so that title blocks show them. It is done in fresh copies, which the vault

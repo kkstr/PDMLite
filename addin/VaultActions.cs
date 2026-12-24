@@ -477,7 +477,15 @@ namespace PdmLite
                 return measured;
             }
             measured.Weight = file.Weight(notes);
-            if (measured.Weight != null && (measured.Weight != "" || present.ContainsKey(Names.Weight))) file.WriteWhereRead(Names.Weight, measured.Weight);
+            string shown;
+            // An empty weight means a part without a material. What is in the file then stays, because somebody may have typed it.
+            if (measured.Weight != null && file.LinkedToMass(Names.Weight))
+            {
+                if (measured.Weight == "") notes.Add("The Weight in " + file.Name + " is linked to its mass, so without a material it shows a made-up number.");
+            }
+            else if (!string.IsNullOrEmpty(measured.Weight)) file.WriteWhereRead(Names.Weight, measured.Weight);
+            else if (measured.Weight == "" && present.TryGetValue(Names.Weight, out shown) && shown != "")
+                notes.Add("The weight typed in " + file.Name + " was left in the file, and is not used.");
             string applied = file.AppliedMaterial(file.ActiveConfiguration), typed;
             if (applied != "" && (!present.TryGetValue(Names.Material, out typed) || typed == "")) file.WriteWhereRead(Names.Material, applied);
             return measured;

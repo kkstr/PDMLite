@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
@@ -235,6 +236,21 @@ namespace PdmLite
                 all[configuration] = values;
             }
             return all;
+        }
+
+        /// <summary>Whether the property is linked to the mass, so that SOLIDWORKS keeps it right by itself.</summary>
+        public bool LinkedToMass(string name)
+        {
+            foreach (string configuration in new[] { "", ActiveConfiguration }.Distinct())
+            {
+                ICustomPropertyManager properties = _doc.Extension.get_CustomPropertyManager(configuration);
+                if (properties == null) continue;
+                string value, resolved;
+                bool wasResolved, linked;
+                properties.Get6(name, false, out value, out resolved, out wasResolved, out linked);
+                if (value != null && value.IndexOf("SW-Mass", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            }
+            return false;
         }
 
         /// <summary>Writes a property, in the active configuration too if that has its own.</summary>
