@@ -57,7 +57,11 @@ namespace PdmLite
             string folder = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
             Helper helper = new Helper(Path.Combine(folder, "pdm-helper.exe"));
             try { new MenuActions(helper, dialogs, Running(), Start).Run(args[0], args[1]); return 0; }
-            catch (VaultException ex) { dialogs.Tell(ex.Message); }
+            catch (VaultException ex)
+            {
+                if (!ex.SignedOut) dialogs.Tell(ex.Message);
+                else if (dialogs.Confirm(Helper.SignInOffer)) helper.OpenSignIn();
+            }
             catch (Exception ex) { dialogs.Tell("Something went wrong inside PDMLite.\n\n" + ex); }
             return 1;
         }

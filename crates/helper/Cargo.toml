@@ -32,6 +32,7 @@ working = { path = "../working" }
 cloud-filter = "0.1"
 jiff = "1.1.1"
 windows-registry = "0.101"
+windows-dpapi = "0.2"
 
 [dev-dependencies]
 axum = "0.8"

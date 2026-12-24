@@ -6,17 +6,66 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Deserializer, Serialize};
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+use crate::secret;
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct Settings {
     pub server: String,
+    /// Empty when nobody is signed in.
     pub key: String,
     /// The vault folder on this computer. It has the same folders as the vault.
-    #[serde(deserialize_with = "tidy")]
     pub folder: PathBuf,
     /// The name that holds this computer's check-outs. Kept for when the key no longer works.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer: Option<String>,
+    /// Whether the sign-in stays after Windows is signed out or restarted.
+    pub keep: bool,
+    /// Whether signing out turns unchanged copies back into files that are only listed.
+    pub clear_copies: bool,
+    /// Whether a new file in the vault folder is added to the vault by itself.
+    pub add_new_files: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            server: String::new(),
+            key: String::new(),
+            folder: PathBuf::new(),
+            computer: None,
+            keep: true,
+            clear_copies: true,
+            add_new_files: true,
+        }
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// As written to disk.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stored {
+    server: String,
+    /// As earlier versions wrote it, in plain text. Sealed the first time it is read.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    key: String,
+    /// The key, encrypted by Windows so that only this Windows user can read it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    sealed: String,
+    #[serde(deserialize_with = "tidy")]
+    folder: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    computer: Option<String>,
+    /// Set for a sign-in that ends with the Windows session, and names that session.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    only_session: String,
+    #[serde(default = "yes")]
+    clear_copies: bool,
+    /// Only written when switched off, so that an earlier version can still read the rest.
+    #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+    add_new_files: bool,
 }
 
 /// Reads a folder without doubled or trailing slashes. With those, File Explorer can't open the
@@ -38,14 +87,63 @@ impl Settings {
         let text = fs::read_to_string(path).map_err(|_| {
             anyhow!("this computer isn't connected to a vault yet; open the settings first")
         })?;
-        serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))
+        // What the parser says can quote the key, so it is not passed on.
+        let stored: Stored =
+            serde_json::from_str(&text).map_err(|_| anyhow!("{} can't be read", path.display()))?;
+        let keep = stored.only_session.is_empty();
+        let over = !keep && secret::session().ok().as_ref() != Some(&stored.only_session);
+        let key = if over {
+            String::new()
+        } else if stored.sealed.is_empty() {
+            stored.key.clone()
+        } else {
+            // One sealed by another user, or on another computer, is as good as none.
+            secret::unseal(&stored.sealed).unwrap_or_default()
+        };
+        let settings = Self {
+            server: stored.server,
+            key,
+            folder: stored.folder,
+            computer: stored.computer,
+            keep,
+            clear_copies: stored.clear_copies,
+            add_new_files: stored.add_new_files,
+        };
+        // A plain key is taken over without asking for the password again. If it can't be written
+        // now, it is tried again next time.
+        if cfg!(windows) && !stored.key.is_empty() {
+            let _ = settings.save(path);
+        }
+        Ok(settings)
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
         let folder = path.parent().context("the settings file needs a folder")?;
         let partial = path.with_extension("new");
+        let (mut plain, mut sealed) = (String::new(), String::new());
+        if !self.key.is_empty() {
+            if cfg!(windows) {
+                sealed = secret::seal(&self.key)?;
+            } else {
+                plain = self.key.clone();
+            }
+        }
+        let stored = Stored {
+            server: self.server.clone(),
+            key: plain,
+            sealed,
+            folder: self.folder.clone(),
+            computer: self.computer.clone(),
+            only_session: if self.keep {
+                String::new()
+            } else {
+                secret::session()?
+            },
+            clear_copies: self.clear_copies,
+            add_new_files: self.add_new_files,
+        };
         fs::create_dir_all(folder)
-            .and_then(|()| fs::write(&partial, serde_json::to_vec_pretty(self)?))
+            .and_then(|()| fs::write(&partial, serde_json::to_vec_pretty(&stored)?))
             .and_then(|()| fs::rename(&partial, path))
             .with_context(|| format!("saving {}", path.display()))
     }
@@ -79,13 +177,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_key_is_not_on_disk_in_plain_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("helper.json");
+        let settings = Settings {
+            server: "http://vault".into(),
+            key: "not-to-be-seen".into(),
+            folder: dir.path().join("files"),
+            ..Settings::default()
+        };
+        // As earlier versions wrote it.
+        fs::write(
+            &path,
+            serde_json::json!({"server": settings.server, "key": settings.key, "folder": settings.folder})
+                .to_string(),
+        )
+        .unwrap();
+        assert!(Settings::load(&path).unwrap() == settings);
+        if cfg!(windows) {
+            assert!(
+                !fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("not-to-be-seen")
+            );
+        }
+        assert!(Settings::load(&path).unwrap() == settings);
+
+        // Not kept: good for this Windows session only.
+        let settings = Settings {
+            keep: false,
+            ..settings
+        };
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap().key, settings.key);
+        if cfg!(windows) {
+            let text = fs::read_to_string(&path).unwrap();
+            let mut stored: serde_json::Value = serde_json::from_str(&text).unwrap();
+            stored["only_session"] = "an earlier one".into();
+            fs::write(&path, stored.to_string()).unwrap();
+            assert_eq!(Settings::load(&path).unwrap().key, "");
+        }
+    }
+
+    #[test]
     fn folders_match_the_vault() {
         let root = std::env::temp_dir().join("PDM æ");
         let settings = Settings {
-            server: String::new(),
-            key: String::new(),
             folder: root.clone(),
-            computer: None,
+            ..Settings::default()
         };
         let deep = root.join("Projects").join("Bracket");
         assert_eq!(settings.place_for("Projects/Bracket"), deep);

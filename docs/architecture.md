@@ -12,7 +12,7 @@ The build order, what has to be answered before each stage, and what finishes it
 ```mermaid
 flowchart TD
     Q1["Decided: SOLIDWORKS 2026, student version"] --> S1
-    Q3["Decided: four states, running part numbers"] --> S3
+    Q3["Decided: checked and approved before release, running part numbers"] --> S3
     S1["1. SOLIDWORKS trial"] -->|"real part, assembly and drawing survive the round trip"| S2["2. Vault core"]
     S2 -->|"restored backup matches the original"| S3["3. Workflow, revisions and data cards"]
     S3 -->|"release, minor edit and new revision number correctly"| S4["4. Web page"]
@@ -134,5 +134,5 @@ flowchart TD
     G --> H["Release the lock and log the change"]
 ```
 
-The file states (In Work, Released, Minor Edit, Obsolete) are charted in the
+The file states (In Work, Checked, Approved, Released, Minor Edit, Obsolete) are charted in the
 [spec](spec.md#workflow-and-revisions).

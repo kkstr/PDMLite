@@ -62,6 +62,9 @@ namespace PdmLite.Test
             Helper helper = new Helper(args[0]);
             _out = args[1];
             Directory.CreateDirectory(_out);
+            OwnAccordRule();
+            ExportRule();
+            UnreadRule();
             foreach (bool dark in new[] { true, false })
             {
                 Contrast(new Theme(dark));
@@ -71,6 +74,89 @@ namespace PdmLite.Test
             GC.KeepAlive(never);
             Console.WriteLine(_failures == 0 ? "PASS" : "FAIL: " + _failures);
             return _failures;
+        }
+
+        /// <summary>A file that nothing has read can be checked out and in, but not moved on.</summary>
+        static void UnreadRule()
+        {
+            Func<bool, FileStatus> part = delegate(bool unread)
+            {
+                return new FileStatus(@"C:\PDMLite vault\A.SLDPRT", Object(new
+                {
+                    in_vault = true, missing = false, workflow = true, held_here = false,
+                    transitions = new object[] { new { id = 1, name = "Check", effect = "none" } },
+                    file = new { name = "A.SLDPRT", unread = unread, state = "in_work", state_name = "In Work", state_kind = "editable" },
+                }));
+            };
+            Action<string, bool> need = delegate(string what, bool good)
+            {
+                if (!good) _failures++;
+                Console.WriteLine("{0} unread: {1}", good ? "ok  " : "FAIL", what);
+            };
+            need("change of state is refused, saying why", new[] { "change-state", "step:Check" }.All(action =>
+                (part(true).Refusal(action) ?? "").Contains("Open it in SOLIDWORKS and check it in once")));
+            need("it can still be checked out", part(true).Refusal("check-out") == null);
+            need("a file that has been read moves on", part(false).Refusal("change-state") == null);
+        }
+
+        /// <summary>A sign-in window that nobody asked for stays away after Cancel. No window is involved.</summary>
+        static void ExportRule()
+        {
+            Action<string, bool> need = delegate(string what, bool good)
+            {
+                if (!good) _failures++;
+                Console.WriteLine("{0} export: {1}", good ? "ok  " : "FAIL", what);
+            };
+            need("taken only when still and nothing is unsaved",
+                ExportRules.MayTake(true, false) && !ExportRules.MayTake(false, false) && !ExportRules.MayTake(true, true));
+            DateTime now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc), end = now.AddMinutes(30);
+            need("done when all is still clear", ExportRules.Taken(true, false, true, now, end, false) == ExportRules.Next.Export);
+            need("held while the user is back, has unsaved work or has the file open",
+                ExportRules.Taken(false, false, true, now, end, false) == ExportRules.Next.Hold &&
+                ExportRules.Taken(true, true, true, now, end, false) == ExportRules.Next.Hold &&
+                ExportRules.Taken(true, false, false, now, end, false) == ExportRules.Next.Hold);
+            need("let go of after the limit", ExportRules.Taken(true, false, true, end.AddSeconds(1), end, true) == ExportRules.Next.LetGo);
+            need("given back while the user is at work, where the server can",
+                ExportRules.Taken(false, false, true, now, end, true) == ExportRules.Next.GiveBack &&
+                ExportRules.Taken(true, true, true, now, end, true) == ExportRules.Next.GiveBack &&
+                ExportRules.Taken(true, false, false, now, end, true) == ExportRules.Next.GiveBack &&
+                ExportRules.Taken(true, false, true, now, end, true) == ExportRules.Next.Export);
+
+            string file = Path.Combine(_out, "rule.exporting");
+            ExportMark mark = new ExportMark(file);
+            mark.Clear();
+            need("no mark, no stopped job", !mark.There && mark.Left(process => false) == 0);
+            mark.Write(7, 1234);
+            need("a mark of a running SOLIDWORKS is left alone", new ExportMark(file).Left(process => process == 1234) == 0 && mark.There);
+            need("a mark left by one that is gone names its job", new ExportMark(file).Left(process => false) == 7 && mark.There);
+            mark.Clear();
+            need("cleared after an export that came back", !mark.There);
+            File.WriteAllText(file, "7");
+            need("a mark cut off half written is dropped", mark.Left(process => false) == 0 && !mark.There);
+
+            need("opens drawings and models that were exported", ExportRules.MayOpen("A_R0.PDF") && ExportRules.MayOpen("A.step") && ExportRules.MayOpen("A.dxf"));
+            need("opens nothing that could run", !ExportRules.MayOpen("A.exe") && !ExportRules.MayOpen("A.bat") && !ExportRules.MayOpen("A.lnk") &&
+                !ExportRules.MayOpen("A.pdf.cmd") && !ExportRules.MayOpen("A"));
+        }
+
+        static void OwnAccordRule()
+        {
+            string file = Path.Combine(_out, "rule.asked");
+            OwnAccord rule = new OwnAccord(file);
+            rule.SignedIn();
+            DateTime now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            Action<string, bool> need = delegate(string what, bool good)
+            {
+                if (!good) _failures++;
+                Console.WriteLine("{0} own accord: {1}", good ? "ok  " : "FAIL", what);
+            };
+            need("opens when never cancelled", rule.May(now));
+            rule.Cancelled(now);
+            need("stays away just after Cancel", !rule.May(now.AddSeconds(31)));
+            need("stays away for ten minutes, also after the program is started again", !new OwnAccord(file).May(now.AddMinutes(9.9)));
+            need("opens after ten minutes", rule.May(now.AddMinutes(10)));
+            rule.SignedIn();
+            need("opens once somebody has signed in since", rule.May(now.AddSeconds(31)));
         }
 
         static double Light(Color c)
@@ -186,7 +272,17 @@ namespace PdmLite.Test
             List<FileStatus> statuses = helper.Overview(names.Select(n => @"C:\PDMLite vault\Projects\" + n));
             for (int i = 0; i < names.Length; i++)
                 question.Files.Add(new FileChoice { Status = statuses[i], Depth = i == 0 ? 0 : 1, Ticked = i != 2 });
+            Comments.Given = new[] { "Hole moved 2 mm", "Material changed to 6082" };
             dialogs.Ask(question);
+
+            next = "check-state";
+            FileQuestion check = new FileQuestion { Title = "Check", Button = "Check", AsksComment = true, Files = question.Files,
+                Hint = "The files that these use are ticked too, because they go together." };
+            check.Fields.Add(new AskField { Variable = "Checked By", Label = "Checked by", Required = true, Value = "tt" });
+            check.Fields.Add(new AskField { Variable = "Checked Date", Label = "Checked date", Required = true, IsDate = true, Value = "2026-01-02" });
+            dialogs.Ask(check);
+            next = "pick-step";
+            dialogs.PickStep("Bracket left.SLDPRT is Checked", new[] { "Approve", "Send back" });
 
             next = "rename";
             dialogs.AskName(new RelocationQuestion(Object(new
@@ -206,9 +302,35 @@ namespace PdmLite.Test
             next = "question";
             dialogs.Discard("SOLIDWORKS has changes that aren't saved in: Bracket left.SLDPRT.\n\nGetting the newer version from the vault throws them away. To keep them, cancel, and save each under another name first (File > Save As, saving a copy).\n\nContinue, and lose any changes?", "Discard changes");
 
+            AccountWindows account = new AccountWindows(helper, delegate { return dark; }) { ShowForm = dialogs.ShowForm };
+            Session session = new Session { User = "tester", Server = "http://vault.example:7300" };
+            foreach (bool signed in new[] { false, true })
+                using (ContextMenuStrip menu = new ContextMenuStrip())
+                {
+                    TrayMenu.Fill(menu, new Theme(dark), new Session { SignedIn = signed, Admin = true, Reachable = true, FullName = "A Tester",
+                        Server = session.Server, Folder = @"C:\PDMLite vault" }, delegate { });
+                    // The text size the menu has on a monitor at this scale.
+                    menu.Font = Ui.Font(scale, false);
+                    // Drawn without ever being opened.
+                    menu.CreateControl();
+                    menu.Size = menu.GetPreferredSize(Size.Empty);
+                    menu.PerformLayout();
+                    using (Bitmap picture = new Bitmap(menu.Width, menu.Height))
+                    {
+                        menu.DrawToBitmap(picture, new Rectangle(Point.Empty, menu.Size));
+                        picture.Save(Path.Combine(_out, "tray-menu-signed-" + (signed ? "in" : "out") + tail + ".png"), ImageFormat.Png);
+                    }
+                }
+            next = "sign-in";
+            account.SignIn(session);
+            next = "change-password";
+            account.ChangePassword();
+            next = "sign-out";
+            account.SignOut(session);
+
             FileNode root = new FileNode(@"C:\PDMLite vault\Projects\Workbench frame.SLDASM");
             foreach (string name in names.Skip(1)) root.Children.Add(new FileNode(@"C:\PDMLite vault\Projects\" + name));
-            foreach (string page in new[] { "Data card", "History" })
+            foreach (string page in new[] { "Data card", "History", "Exports" })
                 using (Form host = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, ShowInTaskbar = false, AutoScaleMode = AutoScaleMode.None })
                 {
                     host.Location = Away.Location;
@@ -219,7 +341,7 @@ namespace PdmLite.Test
                     panel.ShowFiles(root, new HashSet<string>());
                     Pump(2500);
                     // Each page in turn, ending on the one to be drawn, also after the panel has been at another scale.
-                    foreach (string tab in new[] { "Data card", "History", "Where used", page })
+                    foreach (string tab in new[] { "Data card", "History", "Where used", "Exports", page })
                     {
                         Press(panel, tab);
                         Pump(100);

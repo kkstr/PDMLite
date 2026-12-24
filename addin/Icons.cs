@@ -41,6 +41,8 @@ namespace PdmLite
                 {
                     case "mine": Pencil(g, 6.2f, 16, 1.05f, Green); break;
                     case "other": Padlock(g, 8, 7, Red); break;
+                    // Waiting for the next step, such as approval: nobody can check it out.
+                    case "locked": Padlock(g, 8, 7, Blue); break;
                     case "changed": Dot(g, Orange); Text(g, "!"); break;
                     case "old": Dot(g, Orange); Arrow(g, Color.White, 12, 9.2f, 12, 14.6f, 1.3f); break;
                     case "new": Dot(g, Blue); Text(g, "+"); break;

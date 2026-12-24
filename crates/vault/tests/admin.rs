@@ -31,6 +31,7 @@ fn add(v: &Vault, name: &str, groups: &[i64]) -> vault::Result<User> {
             full_name: String::new(),
             password: a_password(),
             groups: groups.to_vec(),
+            initials: String::new(),
         },
     )
 }
@@ -40,9 +41,36 @@ fn input(user: &User) -> UserInput {
         username: user.username.clone(),
         full_name: user.full_name.clone(),
         enabled: user.enabled,
+        initials: None,
         groups: user.groups.clone(),
         changed: user.changed,
     }
+}
+
+/// Checks or finishes a file, with what that asks for.
+fn sign(
+    vault: &Vault,
+    actor: &Actor,
+    name: &str,
+    step: &str,
+    key: &'static str,
+) -> vault::Result<vault::FileInfo> {
+    let values = [
+        (format!("{step} By"), "ab".to_owned()),
+        (format!("{step} Date"), "2026-01-02".to_owned()),
+    ];
+    let said = vault::Said {
+        comment: None,
+        values: values.into(),
+    };
+    vault.transition(actor, name, vault::Which::Key(key), &said)
+}
+
+/// Releases a file that is in work, which takes checking and approving first.
+fn release(vault: &Vault, actor: &Actor, name: &str) -> vault::Result<vault::FileInfo> {
+    sign(vault, actor, name, "Checked", "check")?;
+    sign(vault, actor, name, "Approved", "approve")?;
+    vault.change_state(actor, name, vault::Action::Release)
 }
 
 const ADMINISTRATORS: i64 = 1;
@@ -262,6 +290,7 @@ fn the_admin_log_names_no_password() {
         full_name: "U".into(),
         password: password.clone(),
         groups: vec![2],
+        initials: String::new(),
     };
     let user = v.add_user(&admin(), &user).unwrap();
     v.reset_password(&admin(), user.id, &password).unwrap();
@@ -350,39 +379,39 @@ fn variables_keep_their_values_through_renaming_and_retiring() {
             .all(|v| v.built_in && !v.required_for_release)
     );
 
-    let weight = v.add_variable(&admin(), &variable("Weight")).unwrap();
+    let length = v.add_variable(&admin(), &variable("Length")).unwrap();
     v.add(
         &admin(),
         "P.SLDPRT",
         &b"one"[..],
-        &card(&[("weight", "2"), ("Material", "S355")]),
+        &card(&[("length", "2"), ("Material", "S355")]),
     )
     .unwrap();
     let change = vault::VariableInput {
-        name: "Mass".into(),
-        property: Some(weight.property.clone()),
-        ..input_of(&weight)
+        name: "Span".into(),
+        property: Some(length.property.clone()),
+        ..input_of(&length)
     };
-    let mass = v.change_variable(&admin(), weight.id, &change).unwrap();
-    assert_eq!(mass.property, "Weight");
+    let span = v.change_variable(&admin(), length.id, &change).unwrap();
+    assert_eq!(span.property, "Length");
     // The old name still means it, and no other variable can take it.
-    assert!(conflict(v.add_variable(&admin(), &variable("WEIGHT"))).contains("was"));
-    assert_eq!(v.card("P.SLDPRT", None).unwrap().fields["Mass"], "2");
+    assert!(conflict(v.add_variable(&admin(), &variable("LENGTH"))).contains("was"));
+    assert_eq!(v.card("P.SLDPRT", None).unwrap().fields["Span"], "2");
     v.check_out(&admin(), "P.SLDPRT").unwrap();
-    v.check_in(&admin(), "P.SLDPRT", &b"two"[..], &card(&[("Weight", "3")]))
+    v.check_in(&admin(), "P.SLDPRT", &b"two"[..], &card(&[("Length", "3")]))
         .unwrap();
-    assert_eq!(v.card("P.SLDPRT", Some(1)).unwrap().fields["Mass"], "2");
-    assert_eq!(v.card("P.SLDPRT", Some(2)).unwrap().fields["Mass"], "3");
+    assert_eq!(v.card("P.SLDPRT", Some(1)).unwrap().fields["Span"], "2");
+    assert_eq!(v.card("P.SLDPRT", Some(2)).unwrap().fields["Span"], "3");
 
     // Retired, it is still shown and still accepted.
     let change = vault::VariableInput {
         retired: true,
-        ..input_of(&mass)
+        ..input_of(&span)
     };
-    v.change_variable(&admin(), mass.id, &change).unwrap();
-    assert_eq!(v.card("P.SLDPRT", Some(1)).unwrap().fields["Mass"], "2");
+    v.change_variable(&admin(), span.id, &change).unwrap();
+    assert_eq!(v.card("P.SLDPRT", Some(1)).unwrap().fields["Span"], "2");
     v.check_out(&admin(), "P.SLDPRT").unwrap();
-    v.check_in(&admin(), "P.SLDPRT", &b"three"[..], &card(&[("Mass", "4")]))
+    v.check_in(&admin(), "P.SLDPRT", &b"three"[..], &card(&[("Span", "4")]))
         .unwrap();
 
     let refused = v.add(&admin(), "Q.txt", &b"q"[..], &card(&[("Nothing", "x")]));
@@ -396,11 +425,11 @@ fn variables_keep_their_values_through_renaming_and_retiring() {
     assert!(v.add_variable(&admin(), &variable("State")).is_err());
 
     let ordered = v
-        .order_variables(&admin(), &[mass.id, material.id])
+        .order_variables(&admin(), &[span.id, material.id])
         .unwrap();
-    assert_eq!(ordered[0].name, "Mass");
+    assert_eq!(ordered[0].name, "Span");
     assert_eq!(ordered[1].name, "Material");
-    assert_eq!(ordered.len(), 11);
+    assert_eq!(ordered.len(), vault::CARD_FIELDS.len() + 1);
 }
 
 #[test]
@@ -422,12 +451,22 @@ fn a_required_variable_holds_back_a_release() {
         .unwrap();
     v.add(&admin(), "N.txt", &b"n"[..], &Default::default())
         .unwrap();
-    let refused = v.change_state(&admin(), "P.SLDPRT", vault::Action::Release);
+    let refused = release(&v, &admin(), "P.SLDPRT");
     let message = refused.unwrap_err().to_string();
     assert!(message.contains("Material is empty"), "{message}");
+    let back = vault::Said {
+        comment: Some("no material".into()),
+        ..Default::default()
+    };
+    v.transition(
+        &admin(),
+        "P.SLDPRT",
+        vault::Which::Key("approve-back"),
+        &back,
+    )
+    .unwrap();
     // It doesn't apply to other files.
-    v.change_state(&admin(), "N.txt", vault::Action::Release)
-        .unwrap();
+    release(&v, &admin(), "N.txt").unwrap();
     v.check_out(&admin(), "P.SLDPRT").unwrap();
     v.check_in(
         &admin(),
@@ -436,8 +475,7 @@ fn a_required_variable_holds_back_a_release() {
         &card(&[("Material", "S355")]),
     )
     .unwrap();
-    v.change_state(&admin(), "P.SLDPRT", vault::Action::Release)
-        .unwrap();
+    release(&v, &admin(), "P.SLDPRT").unwrap();
 }
 
 #[test]
@@ -466,4 +504,96 @@ fn the_admin_log_names_who_joined_and_left_a_group() {
     assert!(what.ends_with(", added anna"), "{what}");
     let what = change(before);
     assert!(what.ends_with(", removed anna"), "{what}");
+}
+
+#[test]
+fn a_variable_can_come_from_several_properties() {
+    let (_dir, v, _) = vault();
+    let named = |name: &str| {
+        let all = v.variables().unwrap();
+        all.into_iter().find(|v| v.name == name).unwrap()
+    };
+    let number = named("R&D Number");
+    assert_eq!(number.properties, ["Number", "R&D Number"]);
+    assert_eq!(number.property, "Number");
+    let weight = named("Weight");
+    assert_eq!(weight.source, vault::Source::Mass);
+    assert_eq!(weight.unit, "kg");
+    let both = [vault::FileKind::Part, vault::FileKind::Assembly];
+    assert_eq!(weight.applies_to, both);
+
+    let change =
+        |input: vault::VariableInput| v.change_variable(&admin(), number.id, &input).unwrap();
+    // Sent back as it was read, or by a program that only knows one property, all stay.
+    let same = change(input_of(&named("R&D Number")));
+    assert_eq!(same.properties, ["Number", "R&D Number"]);
+    let one = change(vault::VariableInput {
+        properties: None,
+        ..input_of(&same)
+    });
+    assert_eq!(one.properties, ["Number", "R&D Number"]);
+    // Only `property` changed, with the rest sent back: the new one is meant.
+    let other = change(vault::VariableInput {
+        property: Some("RnD".into()),
+        ..input_of(&one)
+    });
+    assert_eq!(other.properties, ["RnD"]);
+    let several = change(vault::VariableInput {
+        properties: Some(vec!["A".into(), "B".into()]),
+        ..input_of(&other)
+    });
+    assert_eq!(
+        (several.property.as_str(), several.properties.len()),
+        ("A", 2)
+    );
+}
+
+#[test]
+fn a_text_can_have_suggestions() {
+    let (_dir, v, _) = vault();
+    let mut material = v.variables().unwrap().into_iter();
+    let material = material.find(|v| v.name == "Material").unwrap();
+    assert!(material.values.is_empty());
+    let change = vault::VariableInput {
+        values: vec!["S355".into(), "6082".into()],
+        ..input_of(&material)
+    };
+    let changed = v.change_variable(&admin(), material.id, &change).unwrap();
+    assert_eq!(changed.values, ["S355", "6082"]);
+    let other = card(&[("Material", "Oak")]);
+    v.add(&admin(), "P.SLDPRT", &b"p"[..], &other).unwrap();
+}
+
+#[test]
+fn the_vault_works_out_the_watermark_and_the_path() {
+    let (_dir, v, _) = vault();
+    // A program may send what it read from the file. It is not kept.
+    let sent = card(&[("Watermark", "Draft"), ("ProjectPath", "x")]);
+    let refused = v.add(&admin(), "P.SLDPRT", &b"p"[..], &sent);
+    assert!(
+        matches!(refused, Err(Error::NoSuchField(_))),
+        "a property is not a name"
+    );
+    let sent = card(&[("Watermark", "Draft"), ("Project Path", "x")]);
+    v.add(&admin(), "P.SLDPRT", &b"p"[..], &sent).unwrap();
+    let shown = v.card("P.SLDPRT", None).unwrap();
+    assert!(shown.fields.is_empty(), "{:?}", shown.fields);
+    assert_eq!(shown.worked_out["Watermark"], "In Work");
+    assert!(!shown.worked_out.contains_key("Project Path"));
+    v.make_folder("Jobs/One").unwrap();
+    v.move_to(&admin(), "P.SLDPRT", "Jobs/One").unwrap();
+    release(&v, &admin(), "P.SLDPRT").unwrap();
+    let shown = v.card("P.SLDPRT", Some(1)).unwrap();
+    assert_eq!(shown.worked_out["Watermark"], "Released");
+    assert_eq!(shown.worked_out["Project Path"], "Jobs/One");
+
+    let all = v.variables().unwrap();
+    let watermark = all.iter().find(|v| v.name == "Watermark").unwrap();
+    assert_eq!(watermark.worked_out, Some(vault::WorkedOut::State));
+    let change = vault::VariableInput {
+        required_for_release: true,
+        ..input_of(watermark)
+    };
+    let refused = v.change_variable(&admin(), watermark.id, &change);
+    assert!(matches!(refused, Err(Error::Invalid(_))));
 }

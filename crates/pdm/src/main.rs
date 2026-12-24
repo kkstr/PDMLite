@@ -13,8 +13,8 @@ use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use jiff::Timestamp;
 use vault::{
-    Action, Actor, Card, CheckIn, Health, Move, Reference, Relocation, UsedVersion, Variable,
-    Vault, Version,
+    Action, Actor, Card, CheckIn, FileInfo, Health, Move, Reference, Relocation, Said, UsedVersion,
+    Variable, VariableType, Vault, Version, Which,
 };
 
 #[derive(Parser)]
@@ -87,7 +87,30 @@ enum Command {
     /// Open a released file for a small fix on the same revision
     MinorEdit { name: String },
     /// Release a small fix on the same revision
-    FinishMinorEdit { name: String },
+    FinishMinorEdit {
+        name: String,
+        #[command(flatten)]
+        checked: Signed,
+    },
+    /// Say that a file in work has been checked
+    Check {
+        name: String,
+        #[command(flatten)]
+        checked: Signed,
+    },
+    /// Approve a checked file, ready to release
+    Approve {
+        name: String,
+        #[command(flatten)]
+        approved: Signed,
+    },
+    /// Send a checked or approved file back to work
+    SendBack {
+        name: String,
+        /// Why
+        #[arg(long, short = 'm')]
+        comment: String,
+    },
     /// Make a released file obsolete
     Retire { name: String },
     /// Bring an obsolete file back to Released
@@ -188,6 +211,17 @@ enum Command {
     },
     /// Turn a backup into a new vault folder (set by --vault)
     Restore { backup: PathBuf },
+}
+
+/// What goes with checking or approving.
+#[derive(Args)]
+struct Signed {
+    /// Your initials, 1 to 5 letters
+    #[arg(long)]
+    initials: String,
+    /// The day, as YYYY-MM-DD [default: today]
+    #[arg(long)]
+    date: Option<String>,
 }
 
 #[derive(Args)]
@@ -352,8 +386,27 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::MinorEdit { name } => {
             change_state(&vault, &actor()?, &name, Action::MinorEdit)?;
         }
-        Command::FinishMinorEdit { name } => {
-            change_state(&vault, &actor()?, &name, Action::FinishMinorEdit)?;
+        Command::FinishMinorEdit { name, checked } => {
+            sign(&vault, &actor()?, &name, "finish-minor-edit", checked)?;
+        }
+        Command::Check { name, checked } => {
+            sign(&vault, &actor()?, &name, "check", checked)?;
+        }
+        Command::Approve { name, approved } => {
+            sign(&vault, &actor()?, &name, "approve", approved)?;
+        }
+        Command::SendBack { name, comment } => {
+            let approved = vault.file(&name)?.state_key == "approved";
+            let key = if approved {
+                "approve-back"
+            } else {
+                "check-back"
+            };
+            let said = Said {
+                comment: Some(comment),
+                ..Said::default()
+            };
+            told(&vault.transition(&actor()?, &name, Which::Key(key), &said)?);
         }
         Command::Retire { name } => change_state(&vault, &actor()?, &name, Action::Retire)?,
         Command::Reinstate { name } => {
@@ -428,7 +481,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 );
             }
         }
-        Command::Uses { name, version } => print_used(vault.references(&name, version)?),
+        Command::Uses { name, version } => {
+            print_used(vault.references(&name, version)?);
+            if vault.card(&name, version)?.unread {
+                println!("{UNREAD}");
+            }
+        }
         Command::WhereUsed { name, version } => print_used(vault.where_used(&name, version)?),
         Command::Log => {
             for entry in vault.log(0)? {
@@ -643,13 +701,44 @@ fn finish_check_in(file: &Path, version: &Version) -> Result<()> {
     Ok(())
 }
 
+/// Uses a transition that asks who and when.
+fn sign(vault: &Vault, actor: &Actor, name: &str, key: &'static str, signed: Signed) -> Result<()> {
+    let date = match signed.date {
+        Some(date) => date,
+        None => vault.today()?,
+    };
+    let workflow = vault.workflow()?;
+    let variables = vault.variables()?;
+    let asks = workflow
+        .transitions
+        .iter()
+        .filter(|t| t.key == key)
+        .flat_map(|t| &t.asks);
+    let values = asks.map(|ask| {
+        let dated = variables
+            .iter()
+            .any(|v| v.name == ask.variable && v.kind == VariableType::Date);
+        let value = if dated { &date } else { &signed.initials };
+        (ask.variable.clone(), value.clone())
+    });
+    let said = Said {
+        comment: None,
+        values: values.collect(),
+    };
+    told(&vault.transition(actor, name, Which::Key(key), &said)?);
+    Ok(())
+}
+
 fn change_state(vault: &Vault, actor: &Actor, name: &str, action: Action) -> Result<()> {
-    let file = vault.change_state(actor, name, action)?;
+    told(&vault.change_state(actor, name, action)?);
+    Ok(())
+}
+
+fn told(file: &FileInfo) {
     let revision = file
         .revision
         .map_or(String::new(), |r| format!(", revision {r}"));
     println!("{} is now {}{revision}", file.name, file.state_name);
-    Ok(())
 }
 
 fn print_card(card: &Card, variables: &[Variable]) {
@@ -661,19 +750,26 @@ fn print_card(card: &Card, variables: &[Variable]) {
         card.part_number.as_deref().unwrap_or_default(),
     );
     line("State", &card.state_name);
+    if card.unread {
+        println!("{UNREAD}");
+    }
     line(
         "Revision",
         &released.map_or(String::new(), |r| r.revision.to_string()),
     );
-    line("Checked By", released.map_or("", |r| &r.user));
     line("Release Date", released.map_or("", |r| &r.at));
     for variable in variables {
-        let value = card.fields.get(&variable.name);
+        let name = &variable.name;
+        let value = card.fields.get(name).or_else(|| card.worked_out.get(name));
         if !variable.retired || value.is_some() {
             line(&variable.name, value.map_or("", String::as_str));
         }
     }
 }
+
+/// Said where an empty list of references would look like there are none.
+const UNREAD: &str =
+    "Not read: added from File Explorer. Open it in SOLIDWORKS and check it in once";
 
 fn print_used(used: Vec<UsedVersion>) {
     for u in used {

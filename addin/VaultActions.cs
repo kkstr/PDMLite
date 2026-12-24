@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using SolidWorks.Interop.sldworks;
@@ -16,13 +17,23 @@ namespace PdmLite
         public string Path { get { return Status.Path; } }
     }
 
+    /// <summary>A value that a change of state asks for.</summary>
+    public class AskField
+    {
+        public string Variable, Label;
+        /// <summary>A date is kept as YYYY-MM-DD, and shown in the user's own format.</summary>
+        public string Value = "";
+        public bool Required, IsDate;
+    }
+
     /// <summary>What the user is asked before something happens, and the answers.</summary>
     public class FileQuestion
     {
         public string Title, Button, Hint;
         /// <summary>In the order of the assembly's tree.</summary>
         public List<FileChoice> Files;
-        public bool AsksComment, AsksKeep;
+        public bool AsksComment, AsksKeep, CommentRequired;
+        public List<AskField> Fields = new List<AskField>();
         public string Comment = "";
         public bool KeepCheckedOut;
     }
@@ -38,6 +49,8 @@ namespace PdmLite
         bool Ask(FileQuestion question);
         /// <summary>Asks for a new name and folder. Returns false if the user cancels.</summary>
         bool AskName(RelocationQuestion question);
+        /// <summary>Which of these changes of state is meant, or null if the user cancels.</summary>
+        string PickStep(string about, IList<string> names);
         /// <summary>Returns the name of a file in the vault, or null if the user cancels.</summary>
         string PickFile(Helper helper);
     }
@@ -122,8 +135,20 @@ namespace PdmLite
         {
             if (chosen == null || chosen.Count == 0) chosen = new[] { ActiveOrThrow() };
             // Asked before anything slow happens.
-            foreach (FileStatus status in Statuses(chosen))
+            List<FileStatus> asked = Statuses(chosen);
+            foreach (FileStatus status in asked)
                 if (status.Refusal(action) != null) throw new VaultException(status.Refusal(action));
+            if (action == "change-state")
+            {
+                List<Step> ways = asked[0].Steps.Where(way => asked.All(s => s.Step(way.Action) != null)).ToList();
+                if (ways.Count == 0) throw new VaultException("No change of state is possible for all of these files.");
+                string about = asked.Count == 1 ? asked[0].Name + " is " + asked[0].State : asked.Count + " files";
+                string name = _user.PickStep(about, ways.Select(w => w.Name).ToList());
+                if (name == null) return;
+                action = ways.First(w => w.Name == name).Action;
+            }
+            Step step = asked[0].Step(action);
+            if (step != null && step.Id != 0) { ChangeState(step, chosen); return; }
             if (action == "get-latest") { GetLatest(chosen); return; }
             if (action == "rename") { Rename(chosen); return; }
             // Only SOLIDWORKS can read the properties and the list of parts.
@@ -162,6 +187,141 @@ namespace PdmLite
             if (notes.Count > 0) _user.Tell(string.Join("\n\n", notes));
         }
 
+        /// <summary>Moves files along the workflow, all of them in one step or none, with what the step asks.</summary>
+        void ChangeState(Step step, IList<string> chosen)
+        {
+            FileQuestion question = Question(step.Action, chosen);
+            question.Title = question.Button = step.Name;
+            question.AsksComment = true;
+            question.CommentRequired = step.CommentRequired;
+            if (step.Approves && question.Files.Count > 1) question.Hint = "The files that these use are ticked too, because they go together.";
+            string initials = step.Asks.Any(a => a.Text("prefill") == "initials") ? _helper.Run("session").Text("initials") : "";
+            foreach (Answer ask in step.Asks)
+                question.Fields.Add(new AskField
+                {
+                    Variable = ask.Text("variable"), Label = ask.Text("label"), Required = ask.Is("required"),
+                    IsDate = ask.Text("prefill") == "today" || ask.Text("variable").EndsWith("Date", StringComparison.Ordinal),
+                    Value = ask.Text("prefill") == "initials" ? initials : ask.Text("prefill") == "today" ? DateTime.Today.ToString("yyyy-MM-dd") : "",
+                });
+            if (!_user.Ask(question)) return;
+            HashSet<string> wanted = new HashSet<string>(question.Files.Where(f => f.Ticked).Select(f => f.Path), StringComparer.OrdinalIgnoreCase);
+            if (wanted.Count == 0) return;
+            List<string> ordered = PartsFirst(chosen).Where(wanted.Contains).ToList();
+            Dictionary<string, object> values = new Dictionary<string, object>();
+            foreach (AskField field in question.Fields)
+                if (field.Value != "") values[field.Variable] = field.Value;
+            bool releases = step.Effect == "release" || step.Effect == "keep_revision";
+            if (releases && ordered.Any(IsCadFile) && ReleaseWritten(step, ordered, values, question.Comment)) return;
+            _helper.Send(new { transition = step.Id, files = ordered, values = values, comment = question.Comment, latest = step.Approves }, "transition");
+        }
+
+        /// <summary>
+        /// Releases with the approval written into the SOLIDWORKS files, so that their title blocks show it. It is written into
+        /// fresh copies, and the vault takes those and the release in one step, so a failure leaves everything as it was.
+        /// False if the user would rather release without.
+        /// </summary>
+        bool ReleaseWritten(Step step, List<string> files, Dictionary<string, object> values, string comment)
+        {
+            List<string> notes = new List<string>();
+            List<Relocator.Window> closed = new List<Relocator.Window>();
+            Relocator windows = null;
+            string staging = null;
+            try
+            {
+                List<object> updates = new List<object>();
+                try
+                {
+                    if (_sw == null && !StartSolidWorks("write the approval into the files"))
+                        throw new VaultException("SOLIDWORKS was not started.");
+                    List<Answer> variables = _helper.ServerList("/variables") ?? new List<Answer>();
+                    Answer prepared = _helper.Send(new { files = files }, "prepare-release");
+                    staging = prepared.Text("staging");
+                    List<Answer> copies = prepared.List("files").Where(f => IsCadFile(f.Text("name"))).ToList();
+                    windows = new Relocator(_sw, _helper, _user, OpenDocument) { Nothing = "Nothing was released." };
+                    windows.Close(new HashSet<string>(copies.Select(f => f.Text("path")), StringComparer.OrdinalIgnoreCase), closed);
+                    foreach (Answer file in copies) updates.Add(WriteApproval(step, file, values, variables));
+                }
+                catch (Exception ex)
+                {
+                    if (!_user.Discard("The approval could not be written into the files, so their title blocks would not show it.\n\n" +
+                        ex.Message + "\n\nRelease them without it?", "Release without"))
+                        throw new VaultException("Nothing was released.");
+                    return false;
+                }
+                Answer done = _helper.Send(new { transition = step.Id, files = files, values = values, comment = comment, updates = updates },
+                    "release-with-content");
+                notes.AddRange(done.Texts("problems"));
+                List<string> others = files.Where(f => !IsCadFile(f)).Select(f => Path.GetFileName(f)).ToList();
+                if (others.Count > 0)
+                    notes.Add("Released without anything written into them, because they aren't SOLIDWORKS files: " + string.Join(", ", others) + ".");
+            }
+            finally
+            {
+                if (windows != null) windows.Reopen(closed, notes);
+                // Only holds copies of what is in the vault.
+                try { if (staging != null) Directory.Delete(staging, true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            if (notes.Count > 0) _user.Tell(string.Join("\n", notes));
+            return true;
+        }
+
+        /// <summary>Writes the approval into one fresh copy, and returns what to tell the vault about it.</summary>
+        object WriteApproval(Step step, Answer file, Dictionary<string, object> values, List<Answer> variables)
+        {
+            string name = file.Text("name"), copy = file.Text("copy"), kind = FileStatus.KindOf(name);
+            List<string> missing = CadFile.StoredPaths(_sw, copy).Where(used => !File.Exists(used)).Select(used => Path.GetFileName(used)).ToList();
+            // Saving without them could damage it.
+            if (missing.Count > 0)
+                throw new VaultException(name + " uses files that aren't on this computer: " + string.Join(", ", missing) + ". Get the latest version first.");
+
+            Dictionary<string, string> written = new Dictionary<string, string>(), properties = new Dictionary<string, string>();
+            foreach (string property in new[] { Names.CheckedBy, Names.CheckedDate, Names.ApprovedBy, Names.ApprovedDate })
+            {
+                // By the property, because the variable may have been renamed.
+                Answer variable = variables.Find(v => v.Text("property") == property);
+                string called = variable != null ? variable.Text("name")
+                    : property.Substring(0, property.Length - (property.EndsWith("By") ? 2 : 4)) + (property.EndsWith("By") ? " By" : " Date");
+                object given;
+                string value = values.TryGetValue(called, out given) ? Convert.ToString(given) : file.Part("fields").Text(called);
+                bool date = property.EndsWith("Date");
+                if (!date) value = value.ToUpperInvariant();
+                DateTime day;
+                properties[property] = date && DateTime.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out day)
+                    ? day.ToString("d") : value;
+                // The vault knows them by these names, whatever the variables are called.
+                if (value != "") written[property.Substring(0, property.Length - (date ? 4 : 2)) + (date ? " Date" : " By")] = value;
+            }
+            string revision = step.Effect == "keep_revision" && file.Has("revision") ? file.Text("revision") : file.Text("next_revision");
+            properties[Names.Revision] = revision;
+            written["Revision"] = revision;
+            if (kind == "drawing")
+            {
+                properties[Names.Watermark] = written["Watermark"] = "";
+                properties[Names.ProjectPath] = written["Project Path"] = file.Text("folder");
+            }
+
+            int type = (int)(kind == "part" ? swDocumentTypes_e.swDocPART : kind == "assembly" ? swDocumentTypes_e.swDocASSEMBLY : swDocumentTypes_e.swDocDRAWING);
+            _sw.DocumentVisible(false, type);
+            IModelDoc2 doc = null;
+            try
+            {
+                doc = OpenDocument(copy);
+                if (!string.Equals(doc.GetPathName(), copy, StringComparison.OrdinalIgnoreCase))
+                    throw new VaultException("SOLIDWORKS opened another file called " + name + " instead of the vault's copy. Close it first.");
+                CadFile open = new CadFile(_sw, doc);
+                foreach (KeyValuePair<string, string> property in properties) open.WriteWhereRead(property.Key, property.Value);
+                open.Save();
+            }
+            finally
+            {
+                if (doc != null) _sw.CloseDoc(doc.GetTitle());
+                _sw.DocumentVisible(true, type);
+            }
+            return new { name = name, version = file.Number("version"), copy = copy, written = written };
+        }
+
         /// <summary>Returns something the user should know, or null.</summary>
         string One(string action, string path, FileQuestion question)
         {
@@ -198,6 +358,14 @@ namespace PdmLite
             List<FileChoice> files = new List<FileChoice>();
             HashSet<string> listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string path in chosen) Offer(action, _tree.Read(path), 0, asked, statuses, listed, files);
+            Step first = statuses.ContainsKey(chosen[0]) ? statuses[chosen[0]].Step(action) : null;
+            if (first != null)
+            {
+                foreach (FileChoice file in files)
+                    if (asked.Contains(file.Path) && file.Status.Step(action).Id != first.Id)
+                        throw new VaultException("These files are in different states, so " + first.Name + " them one state at a time.");
+                files.RemoveAll(file => file.Status.Step(action).Id != first.Id);
+            }
             FileQuestion question = new FileQuestion { Title = Sentence(action), Button = Sentence(action), Files = files, Hint = "" };
             switch (action)
             {
@@ -221,7 +389,8 @@ namespace PdmLite
         {
             if (!listed.Add(node.Path)) return;
             FileStatus status = statuses[node.Path];
-            bool needed = action == "release" || (action == "check-in" && (!status.InVault || status.Changed));
+            Step step = status.Step(action);
+            bool needed = action == "release" || (action == "check-in" && (!status.InVault || status.Changed)) || (step != null && step.Approves);
             bool offered = status.Refusal(action) == null;
             if (offered)
                 files.Add(new FileChoice { Status = status, Depth = depth, Ticked = needed || asked.Contains(node.Path) });
@@ -249,14 +418,18 @@ namespace PdmLite
             {
                 WithDocument(path, delegate(CadFile file)
                 {
+                    // The vault's variables say what the data card holds. A server from before them has a fixed card.
+                    List<Answer> variables = _helper.ServerList("/variables");
                     // Written before saving, so that a title block shows what the release will make true.
-                    file.WriteProperty("Revision", status.Text("working_revision"));
+                    Answer about = status.Part("file");
+                    file.WriteProperty(Names.Revision, about.Has("next_revision") ? about.Text("next_revision") : status.Text("working_revision"));
                     string number = status.Part("card").Text("part_number");
-                    if (number != "") file.WriteProperty("Part Number", number);
-                    Answer stored = Store(file, path, comment, false, notes);
+                    if (number != "") file.WriteProperty(Names.PartNumber, number);
+                    Measured measured = variables == null ? null : TitleBlock(file, path, status, number, added, notes);
+                    Answer stored = Store(file, path, comment, false, variables, measured, notes);
                     // A new part or assembly is only given its number as it is added, so it isn't in the file yet.
                     string given = stored.Text("part_number");
-                    if (added && given != "") AddPartNumber(file, path, given, keep, notes);
+                    if (added && given != "") AddPartNumber(file, path, given, keep, variables, measured, notes);
                     else Hold(file, path, stored.Number("version"), keep, added, notes);
                     return stored;
                 });
@@ -271,15 +444,88 @@ namespace PdmLite
             return notes.Count == 0 ? null : string.Join("\n\n", notes);
         }
 
+        /// <summary>What was measured of a model before it was saved.</summary>
+        class Measured { public string Weight; }
+
+        /// <summary>Writes into the file what its title block, or that of its drawing, is to show.</summary>
+        Measured TitleBlock(CadFile file, string path, Answer status, string number, bool added, List<string> notes)
+        {
+            string kind = FileStatus.KindOf(path);
+            Dictionary<string, string> present = file.Effective();
+            if (number != "") file.WriteProperty(Names.PartNo, number);
+            if (added)
+            {
+                string by;
+                if (!present.TryGetValue(Names.DrawnBy, out by) || by == "")
+                {
+                    Answer me = _helper.Run("session");
+                    string name = me.Text("full_name") != "" ? me.Text("full_name") : me.Text("user");
+                    if (name != "") file.WriteProperty(Names.DrawnBy, name);
+                }
+                if (!present.TryGetValue(Names.DateDrawn, out by) || by == "") file.WriteProperty(Names.DateDrawn, DateTime.Today.ToString("d"));
+            }
+            Measured measured = new Measured();
+            if (kind == "drawing")
+            {
+                file.CopyFromModel(notes);
+                string folder = status.Part("file").Has("folder") ? status.Part("file").Text("folder") : FolderInVault(path);
+                file.WriteProperty(Names.ProjectPath, folder);
+                file.WriteProperty(Names.Watermark, Names.NotReleased);
+                if (!file.WeighsInKilograms)
+                    notes.Add(Path.GetFileName(path) + " works in another unit of mass than kg, so a weight in its title block would be wrong. " +
+                        "Change it under Tools > Options > Document Properties > Units.");
+                return measured;
+            }
+            measured.Weight = file.Weight(notes);
+            string shown;
+            // An empty weight means a part without a material. What is in the file then stays, because somebody may have typed it.
+            if (measured.Weight != null && file.LinkedToMass(Names.Weight))
+            {
+                if (measured.Weight == "") notes.Add("The Weight in " + file.Name + " is linked to its mass, so without a material it shows a made-up number.");
+            }
+            else if (!string.IsNullOrEmpty(measured.Weight)) file.WriteWhereRead(Names.Weight, measured.Weight);
+            else if (measured.Weight == "" && present.TryGetValue(Names.Weight, out shown) && shown != "")
+                notes.Add("The weight typed in " + file.Name + " was left in the file, and is not used.");
+            string applied = file.AppliedMaterial(file.ActiveConfiguration), typed;
+            if (applied != "" && (!present.TryGetValue(Names.Material, out typed) || typed == "")) file.WriteWhereRead(Names.Material, applied);
+            return measured;
+        }
+
+        /// <summary>Where a file that is new to the vault lies under the vault folder. Empty at the top, or outside it.</summary>
+        string FolderInVault(string path)
+        {
+            string root = _helper.Run("settings").Text("folder").TrimEnd('\\') + "\\", folder = Path.GetDirectoryName(path) + "\\";
+            if (!folder.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return "";
+            return folder.Substring(root.Length).TrimEnd('\\').Replace('\\', '/');
+        }
+
         /// <summary>Saves an open file and stores it as a new version.</summary>
-        Answer Store(CadFile file, string path, string comment, bool justAdded, List<string> notes)
+        Answer Store(CadFile file, string path, string comment, bool justAdded, List<Answer> variables, Measured measured, List<string> notes)
         {
             file.Save();
+            Dictionary<string, object> request = new Dictionary<string, object>
+                { { "file", path }, { "comment", comment }, { "just_added", justAdded } };
             List<object> references = new List<object>();
-            foreach (KeyValuePair<string, int> used in file.ReadReferences())
-                references.Add(new { file = used.Key, quantity = used.Value });
-            Answer stored = _helper.Send(new { file = path, comment = comment, card = file.ReadCard(), references = references,
-                just_added = justAdded }, "check-in");
+            if (variables == null)
+            {
+                foreach (KeyValuePair<string, int> used in file.ReadReferences())
+                    references.Add(new { file = used.Key, quantity = used.Value });
+                request["card"] = file.ReadCard();
+            }
+            else
+            {
+                foreach (Use used in file.ReadUses())
+                    references.Add(new { file = used.Path, quantity = used.Quantity, configuration = used.Configuration });
+                string kind = FileStatus.KindOf(path);
+                request["card"] = file.ReadCard(variables, kind, measured.Weight, notes);
+                if (kind == "part" || kind == "assembly")
+                {
+                    request["configurations"] = file.ReadConfigurations(variables, kind, measured.Weight);
+                    request["active_configuration"] = file.ActiveConfiguration;
+                }
+            }
+            request["references"] = references;
+            Answer stored = _helper.Send(request, "check-in");
             Note(notes, path, stored);
             return stored;
         }
@@ -334,15 +580,16 @@ namespace PdmLite
         /// Stores a second version with the part number in the file, so that no version that can be released has a
         /// blank title block. The first version is safe by now, so a failure here is only worth a note.
         /// </summary>
-        void AddPartNumber(CadFile file, string path, string number, bool keep, List<string> notes)
+        void AddPartNumber(CadFile file, string path, string number, bool keep, List<Answer> variables, Measured measured, List<string> notes)
         {
             bool stored = false;
             try
             {
                 HoldInVault(path, true);
                 file.SetReadOnly(false);
-                file.WriteProperty("Part Number", number);
-                Answer second = Store(file, path, "Part number added", true, notes);
+                file.WriteProperty(Names.PartNumber, number);
+                if (variables != null) file.WriteProperty(Names.PartNo, number);
+                Answer second = Store(file, path, "Part number added", true, variables, measured, notes);
                 stored = true;
                 Hold(file, path, second.Number("version"), keep, true, notes);
             }

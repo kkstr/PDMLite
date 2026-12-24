@@ -28,9 +28,18 @@ namespace PdmLite.Test
         public string LeaveOut = "";
         public bool Keep;
 
+        /// <summary>Set to answer the next questions with Cancel.</summary>
+        public bool Cancel;
+        /// <summary>The change of state to choose when asked which.</summary>
+        public string Step;
+        public string PickStep(string about, IList<string> names) { return names.Contains(Step) ? Step : null; }
+
         public bool Ask(FileQuestion question)
         {
             Offered = string.Join(", ", question.Files.ConvertAll(f => (f.Ticked ? "+" : "-") + f.Status.Name));
+            if (Cancel) return false;
+            // Dates are filled in already, and initials are the user's own to type.
+            foreach (AskField field in question.Fields) if (field.Value == "") field.Value = "tt";
             foreach (FileChoice file in question.Files) if (LeaveOut.Contains(file.Status.Name)) file.Ticked = false;
             question.Comment = "From the test: Ø10 ±0.05";
             question.KeepCheckedOut = Keep;
@@ -65,6 +74,23 @@ namespace PdmLite.Test
         {
             Check(what, Equals(expected, actual), "expected " + expected + ", got " + actual);
         }
+
+        /// <summary>The whole way to released, as the workflow of a new vault has it.</summary>
+        static void Release(VaultActions actions, IList<string> files)
+        {
+            if (Old) { actions.Do("release", files); return; }
+            actions.Do("step:Check", files);
+            actions.Do("step:Approve", files);
+            actions.Do("step:Release", files);
+        }
+
+        /// <summary>
+        /// The server is from before the workflow and variables. Then release is one action, nothing is written into files at
+        /// check-in or release, and what needs the newer server is left out.
+        /// </summary>
+        static bool Old;
+
+        static string NewRevision { get { return Old ? "new-revision" : "step:New Revision"; } }
 
         static void Refused(string what, string reason, Action action)
         {
@@ -115,9 +141,12 @@ namespace PdmLite.Test
                 _sw.Visible = false;
                 _sw.UserControl = false;
                 Console.WriteLine("SOLIDWORKS " + _sw.RevisionNumber());
+                Old = new Helper(args[0]).ServerList("/variables") == null;
+                Console.WriteLine(Old ? "An older server." : "A server with variables and workflow.");
                 Test(new Helper(args[0]), args[1]);
                 NumberNotAdded(new Helper(args[0]), args[0], args[1]);
                 NothingIsLost(new Helper(args[0]), args[1]);
+                Exports(args[1]);
             }
             catch (Exception ex) { Check("Finished without an error", false, ex.ToString()); }
             finally { if (_sw != null) { _sw.CloseAllDocuments(true); _sw.ExitApp(); } }
@@ -150,7 +179,15 @@ namespace PdmLite.Test
             List<Answer> versions = helper.Run("details", "Test part.SLDPRT").List("versions");
             Equal("Version 2 says why it is there", "Part number added", versions[0].Text("comment"));
             Equal("Version 1 keeps the comment", "From the test: Ø10 ±0.05", versions[1].Text("comment"));
-            Check("Adding needs no note", user.Told.Count == 0, string.Join("; ", user.Told));
+            // The block has no material, so the one thing to say is that it has no weight.
+            if (Old) Check("Adding needs no note", user.Told.Count == 0, string.Join("; ", user.Told));
+            else Check("No material, no weight, and it says why", user.Told.Count == 1 && user.Told[0].Contains("no material"), string.Join("; ", user.Told));
+            Equal("No weight on the card", "", status.Part("card").Part("fields").Text("Weight"));
+            if (!Old)
+            {
+                Equal("The number is in PartNo too", "P-00001", Property(part, "PartNo"));
+                Check("Who drew it and when are filled in", Property(part, "DrawnBy") != "" && Property(part, "DateOfDrawing") != "", "");
+            }
             Equal("The card is read from the part", "Bracket Ø10", status.Part("card").Part("fields").Text("Description"));
             Equal("The local copy matches", 2, status.Number("local_version"));
             Check("SOLIDWORKS now has it read-only", part.IsOpenedReadOnly(), "");
@@ -179,9 +216,10 @@ namespace PdmLite.Test
             actions.Do("check-in", null);
             Equal("The assembly has its number too", "P-00002", Property(assembly, "Part Number"));
             Equal("And two versions", 2, helper.Run("status", assemblyPath).Part("file").Number("latest_version"));
-            user.LeaveOut = "Test part.SLDPRT";
-            Refused("An assembly isn't released on parts in work", "In Work", delegate { actions.Do("release", null); });
-            user.LeaveOut = "";
+            if (!Old) Refused("Nothing is released before it is checked and approved", "In Work", delegate { actions.Do("step:Release", null); });
+            user.Cancel = true;
+            actions.Do(Old ? "release" : "step:Check", null);
+            user.Cancel = false;
             Equal("But its parts are offered with it", "+Test assembly.SLDASM, +Test part.SLDPRT", user.Offered);
             Several(helper, user, actions, folder);
 
@@ -195,17 +233,32 @@ namespace PdmLite.Test
             Check("The drawing uses the part", used.Count == 1 && used.ContainsKey(partPath), string.Join(", ", used));
             actions.Do("check-in", null);
             Equal("The drawing shows the part's number", "P-00001", helper.Run("status", drawingPath).Part("card").Text("part_number"));
+            if (!Old)
+            {
+                Equal("The drawing took PartNo from the part", "P-00001", Property(drawing, "PartNo"));
+                Equal("The drawing is marked", "NOT RELEASED", Property(drawing, "Watermark"));
+            }
 
             foreach (string path in new[] { partPath, assemblyPath, drawingPath })
             {
                 Activate(path);
-                actions.Do("release", null);
+                Release(actions, null);
                 Equal("Released: " + Path.GetFileName(path), "released", helper.Run("status", path).Part("file").Text("state"));
+                if (Old) continue;
+                // Releasing closes the file and opens what the vault now holds.
+                IModelDoc2 written = (IModelDoc2)_sw.GetOpenDocumentByName(path);
+                Check("Released: open again, read-only", written != null && written.IsOpenedReadOnly(), "");
+                foreach (string property in new[] { "CheckedBy", "ApprovedBy" })
+                    Equal("Released: " + property + " is in " + Path.GetFileName(path), "TT", Property(written, property));
+                Check("Released: and the dates", Property(written, "CheckedDate") != "" && Property(written, "ApprovedDate") != "", "");
+                Equal("Released: the revision is in it", "0", Property(written, "Revision"));
+                if (path == drawingPath) Equal("Released: the drawing's mark is gone", "", Property(written, "Watermark"));
+                else if (path == partPath) { part = written; file = new CadFile(_sw, part); }
             }
             Refused("A released file can't be checked out", "Released", delegate { actions.Do("check-out", null); });
 
             Activate(partPath);
-            actions.Do("new-revision", null);
+            actions.Do(NewRevision, null);
             actions.Do("check-out", null);
             file.WriteProperty("Description", "Never checked in");
             file.Save();
@@ -214,6 +267,11 @@ namespace PdmLite.Test
             Check("Changes left behind are explained", user.Told.Count == 1 && user.Told[0].Contains("changed copy"), string.Join("; ", user.Told));
 
             FromExplorer(helper, folder, partPath);
+            if (!Old)
+            {
+                WeightsAreLeft(helper, folder);
+                ReleaseFails(helper, folder);
+            }
 
             // Everything is lost locally, and comes back from the vault.
             _sw.CloseAllDocuments(true);
@@ -231,11 +289,161 @@ namespace PdmLite.Test
             used = new CadFile(_sw, opened).ReadReferences();
             Check("With its part, twice", File.Exists(partPath) && used.ContainsKey(partPath) && used[partPath] == 2, string.Join(", ", used));
             FileStatus shown = helper.Overview(new[] { assemblyPath })[0];
-            Equal("The panel's texts", "2/2 Released 0 P-00002 released", string.Join(" ", shown.Version, shown.State, shown.Revision, shown.PartNumber, shown.Badge));
+            Equal("The panel's texts", (Old ? "2/2" : "3/3") + " Released 0 P-00002 released", string.Join(" ", shown.Version, shown.State, shown.Revision, shown.PartNumber, shown.Badge));
             FileNode tree = actions.ActiveTree();
             Check("The panel's tree", tree.Children.Count == 1 && tree.Children[0].Path == partPath, "");
             WhileOpen(helper, partPath);
             Renamed(helper, folder);
+        }
+
+        /// <summary>Every kind of action, on sheet metal, a drawing, other parts and an assembly. Needs no server.</summary>
+        static void Exports(string folder)
+        {
+            _sw.CloseAllDocuments(true);
+            string root = Path.Combine(folder, "Exports test");
+            Directory.CreateDirectory(root);
+            string sheet = Path.Combine(root, "Bracket sheet.SLDPRT"), drawing = Path.Combine(root, "Bracket sheet.SLDDRW");
+            string solid = Path.Combine(root, "Solid.SLDPRT"), two = Path.Combine(root, "Two bodies.SLDPRT"), both = Path.Combine(root, "Both.SLDASM");
+
+            IModelDoc2 doc = New(swUserPreferenceStringValue_e.swDefaultTemplatePart, 0);
+            Sketch(doc);
+            // An open L, so that the flange has a bend.
+            doc.SketchManager.CreateLine(0, 0.03, 0, 0, 0, 0);
+            doc.SketchManager.CreateLine(0, 0, 0, 0.05, 0, 0);
+            Check("Made sheet metal", doc.FeatureManager.InsertSheetMetalBaseFlange2(0.001, false, 0.001, 0.04, 0.01, false, 0, 0, 1, null,
+                false, 0, 0.0001, 0.0001, 0.5, true, false, true, true) != null, "");
+            SaveAs(doc, sheet);
+            IModelDoc2 page = New(swUserPreferenceStringValue_e.swDefaultTemplateDrawing, 0);
+            if (((IDrawingDoc)page).CreateDrawViewFromModelView3(sheet, "*Front", 0.15, 0.15, 0) == null)
+                ((IDrawingDoc)page).CreateDrawViewFromModelView3(sheet, "*Current", 0.15, 0.15, 0);
+            SaveAs(page, drawing);
+            doc = New(swUserPreferenceStringValue_e.swDefaultTemplatePart, 0);
+            Block(doc);
+            SaveAs(doc, solid);
+            doc = New(swUserPreferenceStringValue_e.swDefaultTemplatePart, 0);
+            Sketch(doc);
+            doc.SketchManager.CreateCornerRectangle(0, 0, 0, 0.02, 0.02, 0);
+            doc.SketchManager.CreateCornerRectangle(0.04, 0, 0, 0.06, 0.02, 0);
+            int blind = (int)swEndConditions_e.swEndCondBlind;
+            Check("Made two bodies", doc.FeatureManager.FeatureExtrusion3(true, false, false, blind, blind, 0.01, 0, false, false, false, false, 0, 0,
+                false, false, false, false, true, true, true, (int)swStartConditions_e.swStartSketchPlane, 0, false) != null, "");
+            SaveAs(doc, two);
+            doc = New(swUserPreferenceStringValue_e.swDefaultTemplateAssembly, 0);
+            ((IAssemblyDoc)doc).AddComponent5(solid, 0, "", false, "", 0, 0, 0);
+            ((IAssemblyDoc)doc).AddComponent5(two, 0, "", false, "", 0.1, 0, 0);
+            SaveAs(doc, both);
+            _sw.CloseAllDocuments(true);
+
+            swUserPreferenceToggle_e binary = swUserPreferenceToggle_e.swSTLBinaryFormat;
+            bool before = _sw.GetUserPreferenceToggle((int)binary);
+            _sw.SetUserPreferenceToggle((int)binary, false);
+            int step = _sw.GetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swStepAP);
+            int units = _sw.GetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swExportStlUnits);
+            try
+            {
+                Made(drawing, "pdf");
+                foreach (string model in new[] { sheet, solid, two, both })
+                {
+                    Made(model, "step");
+                    Made(model, "stl");
+                }
+                string flat = Made(sheet, "dxf_flat"), bend = Made(sheet, "dxf_bend");
+                Check("Export: bend lines add to the flat pattern", flat != null && bend != null && new FileInfo(bend).Length > new FileInfo(flat).Length, "");
+                foreach (string model in new[] { solid, two })
+                {
+                    try { Made(model, "dxf_flat"); Check("Export: no flat pattern of " + Path.GetFileName(model), false, "it made one"); }
+                    catch (SkippedException ex) { Equal("Export: skipped, " + Path.GetFileName(model), "Not sheet metal.", ex.Message); }
+                }
+                Check("Export: STL settings are put back", !_sw.GetUserPreferenceToggle((int)binary) &&
+                    units == _sw.GetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swExportStlUnits), "");
+                Equal("Export: the STEP setting too", step, _sw.GetUserPreferenceIntegerValue((int)swUserPreferenceIntegerValue_e.swStepAP));
+                Check("Export: nothing is left open", _sw.GetDocumentCount() == 0, _sw.GetDocumentCount().ToString());
+            }
+            finally { _sw.SetUserPreferenceToggle((int)binary, before); }
+        }
+
+        static void Sketch(IModelDoc2 doc)
+        {
+            IFeature plane = doc.FirstFeature() as IFeature;
+            while (plane != null && plane.GetTypeName2() != "RefPlane") plane = plane.GetNextFeature() as IFeature;
+            plane.Select2(false, 0);
+            doc.SketchManager.InsertSketch(true);
+        }
+
+        /// <summary>Does the action as a job would, and returns what it made.</summary>
+        static string Made(string file, string kind)
+        {
+            Dictionary<string, object> action = new Dictionary<string, object> { { "kind", kind }, { "name_pattern", "{name}_R{revision}_" + kind }, { "options", new Dictionary<string, object>() } };
+            Dictionary<string, object> job = new Dictionary<string, object> { { "action", action }, { "revision", 0 }, { "version", 1 } };
+            string made = new Exporter(_sw).Make(new Answer(new Dictionary<string, object>
+                { { "job", job }, { "file", file }, { "folder", Path.GetDirectoryName(file) }, { "part_number", "P-1" } }));
+            Check("Export: " + kind + " of " + Path.GetFileName(file), File.Exists(made) && new FileInfo(made).Length > 0, made);
+            string onDisk = Path.GetFileName(Directory.GetFiles(Path.GetDirectoryName(made), Path.GetFileName(made))[0]);
+            Equal("Export: named as the pattern says", Path.GetFileNameWithoutExtension(file) + "_R0_" + kind + "." + (kind.StartsWith("dxf") ? "dxf" : kind), onDisk);
+            return made;
+        }
+
+        /// <summary>A weight typed into a part without a material, and one linked to the mass, are not replaced.</summary>
+        static void WeightsAreLeft(Helper helper, string folder)
+        {
+            _sw.CloseAllDocuments(true);
+            Robot user = new Robot();
+            VaultActions actions = new VaultActions(_sw, helper, user);
+            foreach (string name in new[] { "Typed weight", "Linked weight", "Linked weight, steel" })
+            {
+                string path = Path.Combine(folder, name + ".SLDPRT");
+                IModelDoc2 part = New(swUserPreferenceStringValue_e.swDefaultTemplatePart, 0);
+                Block(part);
+                bool steel = name.EndsWith("steel"), typed = name.StartsWith("Typed");
+                if (steel) ((IPartDoc)part).SetMaterialPropertyName2("", "SOLIDWORKS Materials", "Plain Carbon Steel");
+                SaveAs(part, path);
+                string written = typed ? "12.5" : "\"SW-Mass@" + Path.GetFileName(path) + "\"";
+                new CadFile(_sw, part).WriteProperty("Weight", written);
+                user.Told.Clear();
+                actions.Do("check-in", new[] { path });
+                string value, resolved, told = string.Join("; ", user.Told);
+                bool wasResolved, linked;
+                part.Extension.get_CustomPropertyManager("").Get6("Weight", false, out value, out resolved, out wasResolved, out linked);
+                Equal(name + ": the property is as it was", written, value);
+                string card = helper.Run("status", path).Part("card").Part("fields").Text("Weight");
+                Check(name + ": the card goes by the mass", steel ? card.Length > 0 && card != "0.000" : card == "", card);
+                Check(name + ": and it says so where it should", steel ? !told.Contains("eight") : told.Contains(typed ? "was left" : "made-up"), told);
+            }
+        }
+
+        /// <summary>A release that can't write into one of its files releases nothing, unless the user says to go without.</summary>
+        static void ReleaseFails(Helper helper, string folder)
+        {
+            _sw.CloseAllDocuments(true);
+            Robot user = new Robot();
+            VaultActions actions = new VaultActions(_sw, helper, user);
+            string part = Path.Combine(folder, "Halfway part.SLDPRT"), assembly = Path.Combine(folder, "Halfway assembly.SLDASM");
+            IModelDoc2 block = New(swUserPreferenceStringValue_e.swDefaultTemplatePart, 0);
+            Block(block);
+            SaveAs(block, part);
+            IModelDoc2 made = New(swUserPreferenceStringValue_e.swDefaultTemplateAssembly, 0);
+            ((IAssemblyDoc)made).AddComponent5(part, 0, "", false, "", 0, 0, 0);
+            SaveAs(made, assembly);
+            actions.Do("check-in", new[] { assembly });
+            actions.Do("step:Check", new[] { assembly });
+            actions.Do("step:Approve", new[] { assembly });
+            string[] paths = { part, assembly };
+            string before = string.Join(" ", helper.Overview(paths).ConvertAll(s => s.State + " " + s.Version));
+
+            // The part is written first. Then the assembly can't be, because the part is not where it says.
+            _sw.CloseAllDocuments(true);
+            string aside = part + ".aside";
+            File.Move(part, aside);
+            user.Yes = false;
+            try { Refused("Halfway: nothing is released", "Nothing was released", delegate { actions.Do("step:Release", new[] { assembly }); }); }
+            finally { File.Move(aside, part); }
+            Check("Halfway: it was asked", user.Confirmed.Contains("aren't on this computer"), user.Confirmed);
+            Equal("Halfway: and the vault is as it was", before, string.Join(" ", helper.Overview(paths).ConvertAll(s => s.State + " " + s.Version)));
+
+            user.Yes = true;
+            user.Confirmed = "";
+            actions.Do("step:Release", new[] { assembly });
+            Check("Halfway: tried again, both are released", helper.Overview(paths).TrueForAll(s => s.State == "Released") && user.Confirmed == "", user.Confirmed);
         }
 
         /// <summary>The versions of other files that use the latest version of one, as "name version".</summary>
@@ -368,7 +576,7 @@ namespace PdmLite.Test
             user.Told.Clear();
             actions.Do("check-in", new[] { outside });
             Equal("Added from outside: stored with its number", 2, helper.Run("status", outside).Part("file").Number("latest_version"));
-            Check("Added from outside: nothing to complain about", user.Told.Count == 0, string.Join("; ", user.Told));
+            Check("Added from outside: nothing to complain about but weights", user.Told.TrueForAll(t => t.Contains("no material")), string.Join("; ", user.Told));
             _sw.CloseAllDocuments(true);
         }
 
@@ -402,7 +610,7 @@ namespace PdmLite.Test
             SaveAs(sheet, drawing);
             Activate(top);
             actions.Do("check-in", null);
-            actions.Do("release", null);
+            Release(actions, null);
             Activate(drawing);
             actions.Do("check-in", null);
             Activate(top);
@@ -420,7 +628,8 @@ namespace PdmLite.Test
             Equal("Rename: the assembly in front is in front again", top, actions.ActivePath());
             Check("Rename: the old name is gone from SOLIDWORKS", _sw.GetOpenDocumentByName(part) == null && _sw.GetOpenDocumentByName(newPart) != null, "");
             foreach (FileStatus status in helper.Overview(new[] { newPart, newDrawing, sub, top }))
-                Equal("Rename: " + status.Name, status.Name == "Lever.SLDASM" ? "3/3 " : "2/2 ", status.Version + " " + status.Warning);
+                Equal("Rename: " + status.Name, // Releasing made one more version of each, to write the approval into.
+                    (status.Name == "Lever.SLDASM" ? (Old ? "3/3 " : "4/4 ") : status.Name.EndsWith(".SLDDRW") || Old ? "2/2 " : "3/3 "), status.Version + " " + status.Warning);
             Equal("Rename: the assembly is still released", "Released 0", helper.Overview(new[] { sub })[0].State + " " + helper.Overview(new[] { sub })[0].Revision);
 
             // Fresh copies from the vault, with nothing left in memory.
@@ -446,7 +655,7 @@ namespace PdmLite.Test
             Equal("Rename: the drawing shows the new part", newPart, view.GetReferencedModelName());
 
             // An assembly that isn't in the vault yet, but is open, and one with unsaved changes.
-            actions.Do("new-revision", new[] { sub });
+            actions.Do(NewRevision, new[] { sub });
             actions.Do("check-out", new[] { sub });
             user.NewName = "Not used.SLDPRT";
             Refused("Rename: refused while an assembly is checked out", "Lever.SLDASM is checked out", delegate { actions.Do("rename", new[] { newPart }); });
@@ -540,10 +749,10 @@ namespace PdmLite.Test
             actions.Do("check-in", null);
             both = helper.Overview(new[] { partPath, assemblyPath });
             Equal("Several: unsaved changes in a part are noticed", "3/3", both[0].Version);
-            actions.Do("release", null);
+            Release(actions, null);
             both = helper.Overview(new[] { partPath, assemblyPath });
             Check("Several: released together", both.TrueForAll(f => f.State == "Released"), both[0].State + ", " + both[1].State);
-            actions.Do("new-revision", null);
+            actions.Do(NewRevision, null);
             Check("Several: a new revision is only for the chosen file", helper.Overview(new[] { partPath })[0].State == "Released", user.Offered);
             Activate(before);
         }
@@ -570,7 +779,14 @@ namespace PdmLite.Test
             menu.Run("check-out", path);
             Check("Explorer: checked out", helper.Run("status", path).Is("held_here") && !new FileInfo(path).IsReadOnly, "");
             menu.Run("undo-check-out", path);
-            menu.Run("release", path);
+            user.Told.Clear();
+            if (Old) menu.Run("release", path);
+            else
+                foreach (string step in new[] { "Check", "Approve", "Release" })
+                {
+                    user.Step = step;
+                    menu.Run("change-state", path);
+                }
             menu.Run("status", path);
             Check("Explorer: released", user.Told.Count == 1 && user.Told[0].Contains("Released, revision 0"), string.Join("; ", user.Told));
 
@@ -612,7 +828,7 @@ namespace PdmLite.Test
             menu.Run("get-latest", path);
             Equal("Reload: get latest replaces a file that is open", (old + 1) + "/" + (old + 1), helper.Overview(new[] { path })[0].Version);
             Equal("Reload: and SOLIDWORKS shows it", "Newer", Property((IModelDoc2)_sw.GetOpenDocumentByName(path), "Description"));
-            Check("Reload: nothing to complain about", user.Told.Count == 0, string.Join("; ", user.Told));
+            Check("Reload: nothing to complain about but weights", user.Told.TrueForAll(t => t.Contains("no material")), string.Join("; ", user.Told));
             menu.Run("check-out", path);
             Check("Explorer: SOLIDWORKS follows a check-out", !((IModelDoc2)_sw.ActiveDoc).IsOpenedReadOnly(), "");
             menu.Run("undo-check-out", path);

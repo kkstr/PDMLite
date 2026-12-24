@@ -13,7 +13,7 @@ pub(crate) struct Login {
     pub enabled: bool,
 }
 
-const USER: &str = "id, username, full_name, enabled, last_sign_in, changed";
+const USER: &str = "id, username, full_name, enabled, last_sign_in, changed, initials";
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
 impl Tx<'_> {
@@ -116,6 +116,14 @@ impl Tx<'_> {
         self.0.execute(
             "UPDATE users SET username = ?2, name_key = ?3, full_name = ?4, enabled = ?5 WHERE id = ?1",
             params![id, username, username.to_lowercase(), full_name, enabled],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_initials(&self, id: i64, initials: &str) -> Result<()> {
+        self.0.execute(
+            "UPDATE users SET initials = ?2 WHERE id = ?1",
+            params![id, initials],
         )?;
         Ok(())
     }
@@ -385,5 +393,6 @@ fn user(row: &Row) -> rusqlite::Result<User> {
         groups: Vec::new(),
         last_sign_in: row.get(4)?,
         changed: row.get(5)?,
+        initials: row.get(6)?,
     })
 }

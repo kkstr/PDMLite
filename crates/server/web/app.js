@@ -118,10 +118,10 @@ async function showLog() {
     table(["When", "What", "File", "Version", "Who"], rows, "Nothing has happened yet.")];
 }
 
-async function download(name, version, button) {
+async function download(path, name, button) {
   button.disabled = true;
   try {
-    const response = await request(`${filePath(name)}/versions/${version}/content`);
+    const response = await request(path);
     // Waiting for all of it means a download that is cut short is never offered as a file.
     const url = URL.createObjectURL(await response.blob());
     el("a", { href: url, download: name }).click();
@@ -133,22 +133,28 @@ async function download(name, version, button) {
   }
 }
 
+// An empty list of references must not look as if there are none.
+const unread = "Added from File Explorer, so its properties and references haven't been read. "
+  + "Open it in SOLIDWORKS and check it in once.";
+
 async function showFile(name, wanted) {
   const file = await load(filePath(name));
   const number = Number(wanted) || file.latest_version;
   const version = `${filePath(name)}/versions/${number}`;
-  const [card, versions, revisions, uses, usedBy, variables] = await Promise.all([load(version + "/card"),
+  const [card, versions, revisions, uses, usedBy, variables, exports] = await Promise.all([load(version + "/card"),
     load(filePath(name) + "/versions"), load(filePath(name) + "/revisions"), load(version + "/references"),
-    load(version + "/where-used"), load("/variables")]);
+    load(version + "/where-used"), load("/variables"), load(filePath(name) + "/exports")]);
   const released = card.released;
+  // Stored values, and those the vault works out.
+  const values = { ...card.fields, ...card.worked_out };
   const cardRows = [["Part Number", card.part_number], ["Revision", released?.revision],
-    ["Checked By", released?.user], ["Release Date", released && time(released.at)],
+    ["Release Date", released && time(released.at)],
     // A retired variable still shows where it has a value.
-    ...variables.filter((variable) => !variable.retired || card.fields[variable.name] !== undefined)
-      .map((variable) => [variable.name, card.fields[variable.name] === undefined || !variable.unit
-        ? card.fields[variable.name] : card.fields[variable.name] + " " + variable.unit])];
+    ...variables.filter((variable) => !variable.retired || values[variable.name] !== undefined)
+      .map((variable) => [variable.name, values[variable.name] === undefined || !variable.unit
+        ? values[variable.name] : values[variable.name] + " " + variable.unit])];
   const button = el("button", { type: "button" }, `Download v${number}`);
-  button.onclick = () => download(file.name, number, button);
+  button.onclick = () => download(version + "/content", file.name, button);
   const used = (list, empty) => table(["Name", "Version", "Quantity"],
     list.map((item) => row(fileLink(item.name, item.version), fixed("v" + item.version), fixed(String(item.quantity)))), empty);
   const history = versions.map((item) => {
@@ -159,20 +165,29 @@ async function showFile(name, wanted) {
     if (item.number === number) line.className = "current";
     return line;
   });
+  const exported = exports.map((item) => {
+    const get = el("button", { type: "button" }, "Download");
+    get.onclick = () => download(`/exports/${item.id}/content`, item.name, get);
+    return row(item.name, item.action_name, fixed("v" + item.version),
+      fixed(item.revision === null ? "" : "rev " + item.revision), fixed(time(item.at)), fixed(size(item.size)), get);
+  });
   return [
     breadcrumbs(file.folder),
     el("h1", {}, file.name),
     el("p", {}, file.deleted ? "Deleted" : stateText(file), file.checkout ? ", checked out by " : null,
       file.checkout ? heldBy(file) : null),
+    card.unread ? el("p", {}, unread) : null,
     el("p", {}, button, number === file.latest_version ? null
       : el("span", { className: "quiet" }, `  Older version. The latest is v${file.latest_version}.`)),
     el("div", { className: "columns" },
       el("section", {}, el("h2", {}, `Data card, v${number}`), el("table", { className: "card" }, el("tbody", {},
         ...cardRows.map(([field, value]) => el("tr", {}, el("th", { scope: "row" }, field), el("td", {}, String(value ?? ""))))))),
-      el("section", {}, el("h2", {}, `v${number} uses`), used(uses, "Nothing recorded."),
+      el("section", {}, el("h2", {}, `v${number} uses`), used(uses, card.unread ? "Not read." : "Nothing recorded."),
         el("h2", {}, `Where v${number} is used`), used(usedBy, "Nothing uses this version."))),
     el("h2", {}, "History"),
     table(["Version", "Revision", "When", "Who", "Size", "Comment"], history),
+    el("h2", {}, "Exports"),
+    table(["Name", "Action", "Version", "Revision", "When", "Size", ""], exported, "Nothing has been exported."),
   ];
 }
 

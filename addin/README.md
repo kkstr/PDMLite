@@ -20,13 +20,34 @@ installer puts the vault in File Explorer.
    .\target\release\pdm-server.exe
    ```
 
-4. Start SOLIDWORKS and choose **Tools > PDMLite > Settings**. Type the username and password, pick a vault folder and press
-   **Connect**. This PC gets a key and keeps that, not the password. To change only the folder later, leave the sign-in empty.
+4. Right-click the PDMLite icon by the clock and choose **Settings**. Enter the server address, pick a vault folder and
+   press **Save**. Then sign in with your username and password. This PC gets a key and keeps that, not the password.
 
-If this PC already uses a key from `pdm key-add`, it keeps working, and signing in won't replace it. To change over, press
-**Connect** once with the username and password, run the `pdm key-revoke` command it names, and press **Connect** again. Files
-checked out stay checked out to this PC, and new versions are recorded under the new username. A server on another machine
-must be reached over Tailscale, because the password isn't encrypted on the way otherwise.
+A PC that uses a key from `pdm key-add` keeps working. A server on another machine must be reached over Tailscale, because
+the password isn't encrypted on the way otherwise.
+
+## Signing in and out
+
+There is one sign-in for File Explorer, the right-click menu and SOLIDWORKS. It is in the icon by the clock, which starts
+with Windows. A grey dot means signed out, green signed in, and orange that the server can't be reached. The add-in never
+asks for a password: when you are signed out, it offers to open the same sign-in window.
+
+- **Keep me signed in** is off to begin with. Without it you are signed out when you sign out of Windows or restart.
+- The key is stored encrypted for your Windows account, in `%APPDATA%\PDMLite\helper.json`.
+- Opening a file that isn't on the PC, signed out, brings up the sign-in window. So may a virus scanner or the search
+  index, so after **Cancel** it doesn't come back by itself for 10 minutes. The icon and the menus always open it.
+- Signing out lists what is checked out to you first, and asks.
+- Signed out, nothing is downloaded, and the right-click menu only offers **Sign in**.
+- With **Clear copies from this PC when signing out** ticked, unchanged and closed copies become listed-only again.
+  Checked-out files and everything they use, changed files, new files and open files are never removed or altered.
+- If someone else signs in on the same Windows account, your checked-out files are read-only until you are back.
+
+**What the password doesn't protect.** It stops the vault programs, not the disk. Anyone using your Windows account, or
+with administrator rights on the PC, can still read the files that stay on it, and copy them.
+
+**PDM Admin** is in the same icon's menu, for administrators: users, groups, variables, workflow and history. Closing or
+minimising its window puts it away; **Exit** in the icon's menu ends the program. **PDM Admin** in the Start menu brings it
+back: administrators get the window, others the vault folder, or the sign-in window when signed out.
 
 **Pick an empty vault folder, or the one this PC already used with the same vault.** A folder is refused if it holds files
 that the vault doesn't have at those places with that content, unless they are checked out to this PC. The message names
@@ -45,25 +66,39 @@ The add-in works like the one from SOLIDWORKS PDM. The same actions are in three
 The panel lists the open file and everything it uses:
 
 - **Version** shows yours and the latest, so `2/3` means there is a newer one, and `edited/3` that yours has changes.
-- A pencil means checked out by you, a padlock by someone else, a green tick released, and a plus not in the vault yet.
+- A pencil means checked out by you, a red padlock by someone else, a blue padlock that it is waiting to be approved or released, a green tick released, and a plus not in the vault yet.
 - Select one or more files, then use a button or right-click. With nothing selected, the open file is used.
-- Below the list are the data card, history and where used of the selected file.
-
-Check in, release and the other changes first show every file they are about to touch, with tick boxes. When you check in an
-assembly, its new and changed parts are ticked too, and a release includes the parts that aren't released yet.
-
-| Action | What happens |
-| --- | --- |
+- Below the list are the data card, history, where used and exports of the selected file. Double-click an export to
+  open it, or right-click it to save a copy.
+- **Actions on a change of state** (set up by an administrator) make files such as STEP, STL, DXF or PDF. While
+  SOLIDWORKS is open, the keyboard and mouse have been still for ten seconds and no open document has unsaved changes,
+  the add-in does the waiting ones, one at a time, on copies from the vault. **The drawing or part is briefly visible
+  while it is exported**, because SOLIDWORKS crashes when it exports one that is hidden. A job whose files you have open
+  waits until you close them, and a macro waits until nothing is open. If SOLIDWORKS stops during an export, that job is
+  marked as failed and is only tried again when an administrator says so. The icon by the clock says how many wait, and
+  PDM Admin lists them under Jobs, with why one failed.
+- | --- |
 | Open from vault | Finds a file and gets the latest version of it and everything it uses |
 | Check out | Reserves the open file and makes it editable |
 | Check in | Saves the file, reads its properties and references, and stores a new version. A new file is added |
 | Undo check-out | Lets go of the file. If you changed it, your copy stays and you are told what to do |
-| Release, New revision, Minor edit, Finish minor edit, Retire, Reinstate | The [workflow](../docs/spec.md#workflow-and-revisions) |
+| Change state | Offers the changes the [workflow](../docs/spec.md#workflow-and-revisions) allows, by its own names, such as Check, Approve, Release or Send back. One that asks for values, such as initials and a date, shows them beside the files, which all move together or not at all |
 
 - **Keep checked out** in the check-in window stores a version and lets you carry on.
 - **Get latest version** also works on files that are open. SOLIDWORKS reloads them. If it has changes in them that aren't
   saved, such as edits to a file you never checked out, you are asked first, because reloading throws them away. **Check out**
   does the same when there is a newer version. To keep the edits, cancel and save a copy under another name.
+- At check-in the add-in writes what title blocks read into the file: `PartNo`, `Revision`, `Weight` and `Material`
+  in models; in drawings `PartNo`, `PartName`, `CadNum` and `Number` from the model shown (a value typed over one is
+  kept, with a note), `ProjectPath` and the watermark `NOT RELEASED`. `DrawnBy` and `DateOfDrawing` are filled in when a
+  file is first added, if empty.
+- The weight is SOLIDWORKS' mass of the active configuration in kg. A part without a material gets none, unless its mass
+  is overridden, and you are told. A weight typed into such a part stays in the file but is not used, and a Weight linked to the mass is never replaced. The other configurations keep their own properties and materials, but no weight,
+  because reading it would mean switching configuration.
+- Release and Finish minor edit write `CheckedBy`, `CheckedDate`, `ApprovedBy`, `ApprovedDate` and `Revision` into the
+  files, and clear a drawing's watermark, so that title blocks show them. It is done in fresh copies, which the vault
+  stores as new versions in the same step as the release. If that can't be done, you choose between releasing without
+  and not releasing. Other kinds of files are released without.
 - The data card is filled from the file's properties with the same names, such as `Description` and `Material`. A
   configuration's own value wins, and Material falls back to the material applied to the part.
 - At check-in the add-in writes `Revision` and `Part Number` into the file, for use in title blocks. A new part or
@@ -73,6 +108,9 @@ assembly, its new and changed parts are ticked too, and a release includes the p
 - If the network goes quiet for a minute, the action gives up, so that SOLIDWORKS doesn't hang. After a check-in or
   another change it then says that it may have been stored: refresh and look before trying again.
 - Toolbox parts count as parts the assembly uses, so they have to be in the vault too.
+- Folders are the same here and in the vault, empty ones too: one made here is added, and one made in PDM Admin appears.
+  Deleting or renaming an empty folder does the same in the vault. A folder that holds files of the vault can't be renamed,
+  moved or deleted: use **Rename or move** on the files. Hidden folders and temporary ones are never sent.
 - New files get the same folder in the vault as they have in the vault folder on this computer.
 - A file that is in the vault can only be checked in, checked out or changed from its own place in the vault folder. Another
   file with the same name, in Downloads for instance, is refused, and the message says where the vault's copy belongs. That
@@ -109,6 +147,12 @@ the parts an assembly uses. Shift+F10 on a selected file goes straight to that l
   parts. Use **PDMLite > Rename or move** instead.
 - A downloaded file stays at its version until you check it out or get the latest, as in SOLIDWORKS PDM.
 - Copies with changes that aren't in the vault are never replaced, moved or removed.
+- A new file you put in the folder, or in a folder inside it, is added to the vault and becomes read-only, about ten
+  seconds after it is finished. The icon by the clock says what was added. It is left out if the vault already has the
+  name, if SOLIDWORKS has it open, or if it was in the folder before this was switched on. More than 100 files or 1 GB is
+  asked about first. Untick **Add new files in the vault folder to the vault by themselves** in Settings to stop it.
+- A SOLIDWORKS file added that way can't be checked, approved or released until you open it in SOLIDWORKS and check it
+  in once, because its properties and parts haven't been read.
 - `pdm-explorer.exe` keeps the folder up to date, starting when you sign in. While it isn't running, or the server isn't, only
   downloaded files open. Its last messages are in `%APPDATA%\PDMLite\helper.log`.
 - The vault folder can't be inside OneDrive or a Temp folder, and needs an NTFS drive.
@@ -118,6 +162,8 @@ the parts an assembly uses. Shift+F10 on a selected file goes straight to that l
 - `CadFile.cs` reads and writes the open file, `VaultActions.cs` holds the actions, and `Helper.cs` runs `pdm-helper.exe`.
   `Addin.cs` is the menu and toolbar tab, `Panel.cs` the panel, `Windows.cs` the dialogs, and `Icons.cs` draws the
   icons. `Relocator.cs` renames and moves. `FileTree.cs` and `FileStatus.cs` work out what is listed. `Menu.cs` is the program behind the Explorer menu.
+- `Tray.cs` is the icon by the clock and `Account.cs` its sign-in windows. With the files in `../admin` they make
+  `PdmLite.Admin.exe`.
 - `Ui.cs` sizes every window for the monitor it is on, follows Windows' text size, and catches mistakes made in our own
   windows, which are written to `%LOCALAPPDATA%\PDMLite\window-errors.log`. Window sizes are remembered under
   `HKCU\Software\PDMLite\Windows`.

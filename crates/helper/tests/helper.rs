@@ -10,7 +10,7 @@ use axum::response::IntoResponse;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use vault::{Actor, Vault};
+use vault::{Actor, FileInfo, Vault};
 
 /// A connection that fails once the server has done what one request asked.
 #[derive(Default)]
@@ -22,6 +22,10 @@ struct Trouble {
     /// And so are all answers from then on.
     then_quiet: bool,
     quiet: bool,
+    /// Answers as a server from before users and workflows.
+    older: bool,
+    /// Answers as a server from before jobs could be given back.
+    keeps_jobs: bool,
 }
 
 struct Setup {
@@ -47,6 +51,9 @@ fn start() -> Setup {
             let hook = hook.clone();
             async move {
                 let path = request.uri().path().to_owned();
+                if path.ends_with("/give-back") && hook.lock().unwrap().keeps_jobs {
+                    return axum::http::StatusCode::NOT_FOUND.into_response();
+                }
                 let answer = next.run(request).await;
                 let mut trouble = hook.lock().unwrap();
                 let mut lose = trouble.quiet;
@@ -58,6 +65,12 @@ fn start() -> Setup {
                 if lose {
                     // What is left of an answer that was cut off.
                     return "{".into_response();
+                }
+                if trouble.older && path.ends_with("/me") {
+                    return axum::Json(json!({"user": "k", "computer": "PC"})).into_response();
+                }
+                if trouble.older && path.ends_with("/transitions") {
+                    return axum::http::StatusCode::NOT_FOUND.into_response();
                 }
                 answer
             }
@@ -114,12 +127,11 @@ impl Setup {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
+        // A program that refuses without reading may be gone before this is written.
+        let written = child.stdin.take().unwrap().write_all(input.as_bytes());
+        if let Err(e) = written {
+            assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+        }
         let output = child.wait_with_output().unwrap();
         let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(
@@ -253,6 +265,34 @@ fn two_computers_share_a_part_and_an_assembly() {
     assert_eq!(s.vault().history("A.SLDASM").unwrap()[0].comment, "æ");
 }
 
+fn pc() -> Actor {
+    Actor {
+        user: "k".into(),
+        computer: "PC".into(),
+    }
+}
+
+/// Checks or finishes a file, giving what that asks for.
+fn sign(vault: &Vault, actor: &Actor, name: &str, step: &str, key: &'static str) -> FileInfo {
+    let values = [
+        (format!("{step} By"), "ab".to_owned()),
+        (format!("{step} Date"), "2026-01-02".to_owned()),
+    ];
+    let said = vault::Said {
+        comment: None,
+        values: values.into(),
+    };
+    vault
+        .transition(actor, name, vault::Which::Key(key), &said)
+        .unwrap()
+}
+
+/// What has to come before a file in work can be released.
+fn check_and_approve(vault: &Vault, actor: &Actor, name: &str) {
+    sign(vault, actor, name, "Checked", "check");
+    sign(vault, actor, name, "Approved", "approve");
+}
+
 #[test]
 fn the_working_revision_is_the_one_a_release_will_give() {
     let s = start();
@@ -267,7 +307,21 @@ fn the_working_revision_is_the_one_a_release_will_give() {
         "release",
     ] {
         let before = s.on("PC", &["status"], "P.SLDPRT")["ok"]["working_revision"].clone();
-        let after = s.on("PC", &["change-state", action], "P.SLDPRT")["ok"]["revision"].clone();
+        let after = if action == "finish-minor-edit" {
+            // It asks who checked and when, which this command has no way to give.
+            refused(
+                &s.on("PC", &["change-state", action], "P.SLDPRT"),
+                "Checked by is missing",
+            );
+            let actor = pc();
+            let done = sign(&s.vault(), &actor, "P.SLDPRT", "Checked", action);
+            json!(done.revision)
+        } else {
+            if action == "release" {
+                check_and_approve(&s.vault(), &pc(), "P.SLDPRT");
+            }
+            s.on("PC", &["change-state", action], "P.SLDPRT")["ok"]["revision"].clone()
+        };
         if action == "release" {
             assert_eq!(before, after);
         }
@@ -427,6 +481,8 @@ impl Setup {
             lose_it,
             then_quiet,
             quiet: false,
+            older: false,
+            keeps_jobs: false,
         };
     }
 
@@ -596,7 +652,9 @@ fn signing_in_saves_a_key_and_not_the_password() {
     );
     assert!(s.connected("NEW"));
     let saved = s.settings_file("NEW");
-    assert!(saved.contains("pdm_") && saved.contains("NEW-PC"));
+    // The key is there, sealed where Windows can do that.
+    assert!(saved.contains("NEW-PC"));
+    assert_eq!(saved.contains("pdm_"), !cfg!(windows));
     assert!(!saved.contains(&password) && !saved.contains("owner"));
 
     // Without a username, password or key, the sign-in stays and only the folder changes.
@@ -628,7 +686,8 @@ fn a_computer_keeps_its_name_and_check_outs_when_it_changes_to_signing_in() {
     let password = s.account();
     // As saved before computer names were kept.
     let old: Value = serde_json::from_str(&s.settings_file("PC")).unwrap();
-    let old = json!({"server": old["server"], "key": old["key"], "folder": old["folder"]});
+    let mut old = old;
+    old.as_object_mut().unwrap().remove("computer");
     fs::write(s.dir.path().join("PC.json"), old.to_string()).unwrap();
 
     refused(&s.sign_in("PC", &password, None), "key-revoke");
@@ -920,4 +979,250 @@ fn a_folder_with_files_is_only_taken_if_they_are_the_vaults() {
     fs::write(folder.join("notes.docx"), "my own").unwrap();
     refused(&connect(false), "notes.docx");
     assert!(connect(true)["ok"].is_object());
+}
+
+#[test]
+fn the_server_and_folder_can_be_saved_before_signing_in() {
+    let s = start();
+    let folder = s.dir.path().join("later");
+    let request = json!({"server": s.server, "folder": folder, "later": true});
+    let reply = s.ask("LATER", &["setup"], &request.to_string());
+    assert_eq!(reply["ok"], json!({"signed_out": true}), "{reply}");
+    assert!(folder.is_dir() && !s.connected("LATER"));
+    let password = s.account();
+    let request = json!({"username": "owner", "password": password, "keep": true});
+    let reply = s.ask("LATER", &["sign-in"], &request.to_string());
+    assert_eq!(reply["ok"]["signed_in"], true, "{reply}");
+    assert!(s.connected("LATER"));
+
+    // A new server signs out, and doesn't take over a folder with files in it.
+    let request = json!({"server": "http://127.0.0.1:1", "folder": folder, "later": true});
+    fs::write(folder.join("Mine.SLDPRT"), "mine").unwrap();
+    refused(
+        &s.ask("LATER", &["setup"], &request.to_string()),
+        "new, empty folder",
+    );
+    assert!(s.connected("LATER"));
+}
+
+#[test]
+fn a_file_is_checked_approved_and_released_through_the_workflows_own_steps() {
+    let s = with_a_part();
+    let path = s.folder("PC").join("P.SLDPRT");
+    let row = || {
+        let input = json!([path]).to_string();
+        s.ask("PC", &["overview"], &input)["ok"][0].clone()
+    };
+    let step = |name: &str| {
+        let row = row();
+        let ways = row["transitions"].as_array().unwrap();
+        ways.iter()
+            .find(|way| way["name"] == name)
+            .unwrap_or_else(|| panic!("{name}: {ways:?}"))
+            .clone()
+    };
+    let go = |way: &Value, values: Value| {
+        let request = json!({"transition": way["id"], "files": [path], "values": values,
+            "latest": true});
+        s.ask("PC", &["transition"], &request.to_string())
+    };
+
+    let check = step("Check");
+    // What is asked comes with the step, and a value left out is refused.
+    assert_eq!(check["asks"][0]["variable"], "Checked By", "{check}");
+    assert!(go(&check, json!({}))["error"].is_string());
+    let today = "2026-01-02";
+    let reply = go(&check, json!({"Checked By": "ab", "Checked Date": today}));
+    assert_eq!(reply["ok"][0]["state_name"], "Checked", "{reply}");
+
+    // What is on the screen must be what gets approved.
+    working::set_writable(&path, true).unwrap();
+    fs::write(&path, "other").unwrap();
+    let approve = step("Approve");
+    let values = json!({"Approved By": "cd", "Approved Date": today});
+    refused(&go(&approve, values.clone()), "not the latest version");
+    fs::write(&path, "one").unwrap();
+    assert!(go(&approve, values)["ok"].is_array());
+
+    let reply = go(&step("Release"), json!({}));
+    assert_eq!(reply["ok"][0]["state"], "released", "{reply}");
+}
+
+#[test]
+fn what_is_written_at_release_becomes_the_released_version() {
+    let s = with_a_part();
+    let path = s.folder("PC").join("P.SLDPRT");
+    let step = |name: &str| {
+        let input = json!([path]).to_string();
+        let row = s.ask("PC", &["overview"], &input)["ok"][0].clone();
+        let ways = row["transitions"].as_array().unwrap().clone();
+        ways.into_iter().find(|way| way["name"] == name).unwrap()["id"].clone()
+    };
+    for (name, by) in [("Check", "Checked"), ("Approve", "Approved")] {
+        let values = json!({format!("{by} By"): "ab", format!("{by} Date"): "2026-01-02"});
+        let request = json!({"transition": step(name), "files": [path], "values": values});
+        let reply = s.ask("PC", &["transition"], &request.to_string());
+        assert!(reply["ok"].is_array(), "{reply}");
+    }
+
+    let request = json!({"files": [path]});
+    let prepared = s.ask("PC", &["prepare-release"], &request.to_string())["ok"].clone();
+    let file = &prepared["files"][0];
+    assert_eq!(file["fields"]["Checked By"], "AB", "{prepared}");
+    let copy = PathBuf::from(file["copy"].as_str().unwrap());
+    fs::write(&copy, "one, approved").unwrap();
+    let release = |written: &str| {
+        let request = json!({"transition": step("Release"), "files": [path],
+            "updates": [{"name": "P.SLDPRT", "version": file["version"], "copy": copy,
+                "written": {"Checked By": written}}]});
+        s.ask("PC", &["release-with-content"], &request.to_string())
+    };
+    // Initials that aren't what the vault records are refused, and nothing changes.
+    assert!(release("ZZ")["error"].is_string());
+    assert_eq!(s.read("PC", "P.SLDPRT"), "one");
+    let reply = release("AB");
+    assert_eq!(reply["ok"], json!({"problems": []}), "{reply}");
+    assert_eq!(s.read("PC", "P.SLDPRT"), "one, approved");
+    assert!(read_only(&path));
+    let status = s.on("PC", &["status"], "P.SLDPRT");
+    assert_eq!(status["ok"]["file"]["state"], "released", "{status}");
+    assert_eq!(status["ok"]["local_version"], 2, "{status}");
+    fs::remove_dir_all(prepared["staging"].as_str().unwrap()).unwrap();
+}
+
+#[test]
+fn a_job_from_a_release_is_taken_done_and_its_export_fetched() {
+    let s = with_a_part();
+    let path = s.folder("PC").join("P.SLDPRT");
+    assert_eq!(s.ask("PC", &["jobs"], "")["ok"], json!([]));
+    // An administrator's doing, which this computer's key is not allowed.
+    let admin = Actor {
+        user: "k".into(),
+        computer: "PC".into(),
+    };
+    let mut workflow = json!(s.vault().workflow().unwrap());
+    for way in workflow["transitions"].as_array_mut().unwrap() {
+        if way["name"] == "Release" {
+            way["actions"] = json!([{"name": "STEP", "kind": "step"}]);
+        }
+    }
+    let workflow = serde_json::from_value(workflow).unwrap();
+    s.vault().set_workflow(&admin, &workflow).unwrap();
+    for (name, by) in [
+        ("Check", "Checked"),
+        ("Approve", "Approved"),
+        ("Release", ""),
+    ] {
+        let input = json!([path]).to_string();
+        let row = s.ask("PC", &["overview"], &input)["ok"][0].clone();
+        let ways = row["transitions"].as_array().unwrap().clone();
+        let id = ways.into_iter().find(|way| way["name"] == name).unwrap()["id"].clone();
+        let values = if by.is_empty() {
+            json!({})
+        } else {
+            json!({format!("{by} By"): "ab", format!("{by} Date"): "2026-01-02"})
+        };
+        let request = json!({"transition": id, "files": [path], "values": values});
+        let reply = s.ask("PC", &["transition"], &request.to_string());
+        assert!(reply["ok"].is_array(), "{reply}");
+    }
+
+    let waiting = s.ask("PC", &["jobs"], "")["ok"].clone();
+    assert_eq!(waiting[0]["names"], json!(["P.SLDPRT"]), "{waiting}");
+    let id = waiting[0]["id"].clone();
+    let taken = s.ask("PC", &["take-job"], &json!({"id": id}).to_string())["ok"].clone();
+    let file = PathBuf::from(taken["file"].as_str().unwrap());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "one", "{taken}");
+    assert!(read_only(&file));
+    let kept = s.ask("PC", &["renew-job"], &json!({"id": id}).to_string());
+    assert_eq!(kept["ok"]["state"], "running", "{kept}");
+    // Given back, it was no attempt and can be taken again.
+    let back = s.ask("PC", &["give-back-job"], &json!({"id": id}).to_string());
+    assert_eq!(
+        back["ok"],
+        json!({"given_back": true, "not_held": false}),
+        "{back}"
+    );
+    let jobs = s.vault().export_jobs(None).unwrap();
+    assert_eq!(
+        (jobs[0].state, jobs[0].attempts),
+        (vault::JobState::Waiting, 0)
+    );
+    let back = s.ask("PC", &["give-back-job"], &json!({"id": id}).to_string());
+    assert_eq!(
+        back["ok"],
+        json!({"given_back": false, "not_held": true}),
+        "{back}"
+    );
+    s.ask("PC", &["take-job"], &json!({"id": id}).to_string());
+    // An older server has no such request, and the job stays taken.
+    s.trouble.lock().unwrap().keeps_jobs = true;
+    let back = s.ask("PC", &["give-back-job"], &json!({"id": id}).to_string());
+    assert_eq!(
+        back["ok"],
+        json!({"given_back": false, "not_held": false}),
+        "{back}"
+    );
+    assert_eq!(
+        s.vault().export_jobs(None).unwrap()[0].state,
+        vault::JobState::Running
+    );
+    let folder = PathBuf::from(taken["folder"].as_str().unwrap());
+    let made = folder.join("out.step");
+    fs::write(&made, "solid").unwrap();
+    let request = json!({"id": id, "name": "P_R0.step", "path": made});
+    let done = s.ask("PC", &["finish-job"], &request.to_string());
+    assert_eq!(done["ok"]["name"], "P_R0.step", "{done}");
+    assert_eq!(s.ask("PC", &["jobs"], "")["ok"], json!([]));
+
+    // A job that stopped SOLIDWORKS is ended for good, whether it was still taken or back to
+    // waiting. One that is done is left as it is.
+    let stop = json!({"id": id, "message": "SOLIDWORKS stopped during this export."}).to_string();
+    let reply = s.ask("PC", &["stop-job"], &stop);
+    assert_eq!(reply["ok"], json!({"stopped": false}), "{reply}");
+    let number = id.as_i64().unwrap();
+    for taken_first in [true, false] {
+        let admin_again = s.vault().redo_job(number).unwrap();
+        assert_eq!(admin_again.state, vault::JobState::Waiting);
+        if taken_first {
+            s.ask("PC", &["take-job"], &json!({"id": id}).to_string());
+        }
+        let reply = s.ask("PC", &["stop-job"], &stop);
+        assert_eq!(reply["ok"], json!({"stopped": true}), "{reply}");
+        assert_eq!(s.ask("PC", &["jobs"], "")["ok"], json!([]));
+        let jobs = s.vault().export_jobs(None).unwrap();
+        assert_eq!(jobs[0].state, vault::JobState::Failed);
+        assert_eq!(jobs[0].message, "SOLIDWORKS stopped during this export.");
+    }
+
+    let exports = s.ask("PC", &["exports", "P.SLDPRT"], "")["ok"].clone();
+    let request = json!({"file": "P.SLDPRT", "id": exports[0]["id"]});
+    let saved = s.ask("PC", &["save-export"], &request.to_string())["ok"]["path"].clone();
+    let saved = PathBuf::from(saved.as_str().unwrap());
+    assert_eq!(fs::read_to_string(&saved).unwrap(), "solid");
+    fs::remove_dir_all(saved.parent().unwrap()).unwrap();
+    for file in [file, made] {
+        let _ = working::set_writable(&file, true);
+    }
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn the_add_in_is_told_whether_the_server_has_a_workflow() {
+    let s = with_a_part();
+    let path = s.folder("PC").join("P.SLDPRT");
+    let row = || s.ask("PC", &["overview"], &json!([path]).to_string())["ok"][0].clone();
+    assert_eq!(row()["workflow"], true, "{}", row());
+    assert!(row()["transitions"].is_array(), "{}", row());
+    // No ways onward while checked out, which is not the same as a server without any.
+    s.ask("PC", &["check-out", path.to_str().unwrap()], "");
+    assert_eq!(row()["workflow"], true, "{}", row());
+    assert!(row()["transitions"].is_null(), "{}", row());
+    s.ask("PC", &["undo-check-out", path.to_str().unwrap()], "");
+
+    s.trouble.lock().unwrap().older = true;
+    let old = row();
+    assert_eq!(old["workflow"], false, "{old}");
+    assert!(old["transitions"].is_null(), "{old}");
+    assert_eq!(old["in_vault"], true, "{old}");
 }

@@ -29,6 +29,7 @@ namespace PdmLite
         Helper _helper;
         Dialogs _dialogs;
         VaultActions _actions;
+        ExportRunner _exports;
 
         public bool ConnectToSW(object ThisSW, int Cookie)
         {
@@ -45,6 +46,7 @@ namespace PdmLite
                 AddPanel();
                 _sw.ActiveModelDocChangeNotify += Refresh;
                 _sw.FileCloseNotify += FileClosed;
+                _exports = new ExportRunner(_sw, _helper);
                 Refresh();
                 return true;
             }
@@ -62,6 +64,8 @@ namespace PdmLite
                 _sw.ActiveModelDocChangeNotify -= Refresh;
                 _sw.FileCloseNotify -= FileClosed;
             }
+            if (_exports != null) _exports.Dispose();
+            _exports = null;
             if (_pane != null) _pane.DeleteView();
             if (_panel != null) _panel.Dispose();
             if (_commands != null) _commands.RemoveCommandGroup2(CommandGroupId, true);
@@ -77,9 +81,7 @@ namespace PdmLite
         {
             "Check out", "CheckOut", "check-out", "Check in", "CheckIn", "check-in",
             "Undo check-out", "UndoCheckOut", "undo-check-out", "Get latest version", "GetLatest", "get-latest",
-            "Release", "Release", "release", "New revision", "NewRevision", "new-revision",
-            "Minor edit", "MinorEdit", "minor-edit", "Finish minor edit", "FinishMinorEdit", "finish-minor-edit",
-            "Retire", "Retire", "retire", "Reinstate", "Reinstate", "reinstate",
+            "Change state", "ChangeState", "change-state",
             "Rename or move", "RenameOrMove", "rename",
             "Open from vault", "OpenFromVault", "open", "Show in File Explorer", "ShowInExplorer", "show",
             "Refresh", "RefreshPanel", "refresh", "Settings", "Settings", "settings"
@@ -118,7 +120,8 @@ namespace PdmLite
                 tab = _commands.AddCommandTab(type, "PDMLite");
                 if (tab == null) continue; // The menu has everything too.
                 AddButtons(group, places, tab, true, "check-out", "check-in", "undo-check-out", "get-latest");
-                AddButtons(group, places, tab, true, "release", "new-revision", "minor-edit", "finish-minor-edit");
+                // One button, because the workflow says what the changes are called and which are possible.
+                AddButtons(group, places, tab, true, "change-state");
                 AddButtons(group, places, tab, false, "open", "rename", "show");
             }
         }
@@ -195,10 +198,17 @@ namespace PdmLite
         {
             Cursor.Current = Cursors.WaitCursor;
             try { action(); }
-            catch (VaultException ex) { _dialogs.Tell(ex.Message); }
+            catch (VaultException ex) { Failed(ex); }
             catch (Exception ex) { _dialogs.Tell("Something went wrong inside PDMLite.\n\n" + ex); }
             Cursor.Current = Cursors.Default;
             Refresh();
+        }
+
+        void Failed(VaultException failure)
+        {
+            if (!failure.SignedOut) { _dialogs.Tell(failure.Message); return; }
+            try { if (_dialogs.Confirm(Helper.SignInOffer)) _helper.OpenSignIn(); }
+            catch (VaultException ex) { _dialogs.Tell(ex.Message); }
         }
 
         /// <summary>A command from the panel or the toolbar, for the given files.</summary>
@@ -228,12 +238,7 @@ namespace PdmLite
         public void CheckIn() { Command("check-in"); }
         public void UndoCheckOut() { Command("undo-check-out"); }
         public void GetLatest() { Command("get-latest"); }
-        public void Release() { Command("release"); }
-        public void NewRevision() { Command("new-revision"); }
-        public void MinorEdit() { Command("minor-edit"); }
-        public void FinishMinorEdit() { Command("finish-minor-edit"); }
-        public void Retire() { Command("retire"); }
-        public void Reinstate() { Command("reinstate"); }
+        public void ChangeState() { Command("change-state"); }
         public void RenameOrMove() { Command("rename"); }
         public void OpenFromVault() { Command("open"); }
         public void ShowInExplorer() { Command("show"); }
@@ -243,12 +248,7 @@ namespace PdmLite
         public int CanCheckIn() { return Can("check-in"); }
         public int CanUndoCheckOut() { return Can("undo-check-out"); }
         public int CanGetLatest() { return Can("get-latest"); }
-        public int CanRelease() { return Can("release"); }
-        public int CanNewRevision() { return Can("new-revision"); }
-        public int CanMinorEdit() { return Can("minor-edit"); }
-        public int CanFinishMinorEdit() { return Can("finish-minor-edit"); }
-        public int CanRetire() { return Can("retire"); }
-        public int CanReinstate() { return Can("reinstate"); }
+        public int CanChangeState() { return Can("change-state"); }
         public int CanRenameOrMove() { return Can("rename"); }
         public int CanShowInExplorer() { return _panel == null || _panel.Selected().Count > 0 ? 1 : 0; }
     }

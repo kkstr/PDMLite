@@ -72,6 +72,8 @@ fn upload(client: &Client, megabytes: usize) -> anyhow::Result<Version> {
     let file = dir.path().join("P.SLDPRT");
     fs::write(&file, vec![7; megabytes * 1024 * 1024]).unwrap();
     let header = UploadHeader {
+        configurations: None,
+        active_configuration: None,
         checksum: "0".repeat(64),
         comment: "",
         references: Vec::new(),

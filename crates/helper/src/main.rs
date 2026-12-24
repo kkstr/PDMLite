@@ -13,9 +13,10 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use vault::{FileInfo, Move, Relocation, State, Update, UsedVersion, Version};
+use vault::{ActionKind, FileInfo, Job, JobState, Move, Relocation, State, Update, Version};
 use working::Source;
 
+use pdm_helper::api::{self, Refused};
 use pdm_helper::client::{Client, UploadHeader, unsure};
 use pdm_helper::settings::{self, Settings};
 
@@ -40,6 +41,16 @@ enum Command {
     Setup,
     /// Show the server and vault folder in use
     Settings,
+    /// Say who is signed in on this computer, and with what rights
+    Session,
+    /// Sign in to the vault that is set up: {username, password, keep} as JSON on standard input
+    SignIn,
+    /// Sign out. {confirmed} on standard input: without it, nothing happens, and what is
+    /// checked out here is listed, so that it can be asked first
+    SignOut,
+    /// Ask the server something for the administration window: {method, path, body} as JSON on
+    /// standard input
+    Api,
     /// Say how a local file stands against the vault
     Status { file: PathBuf },
     /// Say briefly how many local files stand. A JSON list of paths comes on standard input
@@ -70,6 +81,32 @@ enum Command {
     PrepareRelocation,
     /// Rename and move, with those changed copies, given as JSON on standard input
     Relocate,
+    /// Change the state of files. {transition, files, values?, comment?, latest?} on standard input.
+    Transition,
+    /// Fresh copies of the files about to be released. {files} on standard input.
+    PrepareRelease,
+    /// Release with what was written into those copies. On standard input.
+    ReleaseWithContent,
+    /// The waiting jobs, each with the names of the files it needs.
+    Jobs,
+    /// Take a job and get its files. {id} on standard input.
+    TakeJob,
+    /// Keep a job that takes long. {id} on standard input.
+    RenewJob,
+    /// Put a job back that can't be started now, so that it was no attempt. {id} on standard
+    /// input.
+    GiveBackJob,
+    /// Store what a job made. {id, name, path} on standard input.
+    FinishJob,
+    /// End a job as failed for good, so that only a person starts it again. {id, message} on
+    /// standard input.
+    StopJob,
+    /// Say why a job made nothing. {id, skipped, message} on standard input.
+    EndJob,
+    /// What has been made from a file, newest first.
+    Exports { name: String },
+    /// Get an export. {file, id, to?} on standard input.
+    SaveExport,
 }
 
 #[derive(Deserialize)]
@@ -90,6 +127,29 @@ struct SetupRequest {
     /// server address then also leads to the same vault as before.
     #[serde(default)]
     same_vault: bool,
+    /// Saves the server and folder without signing in, if there is no sign-in to keep.
+    #[serde(default)]
+    later: bool,
+    /// Left out, it stays as it was.
+    add_new_files: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignInRequest {
+    username: String,
+    password: String,
+    #[serde(default)]
+    keep: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignOutRequest {
+    #[serde(default)]
+    confirmed: bool,
+    /// Changes the setting of the same name before signing out.
+    clear_copies: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -114,6 +174,82 @@ struct ChangedUser {
 /// What the add-in read from the open file.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct TransitionRequest {
+    transition: i64,
+    /// The local files to move.
+    files: Vec<PathBuf>,
+    #[serde(default)]
+    values: BTreeMap<String, String>,
+    #[serde(default)]
+    comment: String,
+    /// Set when what is on the screen is what gets approved or released, so it must be the
+    /// latest.
+    #[serde(default)]
+    latest: bool,
+}
+
+#[derive(Deserialize)]
+struct PrepareRequest {
+    files: Vec<PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct WrittenRequest {
+    transition: i64,
+    files: Vec<PathBuf>,
+    #[serde(default)]
+    values: BTreeMap<String, String>,
+    #[serde(default)]
+    comment: String,
+    updates: Vec<Written>,
+}
+
+/// A copy that something has been written into.
+#[derive(Deserialize)]
+struct Written {
+    name: String,
+    version: u32,
+    copy: PathBuf,
+    /// {variable: value}, as it was put into the file.
+    #[serde(default)]
+    written: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct JobRequest {
+    id: i64,
+}
+
+#[derive(Deserialize)]
+struct FinishRequest {
+    id: i64,
+    name: String,
+    path: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct EndRequest {
+    id: i64,
+    /// Nothing to make from this file, as opposed to something going wrong.
+    #[serde(default)]
+    skipped: bool,
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct StopRequest {
+    id: i64,
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct SaveRequest {
+    file: String,
+    id: i64,
+    to: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
 struct CheckInRequest {
     file: PathBuf,
     comment: String,
@@ -122,6 +258,9 @@ struct CheckInRequest {
     /// This is the second version of a file added from there a moment ago.
     #[serde(default)]
     just_added: bool,
+    /// {configuration: {variable: value}}, as SOLIDWORKS has them.
+    configurations: Option<Value>,
+    active_configuration: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -129,12 +268,28 @@ struct CheckInRequest {
 struct LocalReference {
     file: PathBuf,
     quantity: u32,
+    /// Which of its configurations is used.
+    configuration: Option<String>,
 }
 
 fn main() -> ExitCode {
     let (answer, code) = match run(Cli::parse()) {
         Ok(answer) => (json!({ "ok": answer }), ExitCode::SUCCESS),
-        Err(e) => (json!({ "error": format!("{e:#}") }), ExitCode::FAILURE),
+        Err(e) => {
+            let mut answer = json!({ "error": format!("{e:#}") });
+            if let Some(refused) = e.downcast_ref::<Refused>() {
+                if let Some(status) = refused.status {
+                    answer["status"] = json!(status);
+                }
+                if refused.signed_out {
+                    answer["signed_out"] = json!(true);
+                }
+                if refused.older {
+                    answer["older"] = json!(true);
+                }
+            }
+            (answer, ExitCode::FAILURE)
+        }
     };
     println!("{answer}");
     code
@@ -146,12 +301,46 @@ fn run(cli: Cli) -> Result<Value> {
         return setup(&path);
     }
 
-    let settings = Settings::load(&path)?;
+    if let Command::Session = cli.command {
+        return Ok(api::session(Settings::load(&path).ok().as_ref()));
+    }
+
+    match cli.command {
+        Command::SignIn => return sign_in(&path),
+        Command::SignOut => return sign_out(&path),
+        _ => {}
+    }
+
+    let settings = Settings::load(&path).map_err(|e| Refused {
+        message: format!("{e:#}"),
+        signed_out: true,
+        ..Refused::default()
+    })?;
+    if settings.key.is_empty() && !matches!(cli.command, Command::Settings) {
+        return Err(Refused {
+            message: "you are signed out of the vault".into(),
+            signed_out: true,
+            ..Refused::default()
+        }
+        .into());
+    }
     let client = Client::new(&settings.server, &settings.key);
     match cli.command {
-        Command::Setup => unreachable!("handled above"),
+        Command::Setup | Command::Session | Command::SignIn | Command::SignOut => {
+            unreachable!("handled above")
+        }
+        Command::Api => {
+            // In fixed words, because what the parser says can quote a password in the body.
+            let request = serde_json::from_str(&input()?)
+                .map_err(|_| anyhow::anyhow!("the request made no sense"))?;
+            api::api(&client, &request)
+        }
         // Never the key: nothing needs it back.
-        Command::Settings => Ok(json!({ "server": settings.server, "folder": settings.folder })),
+        Command::Settings => Ok(json!({
+            "server": settings.server,
+            "folder": settings.folder,
+            "add_new_files": settings.add_new_files,
+        })),
         Command::Status { file } => status(&client, &settings, &file),
         Command::Overview => overview(&client, &settings, &from_input::<Vec<PathBuf>>()?),
         Command::Details { name } => details(&client, &name),
@@ -190,6 +379,22 @@ fn run(cli: Cli) -> Result<Value> {
             }
             Ok(json!(client.act::<FileInfo>(name, &action)?))
         }
+        Command::Transition => transition(&client, &settings, from_input()?),
+        Command::PrepareRelease => prepare_release(&client, &settings, &from_input()?),
+        Command::ReleaseWithContent => release_with_content(&client, &settings, from_input()?),
+        Command::Jobs => jobs(&client),
+        Command::TakeJob => take_job(&client, from_input::<JobRequest>()?.id),
+        Command::RenewJob => Ok(json!(client.job(
+            from_input::<JobRequest>()?.id,
+            "renew",
+            None
+        )?)),
+        Command::GiveBackJob => give_back_job(&client, from_input::<JobRequest>()?.id),
+        Command::FinishJob => finish_job(&client, from_input()?),
+        Command::EndJob => end_job(&client, from_input()?),
+        Command::StopJob => stop_job(&client, from_input()?),
+        Command::Exports { name } => Ok(json!(client.exports(&name)?)),
+        Command::SaveExport => save_export(&client, from_input()?),
         Command::Open { name } => open(&client, &settings, &name),
         Command::Relocation { name } => relocation(&client, &settings, &name),
         Command::PrepareRelocation => prepare_relocation(&client, &settings, &from_input()?),
@@ -208,6 +413,11 @@ fn setup(path: &Path) -> Result<Value> {
     }
     let server = |address: &str| address.trim_end_matches('/').to_owned();
     let current = Settings::load(path).ok();
+    let clear_copies = current.as_ref().is_none_or(|old| old.clear_copies);
+    let keep = current.as_ref().is_none_or(|old| old.keep);
+    let add_new_files = request
+        .add_new_files
+        .unwrap_or_else(|| current.as_ref().is_none_or(|old| old.add_new_files));
     let moved = current
         .as_ref()
         .is_some_and(|old| server(&old.server) != server(&request.server));
@@ -232,12 +442,27 @@ fn setup(path: &Path) -> Result<Value> {
         key,
         folder: request.folder.clone(),
         computer: Some(computer),
+        keep,
+        clear_copies,
+        add_new_files,
     };
     let save = |new: &Settings| {
         fs::create_dir_all(&new.folder)
             .with_context(|| format!("creating {}", new.folder.display()))?;
         new.save(path)
     };
+
+    // The server and the folder alone, to sign in afterwards.
+    let signed_in = old.as_ref().is_some_and(|old| !old.key.is_empty());
+    if request.later && request.key.is_empty() && !signed_in {
+        if look && !request.same_vault {
+            check_new_folder(None, &request.folder)?;
+        }
+        let computer = known_computer
+            .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
+        save(&settings(String::new(), computer))?;
+        return Ok(json!({ "signed_out": true }));
+    }
 
     if request.username.is_empty() && request.password.is_empty() {
         let key = if request.key.is_empty() {
@@ -303,6 +528,123 @@ fn setup(path: &Path) -> Result<Value> {
     Ok(json!({ "user": signed.user, "computer": signed.computer }))
 }
 
+/// Signs in to the vault that the settings name. The folder and server stay as they are.
+fn sign_in(path: &Path) -> Result<Value> {
+    // In fixed words, because what the parser says can quote the password.
+    let request: SignInRequest = serde_json::from_str(&input()?)
+        .map_err(|_| anyhow::anyhow!("the request made no sense"))?;
+    let mut settings = Settings::load(path)?;
+    if request.username.is_empty() || request.password.is_empty() {
+        bail!("type both the username and the password");
+    }
+    let computer = settings
+        .computer
+        .clone()
+        .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
+    let signed = Client::new(&settings.server, "").sign_in(
+        &request.username,
+        &request.password,
+        &computer,
+    )?;
+    settings.key = signed.key;
+    settings.computer = Some(signed.computer);
+    settings.keep = request.keep;
+    // Anything not yet cleared away is wanted again.
+    let _ = fs::remove_file(clear_request(path));
+    settings.save(path)?;
+    // Using the new key ends the one it replaces.
+    let _ = Client::new(&settings.server, &settings.key).me();
+    Ok(api::session(Some(&settings)))
+}
+
+/// Forgets the key. What the password then keeps from others: nothing new is downloaded, and
+/// unchanged copies are taken off the disk again. Work in progress is never touched.
+fn sign_out(path: &Path) -> Result<Value> {
+    let request: SignOutRequest = from_input()?;
+    let mut settings = Settings::load(path)?;
+    if let Some(clear) = request.clear_copies {
+        settings.clear_copies = clear;
+        settings.save(path)?;
+    }
+    if settings.key.is_empty() {
+        return Ok(json!({ "signed_out": true, "held": [], "clearing": false }));
+    }
+    let client = Client::new(&settings.server, &settings.key);
+    // Which files are checked out here, and what they use: all of that stays on the computer.
+    let needed = client.me().and_then(|me| needed_here(&client, &me));
+    let (held, keep) = match needed {
+        Ok(found) => (found.0, Some(found.1)),
+        // Without the server there is no telling what may be cleared, so nothing is.
+        Err(_) => (Vec::new(), None),
+    };
+    if !request.confirmed {
+        return Ok(json!({ "signed_out": false, "held": held }));
+    }
+    // Windows lets only the program that serves the folder empty its files, so it is told which
+    // ones to keep, and does the rest when it sees that nobody is signed in.
+    let clearing = keep.is_some() && settings.clear_copies;
+    if let Some(keep) = &keep
+        && clearing
+    {
+        let request = clear_request(path);
+        fs::write(&request, serde_json::to_vec(keep)?)
+            .with_context(|| format!("writing {}", request.display()))?;
+    }
+    // Signed out here also when the server can't be told.
+    let told = client.sign_out().is_ok();
+    settings.key = String::new();
+    settings.keep = true;
+    settings.save(path)?;
+    Ok(json!({
+        "signed_out": true,
+        "held": held,
+        "clearing": clearing,
+        "server_told": told,
+        "cleared_nothing_because_unreachable": keep.is_none() && settings.clear_copies,
+    }))
+}
+
+fn clear_request(settings: &Path) -> PathBuf {
+    settings.with_extension("clear")
+}
+
+/// The names of the files checked out to this user on this computer, and those together with all
+/// they use, at any depth, in lower case.
+fn needed_here(client: &Client, me: &vault::Actor) -> Result<(Vec<String>, HashSet<String>)> {
+    let mut waiting = VecDeque::new();
+    let mut held = Vec::new();
+    for file in client.files()? {
+        if file
+            .checkout
+            .as_ref()
+            .is_some_and(|c| c.computer == me.computer && c.user == me.user)
+        {
+            held.push(file.name.clone());
+            // Every version, because the local one need not be the latest.
+            for version in client.history(&file.name)? {
+                waiting.push_back((file.name.clone(), version.number));
+            }
+        }
+    }
+    let mut keep: HashSet<String> = held.iter().map(|name| name.to_lowercase()).collect();
+    let mut seen = HashSet::new();
+    while let Some((name, version)) = waiting.pop_front() {
+        if !seen.insert((name.to_lowercase(), version)) {
+            continue;
+        }
+        for used in client.references(&name, version)? {
+            // Under the name it has now, and the one it was referred to by.
+            keep.insert(used.name.to_lowercase());
+            if let Some(file) = client.file(&used.name)? {
+                keep.insert(file.name.to_lowercase());
+                keep.extend(file.former_names.iter().map(|name| name.to_lowercase()));
+            }
+            waiting.push_back((used.name, used.version));
+        }
+    }
+    Ok((held, keep))
+}
+
 /// The files of one vault must not be taken for another's. Listed files of the old vault would
 /// stay behind and never open, and downloaded ones would look like changes to the new one's.
 fn check_new_folder(old: Option<&Settings>, folder: &Path) -> Result<()> {
@@ -328,10 +670,8 @@ fn check_belongs(client: &Client, computer: &str, folder: &Path) -> Result<()> {
         return Ok(());
     }
     let place = Settings {
-        server: String::new(),
-        key: String::new(),
         folder: folder.to_owned(),
-        computer: None,
+        ..Settings::default()
     };
     let files: HashMap<String, FileInfo> = client
         .files()?
@@ -428,9 +768,16 @@ fn latest(client: &Client, name: &str) -> Result<Version> {
     newest.with_context(|| format!("{name} has no versions"))
 }
 
+/// A check-out belongs to the user and the computer: another user signed in here can't take over.
+fn mine(file: &FileInfo, me: &vault::Actor) -> bool {
+    file.checkout
+        .as_ref()
+        .is_some_and(|c| c.computer == me.computer && c.user == me.user)
+}
+
 fn held_here(client: &Client, file: &FileInfo) -> Result<bool> {
     Ok(match &file.checkout {
-        Some(checkout) => checkout.computer == client.me()?.computer,
+        Some(_) => mine(file, &client.me()?),
         None => false,
     })
 }
@@ -497,7 +844,9 @@ fn in_its_place(client: &Client, settings: &Settings, path: &Path) -> Result<()>
 
 /// One row for each path, in the same order.
 fn overview(client: &Client, settings: &Settings, paths: &[PathBuf]) -> Result<Value> {
-    let me = client.me()?.computer;
+    let me = client.me()?;
+    // An older server's files look the same, so the add-in has to be told which it is dealing with.
+    let workflow = api::knows_users(&client.request("GET", "/me", None)?.1);
     // One request for all, because an assembly can use hundreds of files.
     let files: HashMap<String, FileInfo> = client
         .files()?
@@ -510,6 +859,8 @@ fn overview(client: &Client, settings: &Settings, paths: &[PathBuf]) -> Result<V
                 .map(move |name| (name.to_lowercase(), file.clone()))
         })
         .collect();
+    // The same for every file in one state, so asked once for each.
+    let mut ways = HashMap::<String, Option<Value>>::new();
     let mut rows = Vec::new();
     for path in paths {
         let missing = !path.try_exists().unwrap_or(false);
@@ -522,10 +873,21 @@ fn overview(client: &Client, settings: &Settings, paths: &[PathBuf]) -> Result<V
         } else {
             local_version(client, &file.name, path)?
         };
+        let transitions = if !workflow || file.checkout.is_some() || file.deleted {
+            None
+        } else if let Some(known) = ways.get(&file.state_key) {
+            known.clone()
+        } else {
+            let asked = client.transitions(&file.name)?;
+            ways.insert(file.state_key.clone(), asked.clone());
+            asked
+        };
         rows.push(json!({
+            "transitions": transitions,
+            "workflow": workflow,
             "in_vault": true,
             "missing": missing,
-            "held_here": file.checkout.as_ref().is_some_and(|c| c.computer == me),
+            "held_here": mine(file, &me),
             "local_version": local,
             "expected": elsewhere(settings, file, path),
             "file": file,
@@ -550,6 +912,7 @@ fn details(client: &Client, name: &str) -> Result<Value> {
         "card": client.card(name, file.latest_version)?,
         "versions": client.history(name)?,
         "where_used": client.where_used(name, file.latest_version)?,
+        "exports": client.exports(name)?,
     }))
 }
 
@@ -627,11 +990,15 @@ fn check_in(client: &Client, settings: &Settings, request: &CheckInRequest) -> R
         } else if !used.file.try_exists()? {
             problems.push(format!("{} is missing", used.file.display()));
         } else if let Some(version) = working::matching_version(client, used_name, &used.file)? {
-            references.push(UsedVersion {
-                name: used_name.to_owned(),
-                version: version.number,
-                quantity: used.quantity,
+            let mut reference = json!({
+                "name": used_name,
+                "version": version.number,
+                "quantity": used.quantity,
             });
+            if let Some(configuration) = &used.configuration {
+                reference["configuration"] = json!(configuration);
+            }
+            references.push(reference);
         } else {
             problems.push(format!("{used_name} has changes that are not checked in"));
         }
@@ -646,6 +1013,8 @@ fn check_in(client: &Client, settings: &Settings, request: &CheckInRequest) -> R
         comment: &request.comment,
         references,
         card: &request.card,
+        configurations: request.configurations.as_ref(),
+        active_configuration: request.active_configuration.as_deref(),
     };
     let version = client.upload(name, action, &header, &request.file)?;
     // Stored safely by now, so trouble with anything else is not a failure.
@@ -671,10 +1040,295 @@ fn check_in(client: &Client, settings: &Settings, request: &CheckInRequest) -> R
     }))
 }
 
+fn transition(client: &Client, settings: &Settings, request: TransitionRequest) -> Result<Value> {
+    let mut names = Vec::new();
+    for path in &request.files {
+        let name = file_name(path)?;
+        in_its_place(client, settings, path)?;
+        // One that isn't on this computer can't differ from what is looked at.
+        if request.latest
+            && path.try_exists()?
+            && local_version(client, name, path)? != Some(latest(client, name)?.number)
+        {
+            bail!("this copy of {name} is not the latest version in the vault");
+        }
+        names.push(name.to_owned());
+    }
+    let moved = client.transition(&json!({
+        "transition": request.transition,
+        "files": names,
+        "values": request.values,
+        "comment": request.comment,
+    }))?;
+    Ok(json!(moved))
+}
+
+/// Fresh copies of the latest versions, to write the approval into. Never the local files, which
+/// may differ. Each has a folder of its own, so that SOLIDWORKS takes none of them for another's
+/// part.
+fn prepare_release(
+    client: &Client,
+    settings: &Settings,
+    request: &PrepareRequest,
+) -> Result<Value> {
+    let staging = tempfile::Builder::new()
+        .prefix("pdmlite-release-")
+        .tempdir()?;
+    let mut files = Vec::new();
+    for (place, path) in request.files.iter().enumerate() {
+        let name = file_name(path)?;
+        in_its_place(client, settings, path)?;
+        let file = client
+            .file(name)?
+            .with_context(|| format!("{name} is not in the vault"))?;
+        let version = latest(client, name)?;
+        // What is looked at is what gets approved.
+        if path.try_exists()? && local_version(client, name, path)? != Some(version.number) {
+            bail!("this copy of {name} is not the latest version in the vault");
+        }
+        let folder = staging.path().join(place.to_string());
+        let copy = working::place(client, name, &version, &folder, true)?;
+        files.push(json!({
+            "name": name,
+            "version": version.number,
+            "copy": copy,
+            "path": path,
+            "folder": file.folder,
+            "revision": file.revision,
+            "next_revision": file.next_revision,
+            "fields": client.card(name, version.number)?.fields,
+        }));
+    }
+    // The add-in removes it once it is done with it.
+    Ok(json!({ "staging": staging.keep(), "files": files }))
+}
+
+fn release_with_content(
+    client: &Client,
+    settings: &Settings,
+    request: WrittenRequest,
+) -> Result<Value> {
+    let mut names = Vec::new();
+    for path in &request.files {
+        names.push(file_name(path)?.to_owned());
+    }
+    let mut updates = Vec::new();
+    for update in &request.updates {
+        let content = fs::File::open(&update.copy)
+            .with_context(|| format!("opening {}", update.copy.display()))?;
+        let (checksum, size) = vault::Checksum::of(content)?;
+        updates.push(json!({
+            "name": update.name,
+            "version": update.version,
+            "checksum": checksum,
+            "size": size,
+            "written": update.written,
+        }));
+    }
+    let change = json!({
+        "transition": request.transition,
+        "files": names,
+        "values": request.values,
+        "comment": request.comment,
+        "updates": updates,
+    });
+    let copies: Vec<PathBuf> = request.updates.into_iter().map(|u| u.copy).collect();
+    client.transition_with_content(&change, &copies)?;
+
+    // The vault is right by now, so trouble with local copies is not a failure.
+    let mut problems = Vec::new();
+    for name in &names {
+        if let Err(e) = refresh(client, settings, name) {
+            problems.push(format!("{name}: {e:#}"));
+        }
+    }
+    Ok(json!({ "problems": problems }))
+}
+
+/// The names a job needs: its file and everything that version uses, at the versions it used
+/// them. A name used at two versions comes once, as the nearer of the two.
+fn job_files(client: &Client, job: &Job) -> Result<Vec<(String, u32)>> {
+    let mut wanted = vec![(job.file.clone(), job.version)];
+    let mut seen = HashSet::from([job.file.to_lowercase()]);
+    let mut next = 0;
+    while next < wanted.len() {
+        let (name, version) = wanted[next].clone();
+        next += 1;
+        // It is joined to a folder, so the server is not taken at its word.
+        vault::check_name(&name)?;
+        for used in client.references(&name, version)? {
+            if seen.insert(used.name.to_lowercase()) {
+                wanted.push((used.name, used.version));
+            }
+        }
+    }
+    Ok(wanted)
+}
+
+/// The jobs that are waiting, oldest first, each with the names it needs, so that one whose names
+/// are open in SOLIDWORKS can be left for later.
+fn jobs(client: &Client) -> Result<Value> {
+    let mut waiting = Vec::new();
+    for job in client.jobs()? {
+        if job.state != JobState::Waiting {
+            continue;
+        }
+        let names: Vec<String> = job_files(client, &job)?.into_iter().map(|f| f.0).collect();
+        let mut row = json!(job);
+        row["names"] = json!(names);
+        waiting.push(row);
+    }
+    Ok(json!(waiting))
+}
+
+/// Takes a job, and puts what it works on into a folder of its own, read-only.
+fn take_job(client: &Client, id: i64) -> Result<Value> {
+    let job = client.job(id, "take", None)?;
+    let prepared = prepare_job(client, &job);
+    if let Err(e) = &prepared {
+        // So that it doesn't stay taken for as long as the lease lasts.
+        let _ = client.job(id, "failed", Some(&format!("{e:#}")));
+    }
+    prepared
+}
+
+fn prepare_job(client: &Client, job: &Job) -> Result<Value> {
+    let staging = tempfile::Builder::new().prefix("pdmlite-job-").tempdir()?;
+    for (name, number) in job_files(client, job)? {
+        let version = version_of(client, &name, number)?;
+        working::place(client, &name, &version, staging.path(), false)?;
+    }
+    let mut answer = json!({
+        "job": job,
+        "file": staging.path().join(&job.file),
+        "part_number": client.card(&job.file, job.version)?.part_number,
+    });
+    let options = &job.action.options;
+    if job.action.kind == ActionKind::Macro {
+        let name = options
+            .get("file")
+            .and_then(Value::as_str)
+            .context("the action names no macro")?;
+        vault::check_name(name)?;
+        let number = options
+            .get("version")
+            .and_then(Value::as_u64)
+            .context("the action names no version")?;
+        let version = version_of(client, name, u32::try_from(number)?)?;
+        // Only the very file that the administrator named is run.
+        if options.get("checksum").and_then(Value::as_str)
+            != Some(version.checksum.to_string().as_str())
+        {
+            bail!("{name} is not the macro that the action was set up with");
+        }
+        // In a folder of its own, so that it can't be taken for something the job made.
+        let folder = staging.path().join("macro");
+        answer["macro"] = json!(working::place(client, name, &version, &folder, false)?);
+    }
+    // The add-in removes it once it is done with it.
+    answer["folder"] = json!(staging.keep());
+    Ok(answer)
+}
+
+fn version_of(client: &Client, name: &str, number: u32) -> Result<Version> {
+    client
+        .history(name)?
+        .into_iter()
+        .find(|version| version.number == number)
+        .with_context(|| format!("{name} has no version {number}"))
+}
+
+/// `given_back` is false from a server that can't take a job back, which the add-in then holds on
+/// to. `not_held` says that it isn't this computer's any more, so there is nothing to hold.
+fn give_back_job(client: &Client, id: i64) -> Result<Value> {
+    let (status, reply) = client.request("POST", &format!("/jobs/{id}/give-back"), None)?;
+    match status {
+        200 => Ok(json!({ "given_back": true, "not_held": false })),
+        404 | 405 => Ok(json!({ "given_back": false, "not_held": false })),
+        409 => Ok(json!({ "given_back": false, "not_held": true })),
+        _ => bail!(
+            "{}",
+            reply["error"].as_str().map_or_else(
+                || format!("the server answered with status {status}"),
+                Into::into
+            )
+        ),
+    }
+}
+
+fn finish_job(client: &Client, request: FinishRequest) -> Result<Value> {
+    Ok(json!(client.finish_job(
+        request.id,
+        &request.name,
+        &request.path
+    )?))
+}
+
+fn end_job(client: &Client, request: EndRequest) -> Result<Value> {
+    let what = if request.skipped { "skipped" } else { "failed" };
+    Ok(json!(client.job(
+        request.id,
+        what,
+        Some(&request.message)
+    )?))
+}
+
+/// For a job that must not be tried again by itself. The server gives a failed job another go, so
+/// it is failed until it says so no more, without fetching or running anything. One that another
+/// computer is doing by now is left to it.
+fn stop_job(client: &Client, request: StopRequest) -> Result<Value> {
+    let me = client.me()?;
+    loop {
+        let Some(job) = client.jobs()?.into_iter().find(|job| job.id == request.id) else {
+            return Ok(json!({ "stopped": false }));
+        };
+        match job.state {
+            JobState::Waiting => {
+                client.job(job.id, "take", None)?;
+            }
+            JobState::Running if job.computer.as_deref() == Some(me.computer.as_str()) => {}
+            state => return Ok(json!({ "stopped": state == JobState::Failed })),
+        }
+        client.job(job.id, "failed", Some(&request.message))?;
+    }
+}
+
+/// Writes an export where the user wants it, or under its own name in a new folder in Temp.
+fn save_export(client: &Client, request: SaveRequest) -> Result<Value> {
+    let exports = client.exports(&request.file)?;
+    let export = exports
+        .iter()
+        .find(|export| export.id == request.id)
+        .context("there is no such export")?;
+    let to = match request.to {
+        Some(to) => to,
+        None => {
+            vault::check_name(&export.name)?;
+            tempfile::Builder::new()
+                .prefix("pdmlite-export-")
+                .tempdir()?
+                .keep()
+                .join(&export.name)
+        }
+    };
+    let folder = to.parent().context("no folder to save it in")?;
+    let mut temp = tempfile::NamedTempFile::new_in(folder)?;
+    client.download_export(export.id, &mut temp)?;
+    if working::checksum(temp.path())? != export.checksum {
+        bail!(
+            "{} arrived damaged. Nothing was written, so try again",
+            export.name
+        );
+    }
+    temp.persist(&to)
+        .with_context(|| format!("writing {}", to.display()))?;
+    Ok(json!({ "path": to }))
+}
+
 /// Gets the latest version of everything, not the versions once recorded, because this is for
 /// carrying on with work. Local files that are checked out here are left alone.
 fn open(client: &Client, settings: &Settings, name: &str) -> Result<Value> {
-    let me = client.me()?.computer;
+    let me = client.me()?;
     let mut waiting = VecDeque::from([name.to_owned()]);
     let mut seen = HashSet::new();
     let mut wanted = Vec::new();
@@ -689,10 +1343,14 @@ fn open(client: &Client, settings: &Settings, name: &str) -> Result<Value> {
         waiting.extend(used.into_iter().map(|used| used.name));
         let folder = settings.place_for(&file.folder);
         let path = folder.join(&file.name);
-        let held = file.checkout.as_ref().is_some_and(|c| c.computer == me);
+        // Whoever holds it on this computer, the copy with their work stays.
+        let held = file
+            .checkout
+            .as_ref()
+            .is_some_and(|c| c.computer == me.computer);
         if !(held && path.try_exists()?) {
             let version = latest(client, &file.name)?;
-            wanted.push((file.name.clone(), version, folder, held));
+            wanted.push((file.name.clone(), version, folder, mine(&file, &me)));
         }
     }
     // All checked before any is written, so a refusal doesn't leave a mixture of versions.

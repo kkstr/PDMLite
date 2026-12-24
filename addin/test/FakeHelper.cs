@@ -34,12 +34,15 @@ static class FakeHelper
                     int i = kind;
                     rows.Add(kind == 4 ? (object)new { in_vault = false } : new
                     {
-                        in_vault = true, missing = false, held_here = kind == 0, local_version = kind == 2 ? 1 : 3,
+                        in_vault = true, workflow = true, missing = false, held_here = kind == 0, local_version = kind == 2 ? 1 : 3,
                         file = File(name, kind == 3 ? "released" : "in_work", 3, "Projects/Bracket", "P-0000" + (i + 1),
                             kind == 0 ? mine : kind == 1 ? other : null),
                     });
                 }
                 answer = rows;
+                break;
+            case "session":
+                answer = new { signed_in = true, initials = "tt" };
                 break;
             case "details":
                 answer = new
@@ -57,6 +60,7 @@ static class FakeHelper
                         new { number = 1, at = "2026-01-04T17:39:00Z", user = "tester", comment = "First version" },
                     },
                     where_used = new object[] { new { name = "Workbench frame.SLDASM", version = 2, quantity = 4 } },
+                    exports = new object[] { new { id = 1, file = "Bracket left.SLDPRT", name = "Bracket left_R0.step", action_name = "STEP", revision = 0, at = "2026-01-05T09:00:00Z" } },
                 };
                 break;
             case "search":
@@ -68,8 +72,11 @@ static class FakeHelper
                     File("Workbench frame.SLDDRW", "released", 4, "Projects/Workbench", null, null),
                 };
                 break;
+            case "sign-out":
+                answer = new { signed_out = false, held = new[] { "Bracket left.SLDPRT", "Workbench frame.SLDASM" } };
+                break;
             case "settings":
-                answer = new { server = "http://vault.example:7300", folder = @"C:\PDMLite vault" };
+                answer = new { server = "http://vault.example:7300", folder = @"C:\PDMLite vault", add_new_files = true };
                 break;
         }
         Console.Write(json.Serialize(new { ok = answer }));

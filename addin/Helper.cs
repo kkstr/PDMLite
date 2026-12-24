@@ -12,6 +12,10 @@ namespace PdmLite
     public class VaultException : Exception
     {
         public VaultException(string message) : base(message) { }
+        /// <summary>Nothing was done because nobody is signed in.</summary>
+        public bool SignedOut;
+        /// <summary>The server is from before what was asked of it.</summary>
+        public bool Older;
     }
 
     /// <summary>One JSON object from the helper.</summary>
@@ -62,7 +66,36 @@ namespace PdmLite
 
         public Helper(string program) { _program = program; }
 
+        /// <summary>Where the helper keeps the server, the folder and the sign-in. It changes when they do.</summary>
+        public static string SettingsFile
+        {
+            get
+            {
+                return Environment.GetEnvironmentVariable("PDM_HELPER_SETTINGS") ??
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"PDMLite\helper.json");
+            }
+        }
+
+        /// <summary>Opens the one sign-in window, which belongs to the program by the clock.</summary>
+        public void OpenSignIn()
+        {
+            string program = Path.Combine(Path.GetDirectoryName(_program), "PdmLite.Admin.exe");
+            try { Process.Start(program, "--sign-in"); }
+            catch (Exception ex) { throw new VaultException("The sign-in window could not be opened: " + ex.Message); }
+        }
+
+        public const string SignInOffer = "You are signed out of the vault.\n\nSign in now?";
+
         public Answer Run(string command, params string[] arguments) { return new Answer(Ask(null, command, arguments)); }
+
+        /// <summary>For a command that answers a list.</summary>
+        public List<Answer> RunList(string command, params string[] arguments)
+        {
+            List<Answer> items = new List<Answer>();
+            IEnumerable values = Ask(null, command, arguments) as IEnumerable;
+            if (values != null) foreach (object value in values) items.Add(new Answer(value));
+            return items;
+        }
 
         public Answer Send(object request, string command)
         {
@@ -77,6 +110,20 @@ namespace PdmLite
             string input = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(asked);
             foreach (object row in (IEnumerable)Ask(input, "overview")) rows.Add(new FileStatus(asked[rows.Count], new Answer(row)));
             return rows;
+        }
+
+        /// <summary>A list from the server, such as its variables. Null from a server without it.</summary>
+        public List<Answer> ServerList(string path)
+        {
+            string request = new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "method", "GET" }, { "path", path } });
+            try
+            {
+                List<Answer> items = new List<Answer>();
+                IEnumerable values = Ask(request, "api") as IEnumerable;
+                if (values != null) foreach (object value in values) items.Add(new Answer(value));
+                return items;
+            }
+            catch (VaultException ex) { if (ex.Older) return null; throw; }
         }
 
         public List<Answer> Search(string text)
@@ -125,7 +172,8 @@ namespace PdmLite
             }
             catch (ArgumentException) { }
             if (answer == null) throw new VaultException("The PDMLite helper stopped without an answer.");
-            if (answer.ContainsKey("error")) throw new VaultException(Convert.ToString(answer["error"]));
+            if (answer.ContainsKey("error"))
+                throw new VaultException(Convert.ToString(answer["error"])) { SignedOut = answer.ContainsKey("signed_out"), Older = answer.ContainsKey("older") };
             return answer["ok"];
         }
     }

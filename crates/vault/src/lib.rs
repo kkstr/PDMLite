@@ -4,6 +4,7 @@
 //! See `docs/spec.md` for the behaviour this follows.
 
 mod account;
+mod actions;
 mod admin;
 mod card;
 mod checksum;
@@ -12,6 +13,7 @@ mod db;
 mod error;
 pub mod jobs;
 mod name;
+mod release;
 mod rights;
 mod store;
 mod variables;
@@ -23,6 +25,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub use account::{MIN_PASSWORD, SignedIn};
+pub use actions::{
+    ActionInput, ActionKind, Export, Job, JobState, LEASE_MINUTES, MAX_ATTEMPTS, TransitionAction,
+};
 pub use admin::{AdminEntry, Group, GroupInput, Me, NewUser, SignIn, User, UserInput};
 pub use card::CARD_FIELDS;
 pub use checksum::{Checksum, ParseChecksumError};
@@ -30,12 +35,13 @@ pub use configuration::{ConfigurationValues, Configurations, ConfiguredUse};
 pub use error::{Error, Result};
 /// Whether a file or folder name can be used. Programs that get names from a server check them again.
 pub use name::check as check_name;
+pub use release::{ContentRelease, ContentUpdate};
 pub use rights::{Right, Rights};
-pub use variables::{FileKind, Source, Variable, VariableInput, VariableType};
+pub use variables::{FileKind, Source, Variable, VariableInput, VariableType, WorkedOut};
 pub use vault::{Health, Vault};
 pub use workflow::{
-    Action, Effect, MAX_COMMENT, State, StateInput, StateKind, StateRef, Transition,
-    TransitionInput, Which, Workflow, WorkflowInput, WorkflowState,
+    Action, Ask, AskInput, Effect, MAX_COMMENT, Prefill, Said, State, StateInput, StateKind,
+    StateRef, Transition, TransitionInput, Which, Workflow, WorkflowInput, WorkflowState,
 };
 
 /// Who is doing something, and from which computer.
@@ -91,6 +97,10 @@ pub struct Version {
     pub at: String,
     pub user: String,
     pub computer: String,
+    /// Added from File Explorer, so nobody has read its properties and references. An empty list of
+    /// references then says nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,16 +134,18 @@ pub struct FileInfo {
     pub checkout: Option<Checkout>,
     /// Names it had before, which no other file can get.
     pub former_names: Vec<String>,
+    /// Whether the latest version is one that nobody has read. See `Version::unread`.
+    pub unread: bool,
 }
 
-/// The state of a file as answers carry it. "state" is the key, as it was before states could be
-/// added. A server from then sends nothing else about it.
+/// The state of a file as answers carry it. "state" is always one of the first four, which is all
+/// that a program from before states could be added can read. "state_key" is sent beside it when
+/// that isn't the whole truth.
 #[derive(Serialize, Deserialize)]
 struct StateAnswer {
-    state: String,
-    /// For a state added later, the first one that behaves the most like it.
+    state: State,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    state_base: Option<State>,
+    state_key: Option<String>,
     #[serde(default)]
     state_name: Option<String>,
     #[serde(default)]
@@ -143,19 +155,18 @@ struct StateAnswer {
 impl StateAnswer {
     fn new(state: State, key: String, name: String, kind: StateKind) -> Self {
         Self {
-            state_base: (key != state.id()).then_some(state),
-            state: key,
+            state,
+            state_key: (key != state.id()).then_some(key),
             state_name: Some(name),
             state_kind: Some(kind),
         }
     }
 
     fn read(self) -> (State, String, String, StateKind) {
-        let known = State::ALL.into_iter().find(|s| s.id() == self.state);
-        let state = self.state_base.or(known).unwrap_or(State::Released);
-        let name = self.state_name.unwrap_or_else(|| state.to_string());
-        let kind = self.state_kind.unwrap_or(state.kind());
-        (state, self.state, name, kind)
+        let key = self.state_key.unwrap_or_else(|| self.state.id().to_owned());
+        let name = self.state_name.unwrap_or_else(|| self.state.to_string());
+        let kind = self.state_kind.unwrap_or(self.state.kind());
+        (self.state, key, name, kind)
     }
 }
 
@@ -175,6 +186,8 @@ struct FileAnswer {
     checkout: Option<Checkout>,
     #[serde(default)]
     former_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unread: bool,
 }
 
 impl From<FileAnswer> for FileInfo {
@@ -195,6 +208,7 @@ impl From<FileAnswer> for FileInfo {
             folder: f.folder,
             checkout: f.checkout,
             former_names: f.former_names,
+            unread: f.unread,
         }
     }
 }
@@ -213,6 +227,7 @@ impl From<FileInfo> for FileAnswer {
             folder: f.folder,
             checkout: f.checkout,
             former_names: f.former_names,
+            unread: f.unread,
         }
     }
 }
@@ -241,6 +256,9 @@ pub struct LogEntry {
     pub to: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
+    /// What the change set, by variable. An empty value was cleared.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub values: std::collections::BTreeMap<String, String>,
 }
 
 /// Renames and moves that happen together, with new content for the files that use what moves.
@@ -314,9 +332,13 @@ pub struct Card {
     pub released: Option<Revision>,
     /// Filled-in fields only. `Vault::variables` lists them all, in order.
     pub fields: BTreeMap<String, String>,
+    /// Values that the vault works out, such as the watermark. Shown, never stored or sent back.
+    pub worked_out: BTreeMap<String, String>,
     /// Empty if none were recorded.
     pub configurations: ConfigurationValues,
     pub active_configuration: Option<String>,
+    /// Whether this version is one that nobody has read. See `Version::unread`.
+    pub unread: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -329,9 +351,13 @@ struct CardAnswer {
     released: Option<Revision>,
     fields: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    worked_out: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     configurations: ConfigurationValues,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     active_configuration: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unread: bool,
 }
 
 impl From<CardAnswer> for Card {
@@ -347,8 +373,10 @@ impl From<CardAnswer> for Card {
             part_number: c.part_number,
             released: c.released,
             fields: c.fields,
+            worked_out: c.worked_out,
             configurations: c.configurations,
             active_configuration: c.active_configuration,
+            unread: c.unread,
         }
     }
 }
@@ -362,8 +390,10 @@ impl From<Card> for CardAnswer {
             part_number: c.part_number,
             released: c.released,
             fields: c.fields,
+            worked_out: c.worked_out,
             configurations: c.configurations,
             active_configuration: c.active_configuration,
+            unread: c.unread,
         }
     }
 }

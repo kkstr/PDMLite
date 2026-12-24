@@ -13,6 +13,8 @@ $guid = '{3E1D6F0B-94C7-4E0A-8B52-7F6A2C9D1E58}'   # the same as AddinGuid in Ad
 $target = if ($TestTarget) { $TestTarget } else { Join-Path $env:ProgramFiles 'PDMLite' }
 $dll = Join-Path $target 'PdmLite.dll'
 $explorer = Join-Path $target 'pdm-explorer.exe'
+$tray = Join-Path $target 'PdmLite.Admin.exe'
+$shortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'PDM Admin.lnk'
 $addinKey = "HKLM:\SOFTWARE\SolidWorks\Addins\$guid"
 $net = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319'
 $regasm = Join-Path $net 'RegAsm.exe'
@@ -27,13 +29,27 @@ function Find-Interop([string]$folder) {
 # Started by File Explorer, so that it runs as the signed-in user and without administrator rights.
 function Start-AsUser([string]$program) { & "$env:windir\explorer.exe" $program }
 
+# The program by the clock is asked to leave, so that nothing unsaved in PDM Admin is lost.
+function Stop-Tray {
+    $running = @(Get-Process PdmLite.Admin -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $tray })
+    if (-not $running) { return }
+    & $tray --exit
+    foreach ($process in $running) {
+        if (-not $process.WaitForExit(30000)) {
+            throw 'PDMLite by the clock did not close. Right-click its icon, choose Exit, and run this again.'
+        }
+    }
+}
+
 function Remove-Addin {
+    Stop-Tray
     # Only the copy that was installed. It is safe to stop at any moment.
     Get-Process pdm-explorer -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $explorer } |
         ForEach-Object { $_ | Stop-Process -Force; $_.WaitForExit() }
     if (-not $TestTarget) {
         if (Test-Path $dll) { & $regasm $dll /unregister /nologo /silent }
         if (Test-Path $addinKey) { Remove-Item $addinKey -Recurse }
+        if (Test-Path $shortcut) { Remove-Item $shortcut }
     }
     if (Test-Path $target) { Remove-Item $target -Recurse }
 }
@@ -46,6 +62,8 @@ if (-not $TestTarget -and -not ([Security.Principal.WindowsPrincipal]$identity).
 if (-not $TestTarget -and (Get-Process SLDWORKS -ErrorAction SilentlyContinue)) { throw 'Close SOLIDWORKS first, then run this again.' }
 
 if ($Uninstall) {
+    Stop-Tray
+    if (-not $TestTarget) { Remove-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'PDMLite.Admin' -ErrorAction SilentlyContinue }
     if (Test-Path $explorer) {
         Get-Process pdm-explorer -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $explorer } | Stop-Process -Force
         Start-Process $explorer '--remove' -Wait
@@ -87,12 +105,17 @@ try {
         Copy-Item (Join-Path $interop "SolidWorks.Interop.$_.dll") $staging
         '/reference:' + (Join-Path $staging "SolidWorks.Interop.$_.dll")
     }
-    $sources = Get-ChildItem (Join-Path $PSScriptRoot '*.cs') | ForEach-Object { $_.FullName }
+    $sources = Get-ChildItem (Join-Path $PSScriptRoot '*') -Include '*.cs' -Exclude 'Tray.cs' | ForEach-Object { $_.FullName }
     $menuSources = 'Helper.cs', 'CadFile.cs', 'VaultActions.cs', 'Relocator.cs', 'FileTree.cs', 'FileStatus.cs', 'Icons.cs', 'Theme.cs', 'Ui.cs', 'Windows.cs', 'Menu.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
 
     $references += 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Web.Extensions.dll' | ForEach-Object { "/reference:$_" }
     & (Join-Path $net 'csc.exe') /nologo /target:library /platform:x64 "/out:$(Join-Path $staging 'PdmLite.dll')" $references $sources
     if ($LASTEXITCODE -ne 0) { throw 'The add-in did not build. Copy the text above into the chat with Claude.' }
+    $traySources = @($menuSources | Where-Object { (Split-Path $_ -Leaf) -ne 'Menu.cs' }) + (Join-Path $PSScriptRoot 'Account.cs') + (Join-Path $PSScriptRoot 'Tray.cs') +
+        @(Get-ChildItem (Join-Path (Split-Path $PSScriptRoot) 'admin\*.cs') | ForEach-Object { $_.FullName })
+    $trayReferences = $references + ('System.Xml.dll', 'System.Xml.Linq.dll' | ForEach-Object { "/reference:$_" })
+    & (Join-Path $net 'csc.exe') /nologo /target:winexe /platform:x64 "/out:$(Join-Path $staging 'PdmLite.Admin.exe')" $trayReferences $traySources
+    if ($LASTEXITCODE -ne 0) { throw 'The program by the clock did not build. Copy the text above into the chat with Claude.' }
     & (Join-Path $net 'csc.exe') /nologo /target:winexe /platform:x64 "/out:$(Join-Path $staging 'PdmLite.Menu.exe')" $references $menuSources
     if ($LASTEXITCODE -ne 0) { throw 'The Explorer menu did not build. Copy the text above into the chat with Claude.' }
 
@@ -112,5 +135,14 @@ New-ItemProperty $addinKey -Name '(default)' -Value 1 -PropertyType DWord | Out-
 New-ItemProperty $addinKey -Name 'Title' -Value 'PDMLite' | Out-Null
 New-ItemProperty $addinKey -Name 'Description' -Value 'Check-in, check-out and release in the PDMLite vault' | Out-Null
 
+# The way back to it after Exit.
+$link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+$link.TargetPath = $tray
+$link.Arguments = '--open'
+$link.WorkingDirectory = $target
+$link.Description = 'The PDMLite icon by the clock, and the administration of the vault'
+$link.Save()
+
 Start-AsUser $explorer
+Start-AsUser $tray
 Write-Host 'Installed. Start SOLIDWORKS and look for Tools > PDMLite, and for PDMLite under This PC in File Explorer.' -ForegroundColor Green

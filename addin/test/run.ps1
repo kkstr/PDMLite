@@ -17,7 +17,7 @@ $references = 'sldworks', 'swconst' | ForEach-Object {
     Copy-Item (Join-Path $interop "SolidWorks.Interop.$_.dll") $temp
     '/reference:' + (Join-Path $temp "SolidWorks.Interop.$_.dll")
 }
-$sources = 'Helper.cs', 'CadFile.cs', 'VaultActions.cs', 'Relocator.cs', 'FileTree.cs', 'FileStatus.cs', 'Icons.cs', 'Theme.cs', 'Ui.cs', 'Windows.cs', 'Menu.cs', 'test\Driver.cs' | ForEach-Object { Join-Path "$root\addin" $_ }
+$sources = 'Helper.cs', 'CadFile.cs', 'VaultActions.cs', 'Relocator.cs', 'FileTree.cs', 'FileStatus.cs', 'Icons.cs', 'Theme.cs', 'Ui.cs', 'Windows.cs', 'Menu.cs', 'Exporter.cs', 'test\Driver.cs' | ForEach-Object { Join-Path "$root\addin" $_ }
 $driver = Join-Path $temp 'driver.exe'
 & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /main:PdmLite.Test.Driver "/out:$driver" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll $references $sources
 if ($LASTEXITCODE -ne 0) { throw 'The test did not build.' }

@@ -61,6 +61,10 @@ pub enum Error {
     },
     #[error("\"{name}\" can't be released until these are sorted out: {}", problems.join("; "))]
     NotReady { name: String, problems: Vec<String> },
+    #[error(
+        "\"{0}\" was added from File Explorer, so nobody has read its properties and references. Open it in SOLIDWORKS and check it in once"
+    )]
+    Unread(String),
     #[error("\"{0}\" has been released, so it can't be deleted; retire it instead")]
     EverReleased(String),
 
@@ -145,6 +149,25 @@ pub enum Error {
     Database(#[from] rusqlite::Error),
     #[error("{context}: {source}")]
     Io { context: String, source: io::Error },
+}
+
+impl Error {
+    /// Says which file a refusal is about, when one of several was being handled.
+    pub(crate) fn about(self, name: &str) -> Self {
+        let named = |message: String| {
+            if message.contains(name) {
+                message
+            } else {
+                format!("\"{name}\": {message}")
+            }
+        };
+        match self {
+            Self::Invalid(message) => Self::Invalid(named(message)),
+            Self::Conflict(message) => Self::Conflict(named(message)),
+            Self::Forbidden(message) => Self::Forbidden(named(message)),
+            other => other,
+        }
+    }
 }
 
 /// Attaches the path to an I/O error, which on its own never says which file it was about.

@@ -14,6 +14,9 @@ pub struct User {
     pub id: i64,
     pub username: String,
     pub full_name: String,
+    /// What is filled in in advance when this user checks or approves.
+    #[serde(default)]
+    pub initials: String,
     pub enabled: bool,
     pub groups: Vec<i64>,
     pub last_sign_in: Option<String>,
@@ -40,6 +43,8 @@ pub struct NewUser {
     pub password: String,
     #[serde(default)]
     pub groups: Vec<i64>,
+    #[serde(default)]
+    pub initials: String,
 }
 
 /// What a user is changed to.
@@ -47,6 +52,9 @@ pub struct NewUser {
 pub struct UserInput {
     pub username: String,
     pub full_name: String,
+    /// Left out, they stay.
+    #[serde(default)]
+    pub initials: Option<String>,
     pub enabled: bool,
     pub groups: Vec<i64>,
     /// The number it was read with.
@@ -89,6 +97,8 @@ pub struct Me {
     pub computer: String,
     pub admin: bool,
     pub full_name: String,
+    #[serde(default)]
+    pub initials: String,
     pub rights: Rights,
     /// The version of the API, so that a newer program can tell an older server apart.
     pub api: u32,
@@ -126,18 +136,35 @@ impl Vault {
     pub fn me(&self, key: &KeyInfo) -> Result<Me> {
         self.db.read(|tx| {
             let rights = rights(tx, key)?;
-            let full_name = match key.user_id {
-                Some(id) => tx.user(id)?.map(|user| user.full_name),
+            let user = match key.user_id {
+                Some(id) => tx.user(id)?,
                 None => None,
             };
+            let (full_name, initials) = user
+                .map(|user| (user.full_name, user.initials))
+                .unwrap_or_default();
             Ok(Me {
                 user: key.actor.user.clone(),
                 computer: key.actor.computer.clone(),
                 admin: rights.contains(&Right::Admin),
-                full_name: full_name.unwrap_or_default(),
+                full_name,
+                initials,
                 rights,
                 api: API,
             })
+        })
+    }
+
+    /// A user's own initials.
+    pub fn set_own_initials(&self, key: &KeyInfo, given: &str) -> Result<()> {
+        let given = own_initials(given)?;
+        self.db.write(|tx| {
+            let Some(user) = key.user_id else {
+                return Err(Error::Conflict("this key belongs to no user".into()));
+            };
+            tx.set_initials(user, &given)?;
+            tx.touch_user(user)?;
+            tx.insert_admin_log(&key.actor, "changed their own initials")
         })
     }
 
@@ -153,9 +180,11 @@ impl Vault {
         check_username(&user.username)?;
         check_full_name(&user.full_name)?;
         let hash = hash_new(&user.password)?;
+        let given = own_initials(&user.initials)?;
         self.db.write(|tx| {
             require_new_username(tx, &user.username, None)?;
             let id = tx.insert_user(&user.username, &user.full_name, &hash)?;
+            tx.set_initials(id, &given)?;
             set_groups(tx, id, &user.groups)?;
             let made = require_user(tx, id)?;
             tx.insert_admin_log(
@@ -182,6 +211,9 @@ impl Vault {
                 }
             }
             tx.update_user(id, &change.username, &change.full_name, change.enabled)?;
+            if let Some(given) = &change.initials {
+                tx.set_initials(id, &own_initials(given)?)?;
+            }
             set_groups(tx, id, &change.groups)?;
             tx.touch_user(id)?;
             if !change.enabled {
@@ -192,6 +224,9 @@ impl Vault {
             let mut what = Vec::new();
             if new.username != old.username {
                 what.push(format!("renamed to {}", new.username));
+            }
+            if new.initials != old.initials {
+                what.push(format!("initials \"{}\"", new.initials));
             }
             if new.full_name != old.full_name {
                 what.push(format!("full name \"{}\"", new.full_name));
@@ -404,6 +439,23 @@ pub(crate) fn check_name_of(kind: &str, name: &str) -> Result<()> {
         Err(Error::Invalid(format!(
             "a {kind} name needs 1 to 64 characters, and no space at either end"
         )))
+    }
+}
+
+/// One to five letters, kept in capitals.
+pub(crate) fn initials(what: &str, text: &str) -> Result<String> {
+    let letters = text.chars().count();
+    if !(1..=5).contains(&letters) || !text.chars().all(char::is_alphabetic) {
+        return Err(Error::Invalid(format!("{what} needs 1 to 5 letters")));
+    }
+    Ok(text.to_uppercase())
+}
+
+/// A user may also have none.
+fn own_initials(text: &str) -> Result<String> {
+    match text.trim() {
+        "" => Ok(String::new()),
+        text => initials("initials", text),
     }
 }
 

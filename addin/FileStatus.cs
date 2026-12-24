@@ -5,6 +5,22 @@ using System.Linq;
 
 namespace PdmLite
 {
+    /// <summary>One way a file can go from the state it is in, such as Check or Send back.</summary>
+    public class Step
+    {
+        /// <summary>The workflow's number for it, or 0 with a server whose states are fixed.</summary>
+        public int Id;
+        public string Name, Effect = "";
+        /// <summary>What VaultActions.Do is told to do.</summary>
+        public string Action;
+        public bool CommentRequired;
+        /// <summary>The values to give: variable, label, required and prefill.</summary>
+        public List<Answer> Asks = new List<Answer>();
+
+        /// <summary>Whether it says something about the files as they are now, so that used files go with it.</summary>
+        public bool Approves { get { return Effect == "release" || Asks.Count > 0; } }
+    }
+
     /// <summary>Where one local file stands against the vault, in the words the panel and dialogs use.</summary>
     public class FileStatus
     {
@@ -40,7 +56,35 @@ namespace PdmLite
         public string Revision { get { return _file.Text("revision"); } }
         public string PartNumber { get { return _file.Text("part_number"); } }
 
-        public string State { get { return InVault ? StateName(RawState) : Missing ? "Missing" : "Not in vault"; } }
+        public string State { get { return InVault ? NameOfState(_file) : Missing ? "Missing" : "Not in vault"; } }
+
+        /// <summary>What the workflow calls the state of a file, as the server describes the file.</summary>
+        public static string NameOfState(Answer file) { return file.Has("state_name") ? file.Text("state_name") : StateName(file.Text("state")); }
+
+        /// <summary>Whether the server says for itself what each state allows.</summary>
+        /// <summary>Told by the helper, because the files of an older server look much the same.</summary>
+        bool HasWorkflow { get { return _row.Is("workflow"); } }
+
+        /// <summary>The ways out of the state the file is in, that this user may take.</summary>
+        public List<Step> Steps
+        {
+            get
+            {
+                List<Step> steps = new List<Step>();
+                if (!InVault) return steps;
+                if (!HasWorkflow)
+                {
+                    foreach (string action in StateActions(RawState)) steps.Add(new Step { Name = VaultActions.Sentence(action), Action = action });
+                    return steps;
+                }
+                foreach (Answer way in _row.List("transitions"))
+                    steps.Add(new Step { Id = way.Number("id"), Name = way.Text("name"), Effect = way.Text("effect"), Action = "step:" + way.Text("name"),
+                        CommentRequired = way.Is("comment_required"), Asks = way.List("asks") });
+                return steps;
+            }
+        }
+
+        public Step Step(string action) { return Steps.FirstOrDefault(s => s.Action == action); }
 
         public static string StateName(string state)
         {
@@ -96,6 +140,7 @@ namespace PdmLite
                 if (HeldElsewhere) return "other";
                 if (Changed) return "changed";
                 if (Old) return "old";
+                if (_file.Text("state_kind") == "locked") return "locked";
                 return RawState == "released" ? "released" : "";
             }
         }
@@ -107,6 +152,8 @@ namespace PdmLite
             {
                 if (Missing) return "The file is missing on this computer";
                 if (!InVault) return "Not in the vault yet";
+                // Added from File Explorer, so nothing has read its properties and references.
+                if (_file.Is("unread")) return "Open it in SOLIDWORKS and check it in once";
                 if (NewName != "") return "Now called " + NewName + " in the vault";
                 if (Expected != "") return "Not the vault's copy, which is at " + Expected;
                 if (HeldElsewhere) return "Checked out by " + CheckedOutBy;
@@ -135,10 +182,19 @@ namespace PdmLite
             if (HeldHere || HeldElsewhere)
                 return Name + " is checked out by " + (HeldHere ? "you. Check it in first." : CheckedOutBy + ".");
             if (action == "rename") return null;
+            // Nothing has read it, so it can't be moved on. The server would refuse checking and releasing it.
+            if (_file.Is("unread") && (action == "change-state" || action.StartsWith("step:")))
+                return Name + " was added from File Explorer, so nobody has read its properties and references. " +
+                    "Open it in SOLIDWORKS and check it in once.";
             if (action == "check-out")
-                return RawState == "in_work" || RawState == "minor_edit" ? null
+            {
+                if (HasWorkflow && _file.Text("state_kind") == "locked")
+                    return Name + " is " + State + ". Send it back, or finish releasing it, before checking it out.";
+                return (HasWorkflow ? _file.Text("state_kind") == "editable" : RawState == "in_work" || RawState == "minor_edit") ? null
                     : Name + " is " + State + ". Start a new revision or a minor edit first.";
-            return StateActions(RawState).Contains(action) ? null : Name + " is " + State + ", so that isn't possible now.";
+            }
+            bool possible = action == "change-state" ? Steps.Count > 0 : Step(action) != null;
+            return possible ? null : Name + " is " + State + ", so that isn't possible now.";
         }
 
         /// <summary>The ways out of a state, as charted in the spec.</summary>

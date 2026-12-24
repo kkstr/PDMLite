@@ -24,8 +24,9 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::io::{StreamReader, SyncIoBridge};
 use vault::{
-    Action, Actor, Card, CheckIn, Checksum, ConfigurationValues, Configurations, Error, FileInfo,
-    KeyInfo, Reference, Relocation, Right, Vault, Version, Which,
+    Action, Actor, Card, CheckIn, Checksum, ConfigurationValues, Configurations, ContentRelease,
+    Error, Export, FileInfo, Job, JobState, KeyInfo, Reference, Relocation, Right, Said, Vault,
+    Version, Which,
 };
 
 mod admin;
@@ -104,6 +105,16 @@ fn table(guessing: Arc<Mutex<Guessing>>) -> Vec<Route> {
         get("/files/{name}", view, file),
         get("/files/{name}/versions", view, versions),
         get("/files/{name}/versions/{number}/content", view, content),
+        get("/files/{name}/exports", view, exports),
+        get("/exports/{id}/content", view, export_content),
+        get("/jobs", edit, jobs),
+        post("/jobs/{id}/take", edit, take_job),
+        post("/jobs/{id}/renew", edit, renew_job),
+        post("/jobs/{id}/give-back", edit, give_back_job),
+        post("/jobs/{id}/done", edit, finish_job),
+        post("/jobs/{id}/skipped", edit, skip_job),
+        post("/jobs/{id}/failed", edit, fail_job),
+        post("/jobs/{id}/again", admin, redo_job),
         get(
             "/files/{name}/versions/{number}/references",
             view,
@@ -121,6 +132,7 @@ fn table(guessing: Arc<Mutex<Guessing>>) -> Vec<Route> {
         post("/files/{name}/add", edit, add),
         post("/files/{name}/check-out", edit, check_out),
         post("/files/{name}/check-in", edit, check_in),
+        post("/files/{name}/add-dropped", edit, add_dropped),
         post("/files/{name}/undo-check-out", edit, undo_check_out),
         post("/files/{name}/delete", remove, delete_file),
         post("/files/{name}/recover", remove, recover),
@@ -133,6 +145,9 @@ fn table(guessing: Arc<Mutex<Guessing>>) -> Vec<Route> {
         state("/files/{name}/retire", Action::Retire),
         state("/files/{name}/reinstate", Action::Reinstate),
         post("/files/{name}/transition", view, transition),
+        post("/transition", view, transition_many),
+        post("/transition-with-content", view, transition_with_content),
+        post("/me/initials", Needs::Writer, own_initials),
         get("/files/{name}/transitions", view, admin::transitions),
         get("/workflow", view, admin::workflow),
         put("/admin/workflow", admin, admin::set_workflow),
@@ -251,6 +266,7 @@ impl From<Error> for Failure {
             | Error::NotAllowed { .. }
             | Error::NotReady { .. }
             | Error::EverReleased(_)
+            | Error::Unread(_)
             | Error::HandMadeKey(_)
             | Error::StillUsed { .. }
             | Error::MixedVersions { .. }
@@ -585,6 +601,20 @@ async fn warnings(_: Caller, State(root): State<Root>) -> Reply<Vec<String>> {
 
 /// Who the key belongs to, so that a client can tell which check-outs are its own, and what it
 /// may do, so that a client can hide the rest.
+#[derive(Deserialize)]
+struct InitialsRequest {
+    initials: String,
+}
+
+async fn own_initials(Key(key): Key, State(root): State<Root>, body: Bytes) -> Reply<Done> {
+    let request: InitialsRequest = from_json(&body)?;
+    with_vault(root, move |vault| {
+        vault.set_own_initials(&key, &request.initials)?;
+        Ok(Json(Done {}))
+    })
+    .await
+}
+
 async fn me(Key(key): Key, State(root): State<Root>) -> Reply<vault::Me> {
     with_vault(root, move |vault| Ok(Json(vault.me(&key)?))).await
 }
@@ -714,8 +744,6 @@ impl Write for ToResponse {
     }
 }
 
-/// The content is checked while it is sent. If it turns out to be damaged, the connection is cut
-/// short, so the receiver sees a failed download and not a bad file.
 async fn content(
     _: Caller,
     State(root): State<Root>,
@@ -725,10 +753,25 @@ async fn content(
         Ok(vault.version(&name, Some(number))?)
     })
     .await?;
+    Ok(send_stored(root, version.checksum, version.size))
+}
+
+async fn export_content(
+    _: Caller,
+    State(root): State<Root>,
+    Path(id): Path<i64>,
+) -> Result<Response, Failure> {
+    let export = with_vault(root.clone(), move |vault| Ok(vault.export(id)?)).await?;
+    Ok(send_stored(root, export.checksum, export.size))
+}
+
+/// The content is checked while it is sent. If it turns out to be damaged, the connection is cut
+/// short, so the receiver sees a failed download and not a bad file.
+fn send_stored(root: Root, checksum: Checksum, size: u64) -> Response {
     let headers = [
         (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
-        (header::CONTENT_LENGTH, version.size.to_string()),
-        (header::ETAG, format!("\"{}\"", version.checksum)),
+        (header::CONTENT_LENGTH, size.to_string()),
+        (header::ETAG, format!("\"{checksum}\"")),
     ];
     let (sender, receiver) = mpsc::channel(4);
     tokio::task::spawn_blocking(move || {
@@ -736,7 +779,9 @@ async fn content(
             sender,
             held: Bytes::new(),
         };
-        let last = match Vault::open(&root).and_then(|vault| vault.read(&version, &mut response)) {
+        let last = match Vault::open(&root)
+            .and_then(|vault| vault.read_stored(&checksum, &mut response))
+        {
             Ok(()) => Ok(std::mem::take(&mut response.held)),
             // The receiver hung up, so there is nobody to tell.
             Err(_) if response.sender.is_closed() => return,
@@ -747,7 +792,7 @@ async fn content(
         };
         let _ = response.send(last);
     });
-    Ok((headers, Body::from_stream(ReceiverStream::new(receiver))).into_response())
+    (headers, Body::from_stream(ReceiverStream::new(receiver))).into_response()
 }
 
 /// The first line of an upload. The file's bytes follow straight after the line break.
@@ -829,6 +874,30 @@ async fn add(
     .await
 }
 
+/// The first line of a file put into the vault folder in File Explorer.
+#[derive(Deserialize)]
+struct DroppedHeader {
+    checksum: Checksum,
+    /// The vault folder it lies in. Empty is the top one.
+    #[serde(default)]
+    folder: String,
+}
+
+/// A route of its own, so that a program that asks for this can tell a server that would add the
+/// file without marking it: that one has no such route.
+async fn add_dropped(
+    Caller(actor): Caller,
+    State(root): State<Root>,
+    Path(name): Path<String>,
+    body: Body,
+) -> Reply<Version> {
+    upload(root, body, move |vault, content, details: DroppedHeader| {
+        let expected = Some(&details.checksum);
+        vault.add_dropped(&actor, &name, &details.folder, content, expected)
+    })
+    .await
+}
+
 async fn check_in(
     Caller(actor): Caller,
     State(root): State<Root>,
@@ -865,6 +934,106 @@ async fn relocate(
         },
     )
     .await
+}
+
+/// The first line of the body is a `ContentRelease`. The new content of its updates follows.
+async fn transition_with_content(
+    Key(key): Key,
+    State(root): State<Root>,
+    body: Body,
+) -> Reply<Vec<FileInfo>> {
+    upload(root, body, move |vault, content, change: ContentRelease| {
+        vault.release_with_content(&key, &change, content)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct JobQuery {
+    state: Option<JobState>,
+}
+
+async fn jobs(
+    _: Caller,
+    State(root): State<Root>,
+    Query(query): Query<JobQuery>,
+) -> Reply<Vec<Job>> {
+    with_vault(root, move |vault| Ok(Json(vault.export_jobs(query.state)?))).await
+}
+
+async fn take_job(Key(key): Key, State(root): State<Root>, Path(id): Path<i64>) -> Reply<Job> {
+    with_vault(root, move |vault| Ok(Json(vault.take_job(&key, id)?))).await
+}
+
+async fn renew_job(Key(key): Key, State(root): State<Root>, Path(id): Path<i64>) -> Reply<Job> {
+    with_vault(root, move |vault| Ok(Json(vault.renew_job(&key, id)?))).await
+}
+
+async fn give_back_job(Key(key): Key, State(root): State<Root>, Path(id): Path<i64>) -> Reply<Job> {
+    with_vault(root, move |vault| Ok(Json(vault.give_back_job(&key, id)?))).await
+}
+
+#[derive(Deserialize)]
+struct ExportHeader {
+    name: String,
+    checksum: Checksum,
+}
+
+/// The first line of the body names the file. Its content follows.
+async fn finish_job(
+    Key(key): Key,
+    State(root): State<Root>,
+    Path(id): Path<i64>,
+    body: Body,
+) -> Reply<Export> {
+    upload(root, body, move |vault, content, header: ExportHeader| {
+        vault.finish_job(&key, id, &header.name, &header.checksum, content)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct JobMessage {
+    #[serde(default)]
+    message: String,
+}
+
+async fn skip_job(
+    Key(key): Key,
+    State(root): State<Root>,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Reply<Job> {
+    let said: JobMessage = from_json(&body)?;
+    with_vault(root, move |vault| {
+        Ok(Json(vault.skip_job(&key, id, &said.message)?))
+    })
+    .await
+}
+
+async fn fail_job(
+    Key(key): Key,
+    State(root): State<Root>,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> Reply<Job> {
+    let said: JobMessage = from_json(&body)?;
+    with_vault(root, move |vault| {
+        Ok(Json(vault.fail_job(&key, id, &said.message)?))
+    })
+    .await
+}
+
+async fn redo_job(_: Caller, State(root): State<Root>, Path(id): Path<i64>) -> Reply<Job> {
+    with_vault(root, move |vault| Ok(Json(vault.redo_job(id)?))).await
+}
+
+async fn exports(
+    _: Caller,
+    State(root): State<Root>,
+    Path(name): Path<String>,
+) -> Reply<Vec<Export>> {
+    with_vault(root, move |vault| Ok(Json(vault.exports(&name)?))).await
 }
 
 /// Takes what each update says about configurations out of the first line, and reads the rest as
@@ -964,23 +1133,38 @@ async fn revisions(
 }
 
 #[derive(Default, Deserialize)]
-struct Said {
+struct SaidRequest {
     comment: Option<String>,
+    #[serde(default)]
+    values: BTreeMap<String, String>,
+}
+
+impl SaidRequest {
+    fn said(self) -> Said {
+        Said {
+            comment: self.comment,
+            values: self.values,
+        }
+    }
 }
 
 fn change_state(action: Action) -> MethodRouter<Root> {
     axum::routing::post(
         move |Key(key): Key, State(root): State<Root>, Path(name): Path<String>, body: Bytes| async move {
             // These took nothing before there were comments, so nothing is still fine.
-            let said: Said = if body.is_empty() {
-                Said::default()
+            let request: SaidRequest = if body.is_empty() {
+                SaidRequest::default()
             } else {
                 from_json(&body)?
             };
             with_vault(root, move |vault| {
                 let which = Which::Action(action);
-                let comment = said.comment.as_deref();
-                Ok(Json(vault.transition_for(&key, &name, which, comment)?))
+                Ok(Json(vault.transition_for(
+                    &key,
+                    &name,
+                    which,
+                    &request.said(),
+                )?))
             })
             .await
         },
@@ -990,7 +1174,31 @@ fn change_state(action: Action) -> MethodRouter<Root> {
 #[derive(Deserialize)]
 struct TransitionRequest {
     transition: i64,
-    comment: Option<String>,
+    #[serde(flatten)]
+    said: SaidRequest,
+}
+
+#[derive(Deserialize)]
+struct ManyRequest {
+    transition: i64,
+    files: Vec<String>,
+    #[serde(flatten)]
+    said: SaidRequest,
+}
+
+async fn transition_many(
+    Key(key): Key,
+    State(root): State<Root>,
+    body: Bytes,
+) -> Reply<Vec<FileInfo>> {
+    let request: ManyRequest = from_json(&body)?;
+    with_vault(root, move |vault| {
+        let which = Which::Id(request.transition);
+        let said = request.said.said();
+        let files = vault.transition_many_for(&key, &request.files, which, &said)?;
+        Ok(Json(files))
+    })
+    .await
 }
 
 async fn transition(
@@ -1002,8 +1210,8 @@ async fn transition(
     let request: TransitionRequest = from_json(&body)?;
     with_vault(root, move |vault| {
         let which = Which::Id(request.transition);
-        let comment = request.comment.as_deref();
-        Ok(Json(vault.transition_for(&key, &name, which, comment)?))
+        let said = request.said.said();
+        Ok(Json(vault.transition_for(&key, &name, which, &said)?))
     })
     .await
 }

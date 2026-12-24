@@ -202,6 +202,32 @@ fn a_vault_from_9db09de_opens_with_nothing_lost() {
     .unwrap();
     assert!(v.verify().unwrap().problems.is_empty());
 
+    // Checking and approving are there now, and no file was moved for it.
+    let states: Vec<_> = v.workflow().unwrap().states;
+    let keys: Vec<_> = states.iter().map(|s| s.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "in_work",
+            "checked",
+            "approved",
+            "released",
+            "minor_edit",
+            "obsolete"
+        ]
+    );
+    // What showed as "Checked By" on a release is still there, on released and retired files.
+    for (name, number) in [("P.SLDPRT", 2), ("P.SLDDRW", 1)] {
+        let card = v.card(name, Some(number)).unwrap();
+        let released = card.released.unwrap();
+        assert_eq!(card.fields["Checked By"], released.user, "{name}");
+        assert_eq!(card.fields["Checked Date"], released.at[..10], "{name}");
+        assert!(!card.fields.contains_key("Approved By"), "{name}");
+    }
+    // A minor edit, now checked in, has yet to be checked.
+    let edited = v.card("A.SLDASM", Some(2)).unwrap();
+    assert!(!edited.fields.contains_key("Checked By"));
+
     // History is still only ever added to.
     v.set_password("Krístin", &a_password()).unwrap();
     let db = Connection::open(&database).unwrap();
@@ -229,4 +255,38 @@ fn a_backup_from_9db09de_is_restored() {
     let v = Vault::open(&restored).unwrap();
     v.sign_in("Krístin", &password, "PC", true).unwrap();
     assert_eq!(v.files().unwrap().len(), 3);
+}
+
+/// A workflow that an administrator has changed is left as it is.
+#[test]
+fn a_changed_workflow_is_not_given_new_states() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("vault");
+    fs::create_dir_all(root.join("objects")).unwrap();
+    fs::create_dir(root.join("incoming")).unwrap();
+    let db = Connection::open(root.join("vault.db")).unwrap();
+    let later = [
+        include_str!("../src/schema_7.sql"),
+        include_str!("../src/schema_8.sql"),
+        include_str!("../src/schema_9.sql"),
+        include_str!("../src/schema_10.sql"),
+        include_str!("../src/schema_11.sql"),
+    ];
+    for schema in OLD_SCHEMA.iter().chain(&later) {
+        db.execute_batch(schema).unwrap();
+    }
+    db.execute_batch("UPDATE states SET name = 'Frozen' WHERE key = 'released'")
+        .unwrap();
+    db.pragma_update(None, "application_id", 0x5044_4D4C)
+        .unwrap();
+    db.pragma_update(None, "user_version", 11).unwrap();
+    drop(db);
+
+    let v = Vault::open(&root).unwrap();
+    let workflow = v.workflow().unwrap();
+    assert_eq!(workflow.states.len(), 4);
+    assert_eq!(workflow.states[1].name, "Frozen");
+    assert!(workflow.transitions.iter().all(|t| t.asks.is_empty()));
+    let variables = v.variables().unwrap();
+    assert_eq!(variables.len(), vault::CARD_FIELDS.len());
 }

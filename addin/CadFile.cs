@@ -1,11 +1,33 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Linq;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
 namespace PdmLite
 {
+    /// <summary>The custom properties that title blocks read, by the names in k's drawing template. They are here and nowhere else.</summary>
+    public static class Names
+    {
+        public const string PartNo = "PartNo", PartNumber = "Part Number", Revision = "Revision", Weight = "Weight", Material = "Material",
+            DrawnBy = "DrawnBy", DateDrawn = "DateOfDrawing", ProjectPath = "ProjectPath", Watermark = "Watermark",
+            CheckedBy = "CheckedBy", CheckedDate = "CheckedDate", ApprovedBy = "ApprovedBy", ApprovedDate = "ApprovedDate";
+        /// <summary>What a drawing takes from the model it shows.</summary>
+        public static readonly string[] FromModel = { PartNo, "PartName", "CadNum", "Number" };
+        /// <summary>Where a drawing records what was taken, so that a value typed over it is left alone.</summary>
+        public const string Copied = "PDMLiteCopied";
+        public const string NotReleased = "NOT RELEASED";
+    }
+
+    /// <summary>One file used by another, in one of its configurations.</summary>
+    public class Use
+    {
+        public string Path, Configuration;
+        public int Quantity;
+    }
+
     /// <summary>Reads and writes one open SOLIDWORKS file.</summary>
     public class CadFile
     {
@@ -40,9 +62,10 @@ namespace PdmLite
                     ". Nothing was sent to the vault.");
         }
 
-        public void WriteProperty(string name, string value)
+        public void WriteProperty(string name, string value) { Write(_doc.Extension.get_CustomPropertyManager(""), name, value); }
+
+        void Write(ICustomPropertyManager properties, string name, string value)
         {
-            ICustomPropertyManager properties = _doc.Extension.get_CustomPropertyManager("");
             int code = properties.Add3(name, (int)swCustomInfoType_e.swCustomInfoText, value,
                 (int)swCustomPropertyAddOption_e.swCustomPropertyReplaceValue);
             if (code != (int)swCustomInfoAddResult_e.swCustomInfoAddResult_AddedOrChanged)
@@ -73,6 +96,233 @@ namespace PdmLite
                 card["Material"] = part.GetMaterialPropertyName2(configuration, out database) ?? "";
             }
             return card;
+        }
+
+        public string ActiveConfiguration
+        {
+            get
+            {
+                Configuration active = _doc.ConfigurationManager == null ? null : _doc.ConfigurationManager.ActiveConfiguration;
+                return active == null ? "" : active.Name;
+            }
+        }
+
+        public List<string> Configurations { get { return Strings(_doc.GetConfigurationNames()); } }
+
+        /// <summary>The values in the file, with those of the active configuration winning, as in SOLIDWORKS itself.</summary>
+        public Dictionary<string, string> Effective() { return Effective(ActiveConfiguration); }
+
+        Dictionary<string, string> Effective(string configuration)
+        {
+            Dictionary<string, string> found = ReadProperties("");
+            if (configuration != "")
+                foreach (KeyValuePair<string, string> property in ReadProperties(configuration))
+                    if (property.Value != "") found[property.Key] = property.Value;
+            return found;
+        }
+
+        static string First(Dictionary<string, string> found, IEnumerable<string> names)
+        {
+            foreach (string name in names)
+            {
+                string value;
+                if (found.TryGetValue(name, out value) && value != "") return value;
+            }
+            return "";
+        }
+
+        /// <summary>The material applied to a part, which is not the same as its property. Empty for other files.</summary>
+        public string AppliedMaterial(string configuration)
+        {
+            IPartDoc part = _doc as IPartDoc;
+            string database;
+            return part == null ? "" : part.GetMaterialPropertyName2(configuration, out database) ?? "";
+        }
+
+        /// <summary>
+        /// The mass of the active configuration in kg with three decimals. Empty if it can't be trusted, because a part
+        /// without a material has a density that SOLIDWORKS made up, and null if SOLIDWORKS gave no answer.
+        /// </summary>
+        public string Weight(List<string> notes)
+        {
+            IMassProperty2 mass = _doc.Extension.CreateMassProperty2() as IMassProperty2;
+            if (mass == null) { notes.Add(Name + " has no weight: SOLIDWORKS could not work out its mass."); return null; }
+            mass.UseSystemUnits = true;
+            if (_doc is IPartDoc && AppliedMaterial(ActiveConfiguration) == "")
+            {
+                IMassPropertyOverrideOptions given = mass.GetOverrideOptions() as IMassPropertyOverrideOptions;
+                if (given == null || !given.OverrideMass)
+                {
+                    notes.Add(Name + " has no weight, because it has no material. Apply one, or type the mass under Mass Properties > Override.");
+                    return "";
+                }
+            }
+            double value = mass.Mass;
+            IAssemblyDoc assembly = _doc as IAssemblyDoc;
+            if (assembly != null) NoteWithoutMaterial(assembly, notes);
+            return value.ToString("0.000", CultureInfo.InvariantCulture);
+        }
+
+        void NoteWithoutMaterial(IAssemblyDoc assembly, List<string> notes)
+        {
+            SortedSet<string> bare = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+            Array components = assembly.GetComponents(false) as Array;
+            if (components != null)
+                foreach (object item in components)
+                {
+                    IComponent2 component = (IComponent2)item;
+                    IPartDoc part = component.IsSuppressed() ? null : component.GetModelDoc2() as IPartDoc;
+                    string database;
+                    if (part != null && (part.GetMaterialPropertyName2(component.ReferencedConfiguration, out database) ?? "") == "")
+                        bare.Add(Path.GetFileName(component.GetPathName()));
+                }
+            if (bare.Count > 0)
+                notes.Add("The weight of " + Name + " may be wrong, because these parts have no material: " + string.Join(", ", bare) + ".");
+        }
+
+        /// <summary>The data card as the vault's variables describe it. A value that couldn't be read is left out, and so kept.</summary>
+        public Dictionary<string, string> ReadCard(List<Answer> variables, string kind, string weight, List<string> notes)
+        {
+            string configuration = ActiveConfiguration;
+            Dictionary<string, string> found = Effective(configuration), card = new Dictionary<string, string>();
+            foreach (Answer variable in variables)
+            {
+                if (variable.Has("worked_out") || variable.Is("set_by_transition") || Array.IndexOf(variable.Texts("applies_to"), kind) < 0) continue;
+                string value = Value(variable, found, configuration, weight);
+                if (value == null) continue;
+                if (variable.Text("type") == "date" && value != "")
+                {
+                    DateTime day;
+                    if (!DateTime.TryParse(value, out day))
+                    {
+                        notes.Add(variable.Text("name") + " of " + Name + " is not a date, so the data card keeps what it had: " + value);
+                        continue;
+                    }
+                    value = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                }
+                card[variable.Text("name")] = value;
+            }
+            return card;
+        }
+
+        string Value(Answer variable, Dictionary<string, string> found, string configuration, string weight)
+        {
+            if (variable.Text("source") == "mass") return weight;
+            string value = First(found, variable.Texts("properties"));
+            if (value == "" && variable.Text("source") == "material") value = AppliedMaterial(configuration);
+            return value;
+        }
+
+        /// <summary>
+        /// What each configuration holds, read without switching to it. The weight is only known of the active one,
+        /// because reading another one's would change what is on the screen.
+        /// </summary>
+        public Dictionary<string, Dictionary<string, string>> ReadConfigurations(List<Answer> variables, string kind, string weight)
+        {
+            Dictionary<string, Dictionary<string, string>> all = new Dictionary<string, Dictionary<string, string>>();
+            if (kind == "drawing") return all;
+            string active = ActiveConfiguration;
+            foreach (string configuration in Configurations)
+            {
+                Dictionary<string, string> own = ReadProperties(configuration), values = new Dictionary<string, string>();
+                foreach (Answer variable in variables)
+                {
+                    if (variable.Has("worked_out") || variable.Is("set_by_transition") || variable.Text("type") == "date" ||
+                        Array.IndexOf(variable.Texts("applies_to"), kind) < 0) continue;
+                    string source = variable.Text("source");
+                    string value = source == "mass" ? (configuration == active ? weight : null) : Value(variable, own, configuration, weight);
+                    if (!string.IsNullOrEmpty(value)) values[variable.Text("name")] = value;
+                }
+                all[configuration] = values;
+            }
+            return all;
+        }
+
+        /// <summary>Whether the property is linked to the mass, so that SOLIDWORKS keeps it right by itself.</summary>
+        public bool LinkedToMass(string name)
+        {
+            foreach (string configuration in new[] { "", ActiveConfiguration }.Distinct())
+            {
+                ICustomPropertyManager properties = _doc.Extension.get_CustomPropertyManager(configuration);
+                if (properties == null) continue;
+                string value, resolved;
+                bool wasResolved, linked;
+                properties.Get6(name, false, out value, out resolved, out wasResolved, out linked);
+                if (value != null && value.IndexOf("SW-Mass", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            }
+            return false;
+        }
+
+        /// <summary>Writes a property, in the active configuration too if that has its own.</summary>
+        public void WriteWhereRead(string name, string value)
+        {
+            WriteProperty(name, value);
+            string configuration = ActiveConfiguration;
+            if (configuration == "") return;
+            // A drawing of one configuration reads that configuration's property first.
+            if (Configurations.Count > 1 || ReadProperties(configuration).ContainsKey(name))
+                Write(_doc.Extension.get_CustomPropertyManager(configuration), name, value);
+        }
+
+        /// <summary>The number, name and so on of the model that a drawing shows, written into the drawing.</summary>
+        public void CopyFromModel(List<string> notes)
+        {
+            IDrawingDoc drawing = _doc as IDrawingDoc;
+            if (drawing == null) return;
+            List<Dictionary<string, string>> models = new List<Dictionary<string, string>>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Array sheets = drawing.GetViews() as Array;
+            if (sheets != null)
+                foreach (object sheet in sheets)
+                {
+                    Array views = sheet as Array;
+                    if (views == null) continue;
+                    foreach (object item in views)
+                    {
+                        IView view = (IView)item;
+                        IModelDoc2 model = view.ReferencedDocument;
+                        if (model == null) continue;
+                        CadFile shown = new CadFile(_sw, model);
+                        string configuration = view.ReferencedConfiguration ?? "";
+                        if (seen.Add(model.GetPathName() + "|" + configuration)) models.Add(shown.Effective(configuration));
+                    }
+                }
+            if (models.Count == 0) return;
+
+            Dictionary<string, string> own = ReadProperties(""), before = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string record;
+            if (own.TryGetValue(Names.Copied, out record))
+                foreach (string line in record.Split('\n'))
+                {
+                    int equals = line.IndexOf('=');
+                    if (equals > 0) before[line.Substring(0, equals)] = line.Substring(equals + 1).TrimEnd('\r');
+                }
+            List<string> copied = new List<string>(), differ = new List<string>();
+            foreach (string name in Names.FromModel)
+            {
+                string value = First(models[0], new[] { name });
+                // Several models: only what they agree on.
+                if (value == "" || models.Exists(model => First(model, new[] { name }) != value)) continue;
+                string present = First(own, new[] { name }), taken;
+                if (present == "" || present == value || (before.TryGetValue(name, out taken) && present == taken))
+                {
+                    if (present != value) WriteProperty(name, value);
+                    copied.Add(name + "=" + value);
+                }
+                else differ.Add(name + " (" + present + " here, " + value + " in the model)");
+            }
+            if (copied.Count > 0) WriteProperty(Names.Copied, string.Join("\n", copied));
+            if (differ.Count > 0) notes.Add(Name + " keeps what was typed, although it differs from the model: " + string.Join(", ", differ) + ".");
+        }
+
+        /// <summary>A drawing works out a linked weight in its own unit, which title blocks expect to be kg.</summary>
+        public bool WeighsInKilograms
+        {
+            get
+            {
+                return _doc.Extension.GetUserPreferenceInteger((int)swUserPreferenceIntegerValue_e.swUnitsMassPropMass,
+                    (int)swUserPreferenceOption_e.swDetailingNoOptionSpecified) == (int)swUnitsMassPropMass_e.swUnitsMassPropMass_Kilograms;
+            }
         }
 
         Dictionary<string, string> ReadProperties(string configuration)
@@ -108,6 +358,29 @@ namespace PdmLite
             // Drawings, derived parts and files that are only used suppressed still need their reference.
             foreach (string path in new List<string>(used.Keys)) used[path] = Math.Max(1, used[path]);
             return used;
+        }
+
+        /// <summary>The same, with the configuration of each that is used.</summary>
+        public List<Use> ReadUses()
+        {
+            Dictionary<string, int> used = ReadReferences();
+            List<Use> uses = new List<Use>();
+            IAssemblyDoc assembly = _doc as IAssemblyDoc;
+            Array components = assembly == null ? null : assembly.GetComponents(true) as Array;
+            if (components != null)
+                foreach (object item in components)
+                {
+                    IComponent2 component = (IComponent2)item;
+                    string path = component.GetPathName(), configuration = component.ReferencedConfiguration;
+                    if (!used.ContainsKey(path) || component.IsSuppressed()) continue;
+                    Use same = uses.Find(u => u.Configuration == configuration && string.Equals(u.Path, path, StringComparison.OrdinalIgnoreCase));
+                    if (same != null) same.Quantity++;
+                    else uses.Add(new Use { Path = path, Configuration = configuration, Quantity = 1 });
+                }
+            foreach (KeyValuePair<string, int> file in used)
+                if (!uses.Exists(u => string.Equals(u.Path, file.Key, StringComparison.OrdinalIgnoreCase)))
+                    uses.Add(new Use { Path = file.Key, Quantity = file.Value });
+            return uses;
         }
 
         /// <summary>The files that a saved file uses directly. It need not be open.</summary>

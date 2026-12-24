@@ -27,7 +27,8 @@ impl Tx<'_> {
             })?
             .collect::<rusqlite::Result<_>>()?;
         let mut query = self.0.prepare(
-            "SELECT id, key, name, from_state, to_state, effect, position, retired
+            "SELECT id, key, name, from_state, to_state, effect, position, retired, asks,
+                 comment_required, not_by_checker, actions
              FROM transitions ORDER BY position, id",
         )?;
         let mut transitions = query
@@ -40,6 +41,10 @@ impl Tx<'_> {
                     to: row.get(4)?,
                     effect: super::stored(row, 5)?,
                     groups: Vec::new(),
+                    asks: serde_json::from_str(&row.get::<_, String>(8)?).unwrap_or_default(),
+                    comment_required: row.get(9)?,
+                    not_by_checker: row.get(10)?,
+                    actions: serde_json::from_str(&row.get::<_, String>(11)?).unwrap_or_default(),
                     order: row.get(6)?,
                     retired: row.get(7)?,
                 })
@@ -51,6 +56,11 @@ impl Tx<'_> {
         for transition in &mut transitions {
             let groups = query.query_map([transition.id], |row| row.get(0))?;
             transition.groups = groups.collect::<rusqlite::Result<_>>()?;
+        }
+        // What is asked is stored by ID, and told by the variable's name of now.
+        let mut name = self.0.prepare("SELECT name FROM variables WHERE id = ?1")?;
+        for ask in transitions.iter_mut().flat_map(|t| &mut t.asks) {
+            ask.variable = name.query_row([ask.variable_id], |row| row.get(0))?;
         }
         Ok(Workflow {
             changed,
@@ -96,10 +106,12 @@ impl Tx<'_> {
         for t in &workflow.transitions {
             self.0.execute(
                 "INSERT INTO transitions
-                     (id, key, name, from_state, to_state, effect, position, retired)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     (id, key, name, from_state, to_state, effect, position, retired, asks,
+                      comment_required, not_by_checker, actions)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT (id) DO UPDATE SET name = ?3, from_state = ?4, to_state = ?5,
-                     effect = ?6, position = ?7, retired = ?8",
+                     effect = ?6, position = ?7, retired = ?8, asks = ?9,
+                     comment_required = ?10, not_by_checker = ?11, actions = ?12",
                 params![
                     t.id,
                     t.key,
@@ -109,6 +121,10 @@ impl Tx<'_> {
                     super::name_of(&t.effect),
                     t.order,
                     t.retired,
+                    serde_json::to_string(&t.asks).unwrap_or_else(|_| "[]".into()),
+                    t.comment_required,
+                    t.not_by_checker,
+                    serde_json::to_string(&t.actions).unwrap_or_else(|_| "[]".into()),
                 ],
             )?;
             for group in &t.groups {

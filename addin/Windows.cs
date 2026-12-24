@@ -3,10 +3,43 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace PdmLite
 {
     /// <summary>The dialogs.</summary>
+    /// <summary>The last ten comments typed on this PC, to use again.</summary>
+    static class Comments
+    {
+        const string Value = "Comments";
+
+        /// <summary>Comments to show instead of the stored ones, for drawing the window without the registry.</summary>
+        public static string[] Given = null;
+
+        public static List<string> Earlier()
+        {
+            if (Given != null) return new List<string>(Given);
+            List<string> found = new List<string>();
+            if (Ui.Store == null) return found;
+            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(Ui.Store))
+            {
+                string[] kept = key == null ? null : key.GetValue(Value) as string[];
+                if (kept != null) found.AddRange(kept);
+            }
+            return found;
+        }
+
+        public static void Used(string comment)
+        {
+            if (comment == "" || Ui.Store == null) return;
+            List<string> kept = Earlier();
+            kept.Remove(comment);
+            kept.Insert(0, comment);
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(Ui.Store))
+                key.SetValue(Value, kept.GetRange(0, Math.Min(10, kept.Count)).ToArray(), RegistryValueKind.MultiString);
+        }
+    }
+
     public class Dialogs : IUser
     {
         const string Title = "PDMLite";
@@ -93,8 +126,19 @@ namespace PdmLite
                 {
                     below = new Panel { Dock = DockStyle.Bottom };
                     below.Controls.Add(comment);
-                    below.Controls.Add(new Label { Text = "&Comment (can be left blank)", Dock = DockStyle.Top, AutoSize = true });
-                    below.Controls.Add(keep);
+                    List<string> earlier = Comments.Earlier();
+                    if (earlier.Count > 0)
+                    {
+                        ComboBox again = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
+                        again.Items.Add("Use an earlier comment...");
+                        foreach (string text in earlier) again.Items.Add(text.Replace("\r", "").Replace('\n', ' '));
+                        again.SelectedIndex = 0;
+                        form.Theme.Apply(again);
+                        again.SelectedIndexChanged += delegate { Ui.Guard(delegate { if (again.SelectedIndex > 0) comment.Text = earlier[again.SelectedIndex - 1]; }); };
+                        below.Controls.Add(again);
+                    }
+                    below.Controls.Add(new Label { Text = question.CommentRequired ? "&Comment (say why)" : "&Comment (can be left blank)", Dock = DockStyle.Top, AutoSize = true });
+                    if (question.AsksKeep) below.Controls.Add(keep);
                     form.Controls.Add(below);
                     form.Shown += delegate { Ui.Guard(delegate { comment.Focus(); }); };
                 }
@@ -104,7 +148,51 @@ namespace PdmLite
                     hint = new Label { Text = question.Hint, Dock = DockStyle.Top, AutoSize = true, UseMnemonic = false };
                     form.Controls.Add(hint);
                 }
+                // What a change of state asks, above the comment.
+                TableLayoutPanel asks = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, AutoSize = true };
+                List<TextBox> boxes = new List<TextBox>();
+                Label said = new Label { Dock = DockStyle.Bottom, AutoSize = true, UseMnemonic = false, ForeColor = form.Theme.Warning };
+                if (question.Fields.Count > 0)
+                {
+                    asks.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                    asks.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                    foreach (AskField field in question.Fields)
+                    {
+                        DateTime day;
+                        TextBox box = new TextBox { Name = field.Variable, Text = field.IsDate && DateTime.TryParse(field.Value, out day) ? day.ToString("d") : field.Value };
+                        form.Theme.Apply(box);
+                        boxes.Add(box);
+                        asks.Controls.Add(new Label { Text = field.Label, AutoSize = true, Anchor = AnchorStyles.Left, UseMnemonic = false });
+                        asks.Controls.Add(box);
+                    }
+                    below.Controls.Add(asks);
+                }
+                if (below != null) below.Controls.Add(said);
                 Button ok = AddButtons(form, question.Button, true);
+                // Reads the boxes, and says what is missing.
+                Func<string> read = delegate
+                {
+                    for (int i = 0; i < boxes.Count; i++)
+                    {
+                        AskField field = question.Fields[i];
+                        string text = boxes[i].Text.Trim();
+                        if (field.Required && text == "") return "Fill in " + field.Label + ".";
+                        DateTime day = DateTime.MinValue;
+                        if (field.IsDate && text != "" && !DateTime.TryParse(text, out day))
+                            return field.Label + " is a date, such as " + DateTime.Today.ToString("d") + ".";
+                        field.Value = field.IsDate && text != "" ? day.ToString("yyyy-MM-dd") : text;
+                    }
+                    return question.CommentRequired && comment.Text.Trim() == "" ? "Say why in the comment." : "";
+                };
+                form.FormClosing += delegate(object sender, FormClosingEventArgs e)
+                {
+                    Ui.Guard(delegate
+                    {
+                        if (form.DialogResult != DialogResult.OK) return;
+                        said.Text = read();
+                        e.Cancel = said.Text != "";
+                    });
+                };
                 bool filling = true;
                 Action count = delegate
                 {
@@ -123,7 +211,8 @@ namespace PdmLite
                 {
                     wrap();
                     if (hint != null) hint.Padding = new Padding(0, 0, 0, Ui.Px(s, 8));
-                    if (below != null) { below.Height = Ui.Px(s, 155); below.Padding = new Padding(0, Ui.Px(s, 8), 0, 0); }
+                    foreach (TextBox box in boxes) box.Width = Ui.Px(s, 160);
+                    if (below != null) { below.Height = Ui.Px(s, 185 + 34 * boxes.Count); below.Padding = new Padding(0, Ui.Px(s, 8), 0, 0); }
                     icons.Give(list, Ui.Px(s, 20));
                     list.StateImageList = Icons.CheckBoxes(Ui.Px(s, 18), form.Theme);
                     bool[] ticks = new bool[question.Files.Count];
@@ -145,8 +234,10 @@ namespace PdmLite
                 form.SizeChanged += delegate { Ui.Guard(delegate { wrap(); }); };
                 list.ItemChecked += delegate { Ui.Guard(delegate { count(); }); };
                 if (ShowForm(form) != DialogResult.OK) return false;
+                read();
                 for (int i = 0; i < question.Files.Count; i++) question.Files[i].Ticked = list.Items[i].Checked;
                 question.Comment = comment.Text.Trim();
+                Comments.Used(question.Comment);
                 question.KeepCheckedOut = keep.Checked;
                 return true;
             }
@@ -207,7 +298,7 @@ namespace PdmLite
                         "These use it, so they get a new version with the new path. Their state and revision stay the same. Files that are open are closed and opened again.";
                     list.Items.Clear();
                     foreach (Answer user in users)
-                        list.Items.Add(new ListViewItem(new[] { user.Text("name"), FileStatus.StateName(user.Text("state")),
+                        list.Items.Add(new ListViewItem(new[] { user.Text("name"), FileStatus.NameOfState(user),
                             user.Has("checkout") ? "Checked out, check it in first" : user.Is("deleted") ? "Deleted" : "" })
                             { ImageKey = icons.For(FileStatus.KindOf(user.Text("name")), "") });
                     Ui.FitColumns(list, scale);
@@ -235,6 +326,43 @@ namespace PdmLite
         {
             return form.Near == IntPtr.Zero ? form.ShowDialog() : form.ShowDialog(new Ui.Window(form.Near));
         };
+
+        public string PickStep(string about, IList<string> names)
+        {
+            using (Ui.PerMonitor())
+            using (PdmForm form = NewForm("step", "Change state", 420, 300, 320, 200))
+            {
+                string picked = null;
+                FlowLayoutPanel list = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
+                Label what = new Label { Text = about, AutoSize = true, UseMnemonic = false };
+                list.Controls.Add(what);
+                List<ThemedButton> buttons = new List<ThemedButton>();
+                foreach (string name in names)
+                {
+                    ThemedButton button = new ThemedButton(form.Theme, name) { AutoSize = true };
+                    string chosen = name;
+                    button.Click += delegate { Ui.Guard(delegate { picked = chosen; form.DialogResult = DialogResult.OK; }); };
+                    buttons.Add(button);
+                    list.Controls.Add(button);
+                }
+                ThemedButton cancel = new ThemedButton(form.Theme, "Cancel") { DialogResult = DialogResult.Cancel, AutoSize = true };
+                list.Controls.Add(cancel);
+                form.Controls.Add(list);
+                form.CancelButton = cancel;
+                form.Sizes.Add(delegate(float s)
+                {
+                    what.MaximumSize = new Size(Ui.Px(s, 380), 0);
+                    foreach (ThemedButton button in buttons) button.MinimumSize = new Size(Ui.Px(s, 220), 0);
+                    cancel.Margin = new Padding(3, Ui.Px(s, 12), 3, 3);
+                });
+                form.ContentHeight = delegate
+                {
+                    list.PerformLayout();
+                    return cancel.Bottom + cancel.Margin.Bottom + form.ClientSize.Height - list.Height + Ui.Px(form.S, 4);
+                };
+                return ShowForm(form) == DialogResult.OK ? picked : null;
+            }
+        }
 
         public string PickFile(Helper helper)
         {
@@ -266,7 +394,7 @@ namespace PdmLite
                     list.Items.Clear();
                     foreach (Answer file in found)
                         list.Items.Add(new ListViewItem(new[] { file.Text("name"), file.Text("part_number"),
-                            FileStatus.StateName(file.Text("state")), file.Text("folder") }) { ImageKey = icons.For(FileStatus.KindOf(file.Text("name")), "") });
+                            FileStatus.NameOfState(file), file.Text("folder") }) { ImageKey = icons.For(FileStatus.KindOf(file.Text("name")), "") });
                     if (list.Items.Count > 0) list.Items[0].Selected = true;
                     Ui.FitColumns(list, scale);
                 };
@@ -299,15 +427,15 @@ namespace PdmLite
 
         public void EditSettings(Helper helper)
         {
+            bool addNew = true;
             string server = "http://127.0.0.1:7300";
             string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "PDMLite");
-            bool connected = false;
-            try
+                        try
             {
                 Answer current = helper.Run("settings");
                 server = current.Text("server");
                 folder = current.Text("folder");
-                connected = true;
+                addNew = !current.Has("add_new_files") || current.Is("add_new_files");
             }
             catch (VaultException) { } // Not set up yet, so offer the defaults.
 
@@ -315,8 +443,6 @@ namespace PdmLite
             using (PdmForm form = NewForm("settings", "PDMLite settings", 550, 570, 440, 330))
             {
                 TextBox address = new TextBox { Text = server };
-                TextBox username = new TextBox();
-                TextBox password = new TextBox { UseSystemPasswordChar = true };
                 CheckBox byKey = new ThemedCheckBox(form.Theme, "Use a &key instead (from: pdm key-add NAME)") { AutoSize = true };
                 TextBox key = new TextBox { UseSystemPasswordChar = true };
                 TextBox place = new TextBox { Text = folder };
@@ -332,16 +458,15 @@ namespace PdmLite
                     rows.Controls.Add(box);
                 };
                 add("&Server address", address);
-                add("&Username", username);
-                add("&Password", password);
                 add(null, byKey);
                 add(null, key);
                 add("Vault &folder on this computer, shown in File Explorer", place);
                 CheckBox sameVault = new ThemedCheckBox(form.Theme, "The folder already &holds this vault's files, so use it as it is") { AutoSize = true };
                 add(null, sameVault);
-                if (connected)
+                CheckBox addFiles = new ThemedCheckBox(form.Theme, "Add new files in the vault folder to the vault by &themselves") { AutoSize = true, Checked = addNew };
+                add(null, addFiles);
                 {
-                    Label note = new Label { Text = "To change only the folder, leave the sign-in empty.", AutoSize = true, ForeColor = form.Theme.Faint };
+                    Label note = new Label { Text = "You sign in from the PDMLite icon by the clock. A new server address signs you out.", AutoSize = true, ForeColor = form.Theme.Faint };
                     notes.Add(note);
                     rows.Controls.Add(note);
                 }
@@ -352,22 +477,17 @@ namespace PdmLite
                     box.TabStop = yes;
                     box.BackColor = yes ? form.Theme.Field : form.Theme.Back;
                 };
-                Action choose = delegate
-                {
-                    usable(key, byKey.Checked);
-                    usable(username, !byKey.Checked);
-                    usable(password, !byKey.Checked);
-                };
+                Action choose = delegate { usable(key, byKey.Checked); };
                 byKey.CheckedChanged += delegate { Ui.Guard(delegate { choose(); }); };
                 choose();
                 form.Controls.Add(rows);
-                Button connect = AddButtons(form, "Connect", true);
+                Button connect = AddButtons(form, "Save", true);
                 form.AcceptButton = connect;
                 Action wrap = delegate
                 {
                     Size most = new Size(Math.Max(200, form.ClientSize.Width - form.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth), 0);
                     foreach (Label label in notes) label.MaximumSize = most;
-                    byKey.MaximumSize = sameVault.MaximumSize = most;
+                    byKey.MaximumSize = sameVault.MaximumSize = addFiles.MaximumSize = most;
                 };
                 form.Sizes.Add(delegate { wrap(); });
                 // A scroll bar only when the screen is too low for all of it.
@@ -399,17 +519,13 @@ namespace PdmLite
                     {
                         Dictionary<string, object> request = new Dictionary<string, object>();
                         request["same_vault"] = sameVault.Checked;
+                        request["add_new_files"] = addFiles.Checked;
                         request["server"] = address.Text.Trim();
                         request["folder"] = place.Text.Trim();
                         if (byKey.Checked) request["key"] = key.Text.Trim();
-                        else
-                        {
-                            request["username"] = username.Text.Trim();
-                            // As typed: a password may start or end with a space.
-                            request["password"] = password.Text;
-                        }
+                        else request["later"] = true;
                         Answer me = helper.Send(request, "setup");
-                        Tell("Connected as " + me.Text("user") + " on " + me.Text("computer") + ".");
+                        Tell(me.Is("signed_out") ? "Saved. Sign in to use the vault." : "Saved. Connected as " + me.Text("user") + " on " + me.Text("computer") + ".");
                         return;
                     }
                     catch (VaultException ex) { Tell(ex.Message); }

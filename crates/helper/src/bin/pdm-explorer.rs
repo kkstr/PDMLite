@@ -22,6 +22,7 @@ mod background {
 
     use anyhow::{Context, Result};
     use clap::Parser;
+    use pdm_helper::dropped::Adder;
     use pdm_helper::explorer::{self, Folder};
     use pdm_helper::settings::Settings;
     use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
@@ -41,6 +42,9 @@ mod background {
         /// Milliseconds between looks at the vault
         #[arg(long, default_value_t = 5000)]
         every: u64,
+        /// Milliseconds a new file has to stay as it is before it is added. For tests
+        #[arg(long, default_value_t = 10_000)]
+        settle: u64,
     }
 
     /// Only the latest run, and only changes, so it stays small.
@@ -90,8 +94,9 @@ mod background {
             last: String::new(),
         };
         let mut current: Option<(Settings, Folder)> = None;
+        let mut adder = Adder::new(&path, Duration::from_millis(cli.settle));
         loop {
-            match turn(&path, &mut current, cli.folder_only) {
+            match turn(&path, &mut current, &mut adder, cli.folder_only) {
                 Ok(problems) if problems.is_empty() => log.say("up to date".into()),
                 Ok(problems) => log.say(problems.join("; ")),
                 Err(e) => log.say(format!("{e:#}")),
@@ -103,6 +108,7 @@ mod background {
     fn turn(
         path: &Path,
         current: &mut Option<(Settings, Folder)>,
+        adder: &mut Adder,
         folder_only: bool,
     ) -> Result<Vec<String>> {
         let settings = Settings::load(path)?;
@@ -118,12 +124,47 @@ mod background {
         if current.is_none() {
             let folder = Folder::open(settings.clone())?;
             if !folder_only {
-                menu::add(&settings.folder)?;
+                menu::add(&settings.folder, !settings.key.is_empty())?;
             }
             *current = Some((settings, folder));
         }
-        let (_, folder) = current.as_mut().context("no folder")?;
-        folder.sync()
+        let (settings, folder) = current.as_mut().context("no folder")?;
+        folder.pass_on(adder)?;
+        if settings.key.is_empty() {
+            let mut problems = clear(path, settings)?;
+            if settings.add_new_files {
+                let why = "you are signed out of the vault";
+                problems.extend(folder.add_dropped(adder, Some(why))?);
+            } else {
+                adder.off();
+            }
+            return Ok(problems);
+        }
+        let synced = folder.sync();
+        if !settings.add_new_files {
+            adder.off();
+            return synced;
+        }
+        let trouble = synced.as_ref().err().map(|e| format!("{e:#}"));
+        let added = folder.add_dropped(adder, trouble.as_deref());
+        let mut problems = synced?;
+        problems.extend(added?);
+        Ok(problems)
+    }
+
+    /// After signing out: takes the unchanged copies off the disk, as `pdm-helper sign-out` asked.
+    /// What is in use stays asked for, and is tried again.
+    fn clear(path: &Path, settings: &Settings) -> Result<Vec<String>> {
+        let request = path.with_extension("clear");
+        let Ok(text) = fs::read(&request) else {
+            return Ok(vec!["signed out".into()]);
+        };
+        let keep = serde_json::from_slice(&text).context("reading what to keep")?;
+        let (_, left) = explorer::clear_copies(&settings.folder, &keep)?;
+        if left.is_empty() {
+            fs::remove_file(&request)?;
+        }
+        Ok(left)
     }
 
     /// The right-click menu, the place under This PC, and starting at sign-in. All for this user
@@ -134,22 +175,19 @@ mod background {
 
         const MENU: &str = r"Software\Classes\*\shell\PDMLite";
         const START: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-        const ITEMS: [(&str, &str); 12] = [
+        const ITEMS: [(&str, &str); 7] = [
             ("get-latest", "Get latest version"),
             ("check-out", "Check out"),
             ("check-in", "Check in..."),
             ("undo-check-out", "Undo check-out"),
-            ("release", "Release"),
-            ("new-revision", "New revision"),
-            ("minor-edit", "Minor edit"),
-            ("finish-minor-edit", "Finish minor edit"),
-            ("retire", "Retire"),
-            ("reinstate", "Reinstate"),
+            // One item, because the workflow says what the changes are called and which are possible.
+            ("change-state", "Change state..."),
             ("rename", "Rename or move..."),
             ("status", "Status"),
         ];
 
-        pub fn add(folder: &Path) -> Result<()> {
+        /// Signed out, the menu offers signing in and nothing else.
+        pub fn add(folder: &Path, signed_in: bool) -> Result<()> {
             let me = std::env::current_exe()?;
             CURRENT_USER
                 .create(START)?
@@ -163,10 +201,20 @@ mod background {
             menu.set_string("SubCommands", "")?;
             let inside = format!("System.ParsingPath:~<\"{}\\\"", folder.display());
             menu.set_string("AppliesTo", inside)?;
-            for (i, (action, title)) in ITEMS.iter().enumerate() {
+            let items: &[(&str, &str)] = if signed_in {
+                &ITEMS
+            } else {
+                &[("sign-in", "Sign in...")]
+            };
+            for (i, (action, title)) in items.iter().enumerate() {
                 let item = CURRENT_USER.create(format!(r"{MENU}\shell\{i:02}"))?;
                 item.set_string("MUIVerb", title)?;
-                let command = format!("\"{}\" {action} \"%1\"", program.display());
+                let command = if signed_in {
+                    format!("\"{}\" {action} \"%1\"", program.display())
+                } else {
+                    let window = me.with_file_name("PdmLite.Admin.exe");
+                    format!("\"{}\" --{action}", window.display())
+                };
                 item.create("command")?.set_string("", command)?;
             }
             place(folder)

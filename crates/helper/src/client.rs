@@ -8,12 +8,15 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use ureq::http::Response;
 use ureq::{Agent, Body, SendBody, Timeout};
-use vault::{Actor, Card, FileInfo, Relocation, UsedVersion, Version};
+use vault::{Actor, Card, Export, FileInfo, Job, Relocation, UsedVersion, Version};
 use working::Source;
 
 const TOO_OLD_TO_SIGN_IN: &str = "the vault server is too old to sign in with a password; upgrade it, or use a key from pdm key-add";
+const TOO_OLD_TO_ADD: &str =
+    "the vault server is too old to add files from File Explorer; upgrade it first";
 const TOO_OLD: &str = "the vault server is too old to rename or move files; upgrade it first";
 /// Said when a change was sent but no proper answer came back.
 const UNSURE: &str = "the change may have been stored; refresh and look before trying again";
@@ -67,8 +70,14 @@ pub struct Client {
 pub struct UploadHeader<'a> {
     pub checksum: String,
     pub comment: &'a str,
-    pub references: Vec<UsedVersion>,
+    /// {name, version, quantity, configuration?} for each.
+    pub references: Vec<Value>,
     pub card: &'a std::collections::BTreeMap<String, String>,
+    /// What each configuration holds. Only for a server that knows of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub configurations: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_configuration: Option<&'a str>,
 }
 
 impl Client {
@@ -205,6 +214,42 @@ impl Client {
         Ok(())
     }
 
+    /// One request for the administration window, answered with the status and whatever came
+    /// back. An error means that the server never answered.
+    pub fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<(u16, Value)> {
+        let url = self.url(path);
+        let auth = self.auth();
+        let empty = serde_json::json!({});
+        let body = body.unwrap_or(&empty);
+        let reply = match method {
+            "GET" => self.agent.get(url).header("Authorization", auth).call(),
+            "DELETE" => self.agent.delete(url).header("Authorization", auth).call(),
+            "POST" => self
+                .agent
+                .post(url)
+                .header("Authorization", auth)
+                .send_json(body),
+            "PUT" => self
+                .agent
+                .put(url)
+                .header("Authorization", auth)
+                .send_json(body),
+            _ => bail!("there is no such kind of request"),
+        };
+        let reply = match reply {
+            Err(e) if method != "GET" && !never_sent(&e) => bail!(
+                "the vault server at {} didn't answer: {e}. {UNSURE}",
+                self.server
+            ),
+            other => other.map_err(|e| {
+                anyhow!("the vault server at {} can't be reached: {e}", self.server)
+            })?,
+        };
+        let status = reply.status().as_u16();
+        let text = reply.into_body().read_to_string().unwrap_or_default();
+        Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
+    }
+
     pub fn me(&self) -> Result<Actor> {
         self.get("/me")?.context("this is not a PDMLite server")
     }
@@ -279,9 +324,60 @@ impl Client {
         Ok(files)
     }
 
+    /// Moves files and stores new content for some of them, all in one step or not at all. The
+    /// contents follow `change` in the order of its "updates".
+    pub fn transition_with_content(
+        &self,
+        change: &Value,
+        contents: &[PathBuf],
+    ) -> Result<Vec<FileInfo>> {
+        let mut line = serde_json::to_vec(change)?;
+        line.push(b'\n');
+        let mut size = 0;
+        let mut body: Box<dyn Read> = Box::new(io::Cursor::new(line));
+        for path in contents {
+            let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+            size += file.metadata()?.len();
+            body = Box::new(body.chain(file));
+        }
+        let reply = self
+            .agent
+            .post(self.url("/transition-with-content"))
+            .config()
+            .timeout_per_read(Some(self.patience.for_upload(size)))
+            .build()
+            .header("Authorization", self.auth())
+            .header("Content-Type", "application/octet-stream")
+            .send(SendBody::from_reader(&mut body));
+        let reply = self
+            .check_change(reply)?
+            .context("the server can't store what is written at release")?;
+        parse(reply).context(UNSURE)
+    }
+
     /// Runs an action that needs nothing but the file's name.
     pub fn act<T: DeserializeOwned + Trusted>(&self, name: &str, action: &str) -> Result<T> {
         self.post(name, action, SendBody::none(), self.patience.silence)
+    }
+
+    /// The ways a file can go from the state it is in, for whoever asks. `None` from a server
+    /// whose states are fixed.
+    pub fn transitions(&self, name: &str) -> Result<Option<Value>> {
+        let steps: Option<Steps> = self.get(&format!("/files/{}/transitions", encode(name)))?;
+        Ok(steps.map(|steps| Value::Array(steps.0)))
+    }
+
+    /// Moves several files the same way, all of them or none. `body` is as the server takes it.
+    pub fn transition(&self, body: &Value) -> Result<Vec<FileInfo>> {
+        let reply = self
+            .agent
+            .post(self.url("/transition"))
+            .header("Authorization", self.auth())
+            .send_json(body);
+        let reply = self
+            .check_change(reply)?
+            .context("the server is too old for this")?;
+        parse(reply)
     }
 
     pub fn move_to(&self, name: &str, folder: &str) -> Result<()> {
@@ -307,6 +403,95 @@ impl Client {
             .check(reply)?
             .with_context(|| format!("{name} v{version} is not in the vault"))?;
         io::copy(&mut body.into_reader(), to).with_context(|| format!("downloading {name}"))?;
+        Ok(())
+    }
+
+    /// Adds a file that was put into the vault folder, into the vault folder it lies in.
+    pub fn add_dropped(
+        &self,
+        name: &str,
+        folder: &str,
+        checksum: vault::Checksum,
+        content: &Path,
+    ) -> Result<Version> {
+        let header = serde_json::json!({ "checksum": checksum, "folder": folder });
+        let mut line = serde_json::to_vec(&header)?;
+        line.push(b'\n');
+        let file = File::open(content).with_context(|| format!("opening {}", content.display()))?;
+        let answer = self.patience.for_upload(file.metadata()?.len());
+        let mut body = line.chain(file);
+        let reply = self
+            .agent
+            .post(self.url(&format!("/files/{}/add-dropped", encode(name))))
+            .config()
+            .timeout_per_read(Some(answer))
+            .build()
+            .header("Authorization", self.auth())
+            .header("Content-Type", "application/octet-stream")
+            .send(SendBody::from_reader(&mut body));
+        parse(self.check_change(reply)?.context(TOO_OLD_TO_ADD)?).context(UNSURE)
+    }
+
+    /// Empty from a server that knows of no jobs.
+    pub fn jobs(&self) -> Result<Vec<Job>> {
+        Ok(self.get("/jobs")?.unwrap_or_default())
+    }
+
+    /// "take", "renew", "skipped" or "failed".
+    pub fn job(&self, id: i64, what: &str, message: Option<&str>) -> Result<Job> {
+        let request = self
+            .agent
+            .post(self.url(&format!("/jobs/{id}/{what}")))
+            .header("Authorization", self.auth());
+        let reply = match message {
+            Some(message) => request.send_json(serde_json::json!({ "message": message })),
+            None => request.send_empty(),
+        };
+        let reply = self
+            .check_change(reply)?
+            .with_context(|| format!("there is no job {id}"))?;
+        parse(reply)
+    }
+
+    pub fn finish_job(&self, id: i64, name: &str, content: &Path) -> Result<Export> {
+        let file = File::open(content).with_context(|| format!("opening {}", content.display()))?;
+        let (checksum, size) = vault::Checksum::of(&file)?;
+        let mut line =
+            serde_json::to_vec(&serde_json::json!({ "name": name, "checksum": checksum }))?;
+        line.push(b'\n');
+        let file = File::open(content).with_context(|| format!("opening {}", content.display()))?;
+        let mut body = line.chain(file);
+        let reply = self
+            .agent
+            .post(self.url(&format!("/jobs/{id}/done")))
+            .config()
+            .timeout_per_read(Some(self.patience.for_upload(size)))
+            .build()
+            .header("Authorization", self.auth())
+            .header("Content-Type", "application/octet-stream")
+            .send(SendBody::from_reader(&mut body));
+        let reply = self
+            .check_change(reply)?
+            .with_context(|| format!("there is no job {id}"))?;
+        parse(reply).context(UNSURE)
+    }
+
+    /// Newest first. Empty from a server that knows of none.
+    pub fn exports(&self, name: &str) -> Result<Vec<Export>> {
+        let path = format!("/files/{}/exports", encode(name));
+        Ok(self.get(&path)?.unwrap_or_default())
+    }
+
+    pub fn download_export(&self, id: i64, to: &mut dyn Write) -> Result<()> {
+        let reply = self
+            .agent
+            .get(self.url(&format!("/exports/{id}/content")))
+            .header("Authorization", self.auth())
+            .call();
+        let body = self
+            .check(reply)?
+            .with_context(|| format!("there is no export {id}"))?;
+        io::copy(&mut body.into_reader(), to).context("downloading the export")?;
         Ok(())
     }
 
@@ -354,6 +539,17 @@ fn parse<T: DeserializeOwned + Trusted>(body: Body) -> Result<T> {
     let answer: T = serde_json::from_reader(io::BufReader::new(body.into_reader()))
         .context("the server's answer made no sense; it may be a different version")?;
     answer.trusted()
+}
+
+/// The steps a file can go. Only shown, and sent back by number, so nothing in them is trusted.
+#[derive(serde::Deserialize)]
+#[serde(transparent)]
+struct Steps(Vec<Value>);
+
+impl Trusted for Steps {
+    fn trusted(self) -> Result<Self> {
+        Ok(self)
+    }
 }
 
 /// What an answer must pass before it is used. A new kind of answer can't be read without saying
@@ -432,6 +628,10 @@ without_paths!(
     Card,
     SignedIn,
     Version,
+    Job,
+    Vec<Job>,
+    Export,
+    Vec<Export>,
     Vec<Version>,
     Vec<UsedVersion>
 );
