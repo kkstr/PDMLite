@@ -990,3 +990,46 @@ fn the_server_and_folder_can_be_saved_before_signing_in() {
     );
     assert!(s.connected("LATER"));
 }
+
+#[test]
+fn a_file_is_checked_approved_and_released_through_the_workflows_own_steps() {
+    let s = with_a_part();
+    let path = s.folder("PC").join("P.SLDPRT");
+    let row = || {
+        let input = json!([path]).to_string();
+        s.ask("PC", &["overview"], &input)["ok"][0].clone()
+    };
+    let step = |name: &str| {
+        let row = row();
+        let ways = row["transitions"].as_array().unwrap();
+        ways.iter()
+            .find(|way| way["name"] == name)
+            .unwrap_or_else(|| panic!("{name}: {ways:?}"))
+            .clone()
+    };
+    let go = |way: &Value, values: Value| {
+        let request = json!({"transition": way["id"], "files": [path], "values": values,
+            "latest": true});
+        s.ask("PC", &["transition"], &request.to_string())
+    };
+
+    let check = step("Check");
+    // What is asked comes with the step, and a value left out is refused.
+    assert_eq!(check["asks"][0]["variable"], "Checked By", "{check}");
+    assert!(go(&check, json!({}))["error"].is_string());
+    let today = "2026-01-02";
+    let reply = go(&check, json!({"Checked By": "ab", "Checked Date": today}));
+    assert_eq!(reply["ok"][0]["state_name"], "Checked", "{reply}");
+
+    // What is on the screen must be what gets approved.
+    working::set_writable(&path, true).unwrap();
+    fs::write(&path, "other").unwrap();
+    let approve = step("Approve");
+    let values = json!({"Approved By": "cd", "Approved Date": today});
+    refused(&go(&approve, values.clone()), "not the latest version");
+    fs::write(&path, "one").unwrap();
+    assert!(go(&approve, values)["ok"].is_array());
+
+    let reply = go(&step("Release"), json!({}));
+    assert_eq!(reply["ok"][0]["state"], "released", "{reply}");
+}

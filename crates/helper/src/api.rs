@@ -105,7 +105,7 @@ pub fn api(client: &Client, request: &Request) -> Result<Value> {
 /// answer.
 pub fn session(settings: Option<&Settings>) -> Value {
     let mut session = json!({
-        "signed_in": false, "user": "", "full_name": "", "admin": false, "rights": [],
+        "signed_in": false, "user": "", "full_name": "", "initials": "", "admin": false, "rights": [],
         "server": "", "folder": "", "reachable": false, "api": 0, "keep": false,
         "clear_copies": true,
     });
@@ -125,7 +125,7 @@ pub fn session(settings: Option<&Settings>) -> Value {
             session["reachable"] = json!(true);
             session["api"] = json!(me.get("api").and_then(Value::as_u64).unwrap_or(1));
             session["user"] = me.get("user").cloned().unwrap_or_default();
-            for field in ["full_name", "admin", "rights"] {
+            for field in ["full_name", "initials", "admin", "rights"] {
                 if let Some(value) = me.get(field) {
                     session[field] = value.clone();
                 }

@@ -321,6 +321,26 @@ impl Client {
         self.post(name, action, SendBody::none(), self.patience.silence)
     }
 
+    /// The ways a file can go from the state it is in, for whoever asks. `None` from a server
+    /// whose states are fixed.
+    pub fn transitions(&self, name: &str) -> Result<Option<Value>> {
+        let steps: Option<Steps> = self.get(&format!("/files/{}/transitions", encode(name)))?;
+        Ok(steps.map(|steps| Value::Array(steps.0)))
+    }
+
+    /// Moves several files the same way, all of them or none. `body` is as the server takes it.
+    pub fn transition(&self, body: &Value) -> Result<Vec<FileInfo>> {
+        let reply = self
+            .agent
+            .post(self.url("/transition"))
+            .header("Authorization", self.auth())
+            .send_json(body);
+        let reply = self
+            .check_change(reply)?
+            .context("the server is too old for this")?;
+        parse(reply)
+    }
+
     pub fn move_to(&self, name: &str, folder: &str) -> Result<()> {
         let reply = self
             .agent
@@ -391,6 +411,17 @@ fn parse<T: DeserializeOwned + Trusted>(body: Body) -> Result<T> {
     let answer: T = serde_json::from_reader(io::BufReader::new(body.into_reader()))
         .context("the server's answer made no sense; it may be a different version")?;
     answer.trusted()
+}
+
+/// The steps a file can go. Only shown, and sent back by number, so nothing in them is trusted.
+#[derive(serde::Deserialize)]
+#[serde(transparent)]
+struct Steps(Vec<Value>);
+
+impl Trusted for Steps {
+    fn trusted(self) -> Result<Self> {
+        Ok(self)
+    }
 }
 
 /// What an answer must pass before it is used. A new kind of answer can't be read without saying

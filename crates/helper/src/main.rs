@@ -81,6 +81,8 @@ enum Command {
     PrepareRelocation,
     /// Rename and move, with those changed copies, given as JSON on standard input
     Relocate,
+    /// Change the state of files. {transition, files, values?, comment?, latest?} on standard input.
+    Transition,
 }
 
 #[derive(Deserialize)]
@@ -146,6 +148,21 @@ struct ChangedUser {
 /// What the add-in read from the open file.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct TransitionRequest {
+    transition: i64,
+    /// The local files to move.
+    files: Vec<PathBuf>,
+    #[serde(default)]
+    values: BTreeMap<String, String>,
+    #[serde(default)]
+    comment: String,
+    /// Set when what is on the screen is what gets approved or released, so it must be the
+    /// latest.
+    #[serde(default)]
+    latest: bool,
+}
+
+#[derive(Deserialize)]
 struct CheckInRequest {
     file: PathBuf,
     comment: String,
@@ -266,6 +283,7 @@ fn run(cli: Cli) -> Result<Value> {
             }
             Ok(json!(client.act::<FileInfo>(name, &action)?))
         }
+        Command::Transition => transition(&client, &settings, from_input()?),
         Command::Open { name } => open(&client, &settings, &name),
         Command::Relocation { name } => relocation(&client, &settings, &name),
         Command::PrepareRelocation => prepare_relocation(&client, &settings, &from_input()?),
@@ -724,6 +742,8 @@ fn overview(client: &Client, settings: &Settings, paths: &[PathBuf]) -> Result<V
                 .map(move |name| (name.to_lowercase(), file.clone()))
         })
         .collect();
+    // The same for every file in one state, so asked once for each.
+    let mut ways = HashMap::<String, Option<Value>>::new();
     let mut rows = Vec::new();
     for path in paths {
         let missing = !path.try_exists().unwrap_or(false);
@@ -736,7 +756,17 @@ fn overview(client: &Client, settings: &Settings, paths: &[PathBuf]) -> Result<V
         } else {
             local_version(client, &file.name, path)?
         };
+        let transitions = if file.checkout.is_some() || file.deleted {
+            None
+        } else if let Some(known) = ways.get(&file.state_key) {
+            known.clone()
+        } else {
+            let asked = client.transitions(&file.name)?;
+            ways.insert(file.state_key.clone(), asked.clone());
+            asked
+        };
         rows.push(json!({
+            "transitions": transitions,
             "in_vault": true,
             "missing": missing,
             "held_here": mine(file, &me),
@@ -883,6 +913,29 @@ fn check_in(client: &Client, settings: &Settings, request: &CheckInRequest) -> R
         "part_number": part_number,
         "warning": warning.map(|e| format!("{e:#}")),
     }))
+}
+
+fn transition(client: &Client, settings: &Settings, request: TransitionRequest) -> Result<Value> {
+    let mut names = Vec::new();
+    for path in &request.files {
+        let name = file_name(path)?;
+        in_its_place(client, settings, path)?;
+        // One that isn't on this computer can't differ from what is looked at.
+        if request.latest
+            && path.try_exists()?
+            && local_version(client, name, path)? != Some(latest(client, name)?.number)
+        {
+            bail!("this copy of {name} is not the latest version in the vault");
+        }
+        names.push(name.to_owned());
+    }
+    let moved = client.transition(&json!({
+        "transition": request.transition,
+        "files": names,
+        "values": request.values,
+        "comment": request.comment,
+    }))?;
+    Ok(json!(moved))
 }
 
 /// Gets the latest version of everything, not the versions once recorded, because this is for
