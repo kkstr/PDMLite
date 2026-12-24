@@ -290,16 +290,16 @@ namespace PdmLite
         void FillStates(ToolStripItemCollection items)
         {
             items.Clear();
-            foreach (string action in States())
-                AddItem(items, action, VaultActions.Sentence(action), Array.IndexOf(Icons.Commands, action) >= 0 ? action : "release", true);
+            foreach (Step step in States())
+                AddItem(items, step.Action, step.Name, Array.IndexOf(Icons.Commands, step.Action) >= 0 ? step.Action : "release", true);
             if (items.Count == 0) AddItem(items, "", "No change is possible now", null, false);
         }
 
         /// <summary>The state changes that every selected file allows.</summary>
-        IEnumerable<string> States()
+        IEnumerable<Step> States()
         {
             FileStatus first = SelectedStatuses().FirstOrDefault();
-            return first == null ? new string[0] : FileStatus.StateActions(first.RawState).Where(Possible).ToArray();
+            return first == null ? new Step[0] : first.Steps.Where(step => Possible(step.Action)).ToArray();
         }
 
         /// <summary>Whether an action can be done on all selected files. SOLIDWORKS asks this for its own buttons too.</summary>
@@ -483,7 +483,7 @@ namespace PdmLite
             if (card.Has("released"))
             {
                 line("Revision", released.Text("revision"));
-                line("Checked By", released.Text("user"));
+                line("Released by", released.Text("user"));
                 line("Released", Local(released.Text("at")));
             }
             if (_card.Items.Count == 0) _card.Items.Add(new ListViewItem(new[] { "Nothing filled in", "" }) { ForeColor = _theme.Faint });

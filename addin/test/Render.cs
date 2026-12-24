@@ -210,6 +210,15 @@ namespace PdmLite.Test
                 question.Files.Add(new FileChoice { Status = statuses[i], Depth = i == 0 ? 0 : 1, Ticked = i != 2 });
             dialogs.Ask(question);
 
+            next = "check-state";
+            FileQuestion check = new FileQuestion { Title = "Check", Button = "Check", AsksComment = true, Files = question.Files,
+                Hint = "The files that these use are ticked too, because they go together." };
+            check.Fields.Add(new AskField { Variable = "Checked By", Label = "Checked by", Required = true, Value = "tt" });
+            check.Fields.Add(new AskField { Variable = "Checked Date", Label = "Checked date", Required = true, IsDate = true, Value = "2026-01-02" });
+            dialogs.Ask(check);
+            next = "pick-step";
+            dialogs.PickStep("Bracket left.SLDPRT is Checked", new[] { "Approve", "Send back" });
+
             next = "rename";
             dialogs.AskName(new RelocationQuestion(Object(new
             {

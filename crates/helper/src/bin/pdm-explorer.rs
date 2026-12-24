@@ -152,17 +152,13 @@ mod background {
 
         const MENU: &str = r"Software\Classes\*\shell\PDMLite";
         const START: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-        const ITEMS: [(&str, &str); 12] = [
+        const ITEMS: [(&str, &str); 7] = [
             ("get-latest", "Get latest version"),
             ("check-out", "Check out"),
             ("check-in", "Check in..."),
             ("undo-check-out", "Undo check-out"),
-            ("release", "Release"),
-            ("new-revision", "New revision"),
-            ("minor-edit", "Minor edit"),
-            ("finish-minor-edit", "Finish minor edit"),
-            ("retire", "Retire"),
-            ("reinstate", "Reinstate"),
+            // One item, because the workflow says what the changes are called and which are possible.
+            ("change-state", "Change state..."),
             ("rename", "Rename or move..."),
             ("status", "Status"),
         ];

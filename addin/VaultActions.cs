@@ -16,13 +16,23 @@ namespace PdmLite
         public string Path { get { return Status.Path; } }
     }
 
+    /// <summary>A value that a change of state asks for.</summary>
+    public class AskField
+    {
+        public string Variable, Label;
+        /// <summary>A date is kept as YYYY-MM-DD, and shown in the user's own format.</summary>
+        public string Value = "";
+        public bool Required, IsDate;
+    }
+
     /// <summary>What the user is asked before something happens, and the answers.</summary>
     public class FileQuestion
     {
         public string Title, Button, Hint;
         /// <summary>In the order of the assembly's tree.</summary>
         public List<FileChoice> Files;
-        public bool AsksComment, AsksKeep;
+        public bool AsksComment, AsksKeep, CommentRequired;
+        public List<AskField> Fields = new List<AskField>();
         public string Comment = "";
         public bool KeepCheckedOut;
     }
@@ -38,6 +48,8 @@ namespace PdmLite
         bool Ask(FileQuestion question);
         /// <summary>Asks for a new name and folder. Returns false if the user cancels.</summary>
         bool AskName(RelocationQuestion question);
+        /// <summary>Which of these changes of state is meant, or null if the user cancels.</summary>
+        string PickStep(string about, IList<string> names);
         /// <summary>Returns the name of a file in the vault, or null if the user cancels.</summary>
         string PickFile(Helper helper);
     }
@@ -122,8 +134,20 @@ namespace PdmLite
         {
             if (chosen == null || chosen.Count == 0) chosen = new[] { ActiveOrThrow() };
             // Asked before anything slow happens.
-            foreach (FileStatus status in Statuses(chosen))
+            List<FileStatus> asked = Statuses(chosen);
+            foreach (FileStatus status in asked)
                 if (status.Refusal(action) != null) throw new VaultException(status.Refusal(action));
+            if (action == "change-state")
+            {
+                List<Step> ways = asked[0].Steps.Where(way => asked.All(s => s.Step(way.Action) != null)).ToList();
+                if (ways.Count == 0) throw new VaultException("No change of state is possible for all of these files.");
+                string about = asked.Count == 1 ? asked[0].Name + " is " + asked[0].State : asked.Count + " files";
+                string name = _user.PickStep(about, ways.Select(w => w.Name).ToList());
+                if (name == null) return;
+                action = ways.First(w => w.Name == name).Action;
+            }
+            Step step = asked[0].Step(action);
+            if (step != null && step.Id != 0) { ChangeState(step, chosen); return; }
             if (action == "get-latest") { GetLatest(chosen); return; }
             if (action == "rename") { Rename(chosen); return; }
             // Only SOLIDWORKS can read the properties and the list of parts.
@@ -162,6 +186,32 @@ namespace PdmLite
             if (notes.Count > 0) _user.Tell(string.Join("\n\n", notes));
         }
 
+        /// <summary>Moves files along the workflow, all of them in one step or none, with what the step asks.</summary>
+        void ChangeState(Step step, IList<string> chosen)
+        {
+            FileQuestion question = Question(step.Action, chosen);
+            question.Title = question.Button = step.Name;
+            question.AsksComment = true;
+            question.CommentRequired = step.CommentRequired;
+            if (step.Approves && question.Files.Count > 1) question.Hint = "The files that these use are ticked too, because they go together.";
+            string initials = step.Asks.Any(a => a.Text("prefill") == "initials") ? _helper.Run("session").Text("initials") : "";
+            foreach (Answer ask in step.Asks)
+                question.Fields.Add(new AskField
+                {
+                    Variable = ask.Text("variable"), Label = ask.Text("label"), Required = ask.Is("required"),
+                    IsDate = ask.Text("prefill") == "today" || ask.Text("variable").EndsWith("Date", StringComparison.Ordinal),
+                    Value = ask.Text("prefill") == "initials" ? initials : ask.Text("prefill") == "today" ? DateTime.Today.ToString("yyyy-MM-dd") : "",
+                });
+            if (!_user.Ask(question)) return;
+            HashSet<string> wanted = new HashSet<string>(question.Files.Where(f => f.Ticked).Select(f => f.Path), StringComparer.OrdinalIgnoreCase);
+            if (wanted.Count == 0) return;
+            List<string> ordered = PartsFirst(chosen).Where(wanted.Contains).ToList();
+            Dictionary<string, object> values = new Dictionary<string, object>();
+            foreach (AskField field in question.Fields)
+                if (field.Value != "") values[field.Variable] = field.Value;
+            _helper.Send(new { transition = step.Id, files = ordered, values = values, comment = question.Comment, latest = step.Approves }, "transition");
+        }
+
         /// <summary>Returns something the user should know, or null.</summary>
         string One(string action, string path, FileQuestion question)
         {
@@ -198,6 +248,14 @@ namespace PdmLite
             List<FileChoice> files = new List<FileChoice>();
             HashSet<string> listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string path in chosen) Offer(action, _tree.Read(path), 0, asked, statuses, listed, files);
+            Step first = statuses.ContainsKey(chosen[0]) ? statuses[chosen[0]].Step(action) : null;
+            if (first != null)
+            {
+                foreach (FileChoice file in files)
+                    if (asked.Contains(file.Path) && file.Status.Step(action).Id != first.Id)
+                        throw new VaultException("These files are in different states, so " + first.Name + " them one state at a time.");
+                files.RemoveAll(file => file.Status.Step(action).Id != first.Id);
+            }
             FileQuestion question = new FileQuestion { Title = Sentence(action), Button = Sentence(action), Files = files, Hint = "" };
             switch (action)
             {
@@ -221,7 +279,8 @@ namespace PdmLite
         {
             if (!listed.Add(node.Path)) return;
             FileStatus status = statuses[node.Path];
-            bool needed = action == "release" || (action == "check-in" && (!status.InVault || status.Changed));
+            Step step = status.Step(action);
+            bool needed = action == "release" || (action == "check-in" && (!status.InVault || status.Changed)) || (step != null && step.Approves);
             bool offered = status.Refusal(action) == null;
             if (offered)
                 files.Add(new FileChoice { Status = status, Depth = depth, Ticked = needed || asked.Contains(node.Path) });

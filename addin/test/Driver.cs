@@ -28,9 +28,18 @@ namespace PdmLite.Test
         public string LeaveOut = "";
         public bool Keep;
 
+        /// <summary>Set to answer the next questions with Cancel.</summary>
+        public bool Cancel;
+        /// <summary>The change of state to choose when asked which.</summary>
+        public string Step;
+        public string PickStep(string about, IList<string> names) { return names.Contains(Step) ? Step : null; }
+
         public bool Ask(FileQuestion question)
         {
             Offered = string.Join(", ", question.Files.ConvertAll(f => (f.Ticked ? "+" : "-") + f.Status.Name));
+            if (Cancel) return false;
+            // Dates are filled in already, and initials are the user's own to type.
+            foreach (AskField field in question.Fields) if (field.Value == "") field.Value = "tt";
             foreach (FileChoice file in question.Files) if (LeaveOut.Contains(file.Status.Name)) file.Ticked = false;
             question.Comment = "From the test: Ø10 ±0.05";
             question.KeepCheckedOut = Keep;
@@ -64,6 +73,14 @@ namespace PdmLite.Test
         static void Equal(string what, object expected, object actual)
         {
             Check(what, Equals(expected, actual), "expected " + expected + ", got " + actual);
+        }
+
+        /// <summary>The whole way to released, as the workflow of a new vault has it.</summary>
+        static void Release(VaultActions actions, IList<string> files)
+        {
+            actions.Do("step:Check", files);
+            actions.Do("step:Approve", files);
+            actions.Do("step:Release", files);
         }
 
         static void Refused(string what, string reason, Action action)
@@ -179,9 +196,10 @@ namespace PdmLite.Test
             actions.Do("check-in", null);
             Equal("The assembly has its number too", "P-00002", Property(assembly, "Part Number"));
             Equal("And two versions", 2, helper.Run("status", assemblyPath).Part("file").Number("latest_version"));
-            user.LeaveOut = "Test part.SLDPRT";
-            Refused("An assembly isn't released on parts in work", "In Work", delegate { actions.Do("release", null); });
-            user.LeaveOut = "";
+            Refused("Nothing is released before it is checked and approved", "In Work", delegate { actions.Do("step:Release", null); });
+            user.Cancel = true;
+            actions.Do("step:Check", null);
+            user.Cancel = false;
             Equal("But its parts are offered with it", "+Test assembly.SLDASM, +Test part.SLDPRT", user.Offered);
             Several(helper, user, actions, folder);
 
@@ -199,13 +217,13 @@ namespace PdmLite.Test
             foreach (string path in new[] { partPath, assemblyPath, drawingPath })
             {
                 Activate(path);
-                actions.Do("release", null);
+                Release(actions, null);
                 Equal("Released: " + Path.GetFileName(path), "released", helper.Run("status", path).Part("file").Text("state"));
             }
             Refused("A released file can't be checked out", "Released", delegate { actions.Do("check-out", null); });
 
             Activate(partPath);
-            actions.Do("new-revision", null);
+            actions.Do("step:New Revision", null);
             actions.Do("check-out", null);
             file.WriteProperty("Description", "Never checked in");
             file.Save();
@@ -402,7 +420,7 @@ namespace PdmLite.Test
             SaveAs(sheet, drawing);
             Activate(top);
             actions.Do("check-in", null);
-            actions.Do("release", null);
+            Release(actions, null);
             Activate(drawing);
             actions.Do("check-in", null);
             Activate(top);
@@ -446,7 +464,7 @@ namespace PdmLite.Test
             Equal("Rename: the drawing shows the new part", newPart, view.GetReferencedModelName());
 
             // An assembly that isn't in the vault yet, but is open, and one with unsaved changes.
-            actions.Do("new-revision", new[] { sub });
+            actions.Do("step:New Revision", new[] { sub });
             actions.Do("check-out", new[] { sub });
             user.NewName = "Not used.SLDPRT";
             Refused("Rename: refused while an assembly is checked out", "Lever.SLDASM is checked out", delegate { actions.Do("rename", new[] { newPart }); });
@@ -540,10 +558,10 @@ namespace PdmLite.Test
             actions.Do("check-in", null);
             both = helper.Overview(new[] { partPath, assemblyPath });
             Equal("Several: unsaved changes in a part are noticed", "3/3", both[0].Version);
-            actions.Do("release", null);
+            Release(actions, null);
             both = helper.Overview(new[] { partPath, assemblyPath });
             Check("Several: released together", both.TrueForAll(f => f.State == "Released"), both[0].State + ", " + both[1].State);
-            actions.Do("new-revision", null);
+            actions.Do("step:New Revision", null);
             Check("Several: a new revision is only for the chosen file", helper.Overview(new[] { partPath })[0].State == "Released", user.Offered);
             Activate(before);
         }
@@ -570,7 +588,11 @@ namespace PdmLite.Test
             menu.Run("check-out", path);
             Check("Explorer: checked out", helper.Run("status", path).Is("held_here") && !new FileInfo(path).IsReadOnly, "");
             menu.Run("undo-check-out", path);
-            menu.Run("release", path);
+            foreach (string step in new[] { "Check", "Approve", "Release" })
+            {
+                user.Step = step;
+                menu.Run("change-state", path);
+            }
             menu.Run("status", path);
             Check("Explorer: released", user.Told.Count == 1 && user.Told[0].Contains("Released, revision 0"), string.Join("; ", user.Told));
 

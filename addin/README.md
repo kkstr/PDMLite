@@ -66,7 +66,7 @@ The add-in works like the one from SOLIDWORKS PDM. The same actions are in three
 The panel lists the open file and everything it uses:
 
 - **Version** shows yours and the latest, so `2/3` means there is a newer one, and `edited/3` that yours has changes.
-- A pencil means checked out by you, a padlock by someone else, a green tick released, and a plus not in the vault yet.
+- A pencil means checked out by you, a red padlock by someone else, a blue padlock that it is waiting to be approved or released, a green tick released, and a plus not in the vault yet.
 - Select one or more files, then use a button or right-click. With nothing selected, the open file is used.
 - Below the list are the data card, history and where used of the selected file.
 
@@ -79,7 +79,7 @@ assembly, its new and changed parts are ticked too, and a release includes the p
 | Check out | Reserves the open file and makes it editable |
 | Check in | Saves the file, reads its properties and references, and stores a new version. A new file is added |
 | Undo check-out | Lets go of the file. If you changed it, your copy stays and you are told what to do |
-| Release, New revision, Minor edit, Finish minor edit, Retire, Reinstate | The [workflow](../docs/spec.md#workflow-and-revisions) |
+| Change state | Offers the changes the [workflow](../docs/spec.md#workflow-and-revisions) allows, by its own names, such as Check, Approve, Release or Send back. One that asks for values, such as initials and a date, shows them beside the files, which all move together or not at all |
 
 - **Keep checked out** in the check-in window stores a version and lets you carry on.
 - **Get latest version** also works on files that are open. SOLIDWORKS reloads them. If it has changes in them that aren't

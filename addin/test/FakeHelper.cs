@@ -41,6 +41,9 @@ static class FakeHelper
                 }
                 answer = rows;
                 break;
+            case "session":
+                answer = new { signed_in = true, initials = "tt" };
+                break;
             case "details":
                 answer = new
                 {
