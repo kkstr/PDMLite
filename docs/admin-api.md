@@ -375,8 +375,10 @@ X10. A file that replaces a checked-out one stays checked out. One that replaces
 47. X5: only a check-in that states references clears the mark, so `pdm check-in` without --uses keeps it. The references
     of an unread version are still an empty list, and programs have to look at "unread". Renaming or deleting a part can't
     see that an unread assembly uses it.
-48. X2: a remembered file is known by its place and by its size and time written, so it stays remembered when renamed or
-    moved. Switching off forgets all of it, so switching on again leaves alone what is there then.
+48. X2: a file that is left out (there at the start, open in SOLIDWORKS, or Cancel) is remembered by its place. It stays
+    left out when renamed or moved: known by size and time written, once its own place is empty, so a copy of it is added.
+    A place that has been empty for 10 seconds is forgotten. It all belongs to one vault folder and one server address,
+    and starts over when either differs. Switching off forgets all of it, so switching on again leaves alone what is there then.
 49. X3: empty files, .tmp* (PDMLite's own downloads) and hidden folders are left too. Nothing is added until no new file
     has appeared for 10 seconds. X4's ~$ rule is for parts, assemblies and drawings.
 50. X8, X9: beside the settings file, pdm-explorer writes NAME.tell.json {"text"} and NAME.ask.json {"id", "text",
