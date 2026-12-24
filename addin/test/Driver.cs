@@ -378,6 +378,8 @@ namespace PdmLite.Test
             string made = new Exporter(_sw).Make(new Answer(new Dictionary<string, object>
                 { { "job", job }, { "file", file }, { "folder", Path.GetDirectoryName(file) }, { "part_number", "P-1" } }));
             Check("Export: " + kind + " of " + Path.GetFileName(file), File.Exists(made) && new FileInfo(made).Length > 0, made);
+            string onDisk = Path.GetFileName(Directory.GetFiles(Path.GetDirectoryName(made), Path.GetFileName(made))[0]);
+            Equal("Export: named as the pattern says", Path.GetFileNameWithoutExtension(file) + "_R0_" + kind + "." + (kind.StartsWith("dxf") ? "dxf" : kind), onDisk);
             return made;
         }
 

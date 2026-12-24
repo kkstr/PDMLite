@@ -521,6 +521,12 @@ namespace PdmLite
         {
             Answer export = ChosenExport();
             if (export == null) return;
+            if (!ExportRules.MayOpen(export.Text("name")))
+            {
+                Say("Files of this kind are not opened from here. Save a copy instead.", false);
+                SaveExport();
+                return;
+            }
             Fetch(export, null, delegate(string path) { System.Diagnostics.Process.Start(path); });
         }
 

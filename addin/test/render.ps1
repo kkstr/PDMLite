@@ -18,7 +18,7 @@ try {
     $csc = "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
     & $csc /nologo /platform:x64 "/out:$temp\fake-helper.exe" /reference:System.Web.Extensions.dll (Join-Path $PSScriptRoot 'FakeHelper.cs')
     if ($LASTEXITCODE -ne 0) { throw 'The stand-in helper did not build.' }
-    $sources = 'Helper.cs', 'CadFile.cs', 'VaultActions.cs', 'Relocator.cs', 'FileTree.cs', 'FileStatus.cs', 'Icons.cs', 'Theme.cs', 'Ui.cs', 'Windows.cs', 'Panel.cs', 'Account.cs', 'test\Render.cs' |
+    $sources = 'Helper.cs', 'CadFile.cs', 'VaultActions.cs', 'Relocator.cs', 'FileTree.cs', 'FileStatus.cs', 'Icons.cs', 'Theme.cs', 'Ui.cs', 'Windows.cs', 'Panel.cs', 'Account.cs', 'ExportRules.cs', 'test\Render.cs' |
         ForEach-Object { Join-Path $addin $_ }
     & $csc /nologo /platform:x64 /target:winexe /main:PdmLite.Test.Render "/out:$temp\render.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll $references $sources
     if ($LASTEXITCODE -ne 0) { throw 'The drawing program did not build.' }

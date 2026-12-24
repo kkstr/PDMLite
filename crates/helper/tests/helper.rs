@@ -1139,6 +1139,26 @@ fn a_job_from_a_release_is_taken_done_and_its_export_fetched() {
     assert_eq!(done["ok"]["name"], "P_R0.step", "{done}");
     assert_eq!(s.ask("PC", &["jobs"], "")["ok"], json!([]));
 
+    // A job that stopped SOLIDWORKS is ended for good, whether it was still taken or back to
+    // waiting. One that is done is left as it is.
+    let stop = json!({"id": id, "message": "SOLIDWORKS stopped during this export."}).to_string();
+    let reply = s.ask("PC", &["stop-job"], &stop);
+    assert_eq!(reply["ok"], json!({"stopped": false}), "{reply}");
+    let number = id.as_i64().unwrap();
+    for taken_first in [true, false] {
+        let admin_again = s.vault().redo_job(number).unwrap();
+        assert_eq!(admin_again.state, vault::JobState::Waiting);
+        if taken_first {
+            s.ask("PC", &["take-job"], &json!({"id": id}).to_string());
+        }
+        let reply = s.ask("PC", &["stop-job"], &stop);
+        assert_eq!(reply["ok"], json!({"stopped": true}), "{reply}");
+        assert_eq!(s.ask("PC", &["jobs"], "")["ok"], json!([]));
+        let jobs = s.vault().export_jobs(None).unwrap();
+        assert_eq!(jobs[0].state, vault::JobState::Failed);
+        assert_eq!(jobs[0].message, "SOLIDWORKS stopped during this export.");
+    }
+
     let exports = s.ask("PC", &["exports", "P.SLDPRT"], "")["ok"].clone();
     let request = json!({"file": "P.SLDPRT", "id": exports[0]["id"]});
     let saved = s.ask("PC", &["save-export"], &request.to_string())["ok"]["path"].clone();

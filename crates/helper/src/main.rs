@@ -95,6 +95,9 @@ enum Command {
     RenewJob,
     /// Store what a job made. {id, name, path} on standard input.
     FinishJob,
+    /// End a job as failed for good, so that only a person starts it again. {id, message} on
+    /// standard input.
+    StopJob,
     /// Say why a job made nothing. {id, skipped, message} on standard input.
     EndJob,
     /// What has been made from a file, newest first.
@@ -225,6 +228,12 @@ struct EndRequest {
     /// Nothing to make from this file, as opposed to something going wrong.
     #[serde(default)]
     skipped: bool,
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct StopRequest {
+    id: i64,
     message: String,
 }
 
@@ -373,6 +382,7 @@ fn run(cli: Cli) -> Result<Value> {
         )?)),
         Command::FinishJob => finish_job(&client, from_input()?),
         Command::EndJob => end_job(&client, from_input()?),
+        Command::StopJob => stop_job(&client, from_input()?),
         Command::Exports { name } => Ok(json!(client.exports(&name)?)),
         Command::SaveExport => save_export(&client, from_input()?),
         Command::Open { name } => open(&client, &settings, &name),
@@ -1229,6 +1239,26 @@ fn end_job(client: &Client, request: EndRequest) -> Result<Value> {
         what,
         Some(&request.message)
     )?))
+}
+
+/// For a job that must not be tried again by itself. The server gives a failed job another go, so
+/// it is failed until it says so no more, without fetching or running anything. One that another
+/// computer is doing by now is left to it.
+fn stop_job(client: &Client, request: StopRequest) -> Result<Value> {
+    let me = client.me()?;
+    loop {
+        let Some(job) = client.jobs()?.into_iter().find(|job| job.id == request.id) else {
+            return Ok(json!({ "stopped": false }));
+        };
+        match job.state {
+            JobState::Waiting => {
+                client.job(job.id, "take", None)?;
+            }
+            JobState::Running if job.computer.as_deref() == Some(me.computer.as_str()) => {}
+            state => return Ok(json!({ "stopped": state == JobState::Failed })),
+        }
+        client.job(job.id, "failed", Some(&request.message))?;
+    }
 }
 
 /// Writes an export where the user wants it, or under its own name in a new folder in Temp.

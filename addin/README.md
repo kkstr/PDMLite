@@ -71,16 +71,13 @@ The panel lists the open file and everything it uses:
 - Below the list are the data card, history, where used and exports of the selected file. Double-click an export to
   open it, or right-click it to save a copy.
 - **Actions on a change of state** (set up by an administrator) make files such as STEP, STL, DXF or PDF. While
-  SOLIDWORKS is open and the keyboard and mouse have been still for ten seconds, the add-in does the waiting ones, one at a
-  time, on copies from the vault that are never shown. One whose files you have open waits until you close them, and a macro
-  waits until nothing is open. The icon by the clock says how many wait, and PDM Admin lists them
-  under Jobs, with why one failed.
-
-Check in, release and the other changes first show every file they are about to touch, with tick boxes. When you check in an
-assembly, its new and changed parts are ticked too, and a release includes the parts that aren't released yet.
-
-| Action | What happens |
-| --- | --- |
+  SOLIDWORKS is open, the keyboard and mouse have been still for ten seconds and no open document has unsaved changes,
+  the add-in does the waiting ones, one at a time, on copies from the vault. **The drawing or part is briefly visible
+  while it is exported**, because SOLIDWORKS crashes when it exports one that is hidden. A job whose files you have open
+  waits until you close them, and a macro waits until nothing is open. If SOLIDWORKS stops during an export, that job is
+  marked as failed and is only tried again when an administrator says so. The icon by the clock says how many wait, and
+  PDM Admin lists them under Jobs, with why one failed.
+- | --- |
 | Open from vault | Finds a file and gets the latest version of it and everything it uses |
 | Check out | Reserves the open file and makes it editable |
 | Check in | Saves the file, reads its properties and references, and stores a new version. A new file is added |

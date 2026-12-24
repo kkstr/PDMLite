@@ -63,6 +63,7 @@ namespace PdmLite.Test
             _out = args[1];
             Directory.CreateDirectory(_out);
             OwnAccordRule();
+            ExportRule();
             foreach (bool dark in new[] { true, false })
             {
                 Contrast(new Theme(dark));
@@ -75,6 +76,40 @@ namespace PdmLite.Test
         }
 
         /// <summary>A sign-in window that nobody asked for stays away after Cancel. No window is involved.</summary>
+        static void ExportRule()
+        {
+            Action<string, bool> need = delegate(string what, bool good)
+            {
+                if (!good) _failures++;
+                Console.WriteLine("{0} export: {1}", good ? "ok  " : "FAIL", what);
+            };
+            need("taken only when still and nothing is unsaved",
+                ExportRules.MayTake(true, false) && !ExportRules.MayTake(false, false) && !ExportRules.MayTake(true, true));
+            DateTime now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc), end = now.AddMinutes(30);
+            need("done when all is still clear", ExportRules.Taken(true, false, true, now, end) == ExportRules.Next.Export);
+            need("held while the user is back, has unsaved work or has the file open",
+                ExportRules.Taken(false, false, true, now, end) == ExportRules.Next.Hold &&
+                ExportRules.Taken(true, true, true, now, end) == ExportRules.Next.Hold &&
+                ExportRules.Taken(true, false, false, now, end) == ExportRules.Next.Hold);
+            need("let go of after the limit", ExportRules.Taken(true, false, true, end.AddSeconds(1), end) == ExportRules.Next.LetGo);
+
+            string file = Path.Combine(_out, "rule.exporting");
+            ExportMark mark = new ExportMark(file);
+            mark.Clear();
+            need("no mark, no stopped job", !mark.There && mark.Left(process => false) == 0);
+            mark.Write(7, 1234);
+            need("a mark of a running SOLIDWORKS is left alone", new ExportMark(file).Left(process => process == 1234) == 0 && mark.There);
+            need("a mark left by one that is gone names its job", new ExportMark(file).Left(process => false) == 7 && mark.There);
+            mark.Clear();
+            need("cleared after an export that came back", !mark.There);
+            File.WriteAllText(file, "7");
+            need("a mark cut off half written is dropped", mark.Left(process => false) == 0 && !mark.There);
+
+            need("opens drawings and models that were exported", ExportRules.MayOpen("A_R0.PDF") && ExportRules.MayOpen("A.step") && ExportRules.MayOpen("A.dxf"));
+            need("opens nothing that could run", !ExportRules.MayOpen("A.exe") && !ExportRules.MayOpen("A.bat") && !ExportRules.MayOpen("A.lnk") &&
+                !ExportRules.MayOpen("A.pdf.cmd") && !ExportRules.MayOpen("A"));
+        }
+
         static void OwnAccordRule()
         {
             string file = Path.Combine(_out, "rule.asked");

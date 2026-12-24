@@ -15,8 +15,11 @@ namespace PdmLite
     }
 
     /// <summary>
-    /// Does one job's action on the copy that the helper made for it. It works on documents that are never shown, and puts
-    /// every setting of SOLIDWORKS that it changes back.
+    /// Does one job's action on the copy that the helper made for it. It puts every setting of SOLIDWORKS that it changes
+    /// back, and brings the document that was in front to the front again.
+    ///
+    /// The copy is opened in sight, and must be: saving as STEP or STL from a document opened after DocumentVisible(false)
+    /// crashes SOLIDWORKS itself (access violation in SldXltru.dll), and PDF of such a drawing fails.
     /// </summary>
     public class Exporter
     {
@@ -32,7 +35,10 @@ namespace PdmLite
             string source = taken.Text("file"), folder = taken.Text("folder"), kind = action.Text("kind");
             string type = FileStatus.KindOf(source);
             int document = (int)(type == "part" ? swDocumentTypes_e.swDocPART : type == "assembly" ? swDocumentTypes_e.swDocASSEMBLY : swDocumentTypes_e.swDocDRAWING);
-            _sw.DocumentVisible(false, document);
+            IModelDoc2 front = _sw.ActiveDoc as IModelDoc2;
+            string before = front == null ? null : front.GetTitle();
+            // Kept from the start, because a document that died can no longer say what it was called.
+            string opened = null;
             IModelDoc2 doc = null;
             try
             {
@@ -41,6 +47,7 @@ namespace PdmLite
                     "", ref errors, ref warnings);
                 if (doc == null) throw new VaultException("SOLIDWORKS could not open the copy, error " + errors + ".");
                 if (!Same(doc.GetPathName(), source)) throw new VaultException("SOLIDWORKS opened another file of the same name instead of the copy.");
+                opened = doc.GetTitle();
                 IAssemblyDoc assembly = doc as IAssemblyDoc;
                 if (assembly != null) assembly.ResolveAllLightWeightComponents(false);
                 RequireCopies(source, folder);
@@ -57,13 +64,24 @@ namespace PdmLite
                     default: throw new VaultException("This PDMLite doesn't know the action \"" + kind + "\". Update it.");
                 }
                 if (!File.Exists(target)) throw new VaultException("SOLIDWORKS made no file.");
+                // SOLIDWORKS writes some endings in capitals.
+                File.Move(target, target + ".named");
+                File.Move(target + ".named", target);
                 return target;
             }
-            finally
+            finally { Put(opened, before); }
+        }
+
+        /// <summary>Closes the copy and brings back what was in front. It never takes the place of the export's own error.</summary>
+        void Put(string opened, string front)
+        {
+            try
             {
-                if (doc != null) _sw.CloseDoc(doc.GetTitle());
-                _sw.DocumentVisible(true, document);
+                if (opened != null) _sw.CloseDoc(opened);
+                int errors = 0;
+                if (front != null) _sw.ActivateDoc3(front, false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref errors);
             }
+            catch (Exception) { }
         }
 
         static bool Same(string a, string b) { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
