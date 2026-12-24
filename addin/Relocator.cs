@@ -68,13 +68,15 @@ namespace PdmLite
     /// </summary>
     class Relocator
     {
-        class Window { public string Path; public bool WasActive; }
+        internal class Window { public string Path; public bool WasActive; }
         class Step { public string From, To; }
 
         readonly ISldWorks _sw;
         readonly Helper _helper;
         readonly IUser _user;
         readonly Func<string, IModelDoc2> _open;
+        /// <summary>What the user is told when files can't be closed.</summary>
+        public string Nothing = "Nothing was renamed or moved.";
 
         /// <param name="sw">SOLIDWORKS, or null if it isn't running and no SOLIDWORKS file has to change.</param>
         /// <param name="open">Opens a file in SOLIDWORKS.</param>
@@ -168,7 +170,7 @@ namespace PdmLite
         /// <summary>
         /// Closes the affected files and everything open that uses them, because SOLIDWORKS holds on to files by their path.
         /// </summary>
-        void Close(HashSet<string> affected, List<Window> closed)
+        internal void Close(HashSet<string> affected, List<Window> closed)
         {
             // Every open file that is affected or uses something that is, with the number of files it uses. The affected files
             // themselves may be missing from SOLIDWORKS' list, if an assembly loaded them as lightweight.
@@ -188,7 +190,7 @@ namespace PdmLite
             // SOLIDWORKS also says this of files it only rebuilt.
             if (lost.Count > 0 && !_user.Discard("These have to be closed and opened again: " + string.Join(", ", lost) + ".\n\nSOLIDWORKS " +
                 "has changes in them that can't be saved, because they aren't checked out. If you made changes that matter, cancel.", "Discard changes"))
-                throw new VaultException("Nothing was renamed or moved.");
+                throw new VaultException(Nothing);
 
             IModelDoc2 active = _sw.ActiveDoc as IModelDoc2;
             string front = active == null ? "" : active.GetPathName();
@@ -203,13 +205,16 @@ namespace PdmLite
             }
             List<string> left = Names(Loaded().Where(doc => affected.Contains(doc.GetPathName())));
             if (left.Count > 0)
-                throw new VaultException("Something open in SOLIDWORKS still uses " + string.Join(", ", left) + ". Close it first. Nothing was renamed or moved.");
+                throw new VaultException("Something open in SOLIDWORKS still uses " + string.Join(", ", left) + ". Close it first. " + Nothing);
         }
 
         static List<string> Names(IEnumerable<IModelDoc2> docs)
         {
             return docs.Select(doc => Path.GetFileName(doc.GetPathName())).ToList();
         }
+
+        /// <summary>Opens again what was closed, where it was.</summary>
+        internal void Reopen(List<Window> closed, List<string> notes) { Reopen(closed, new List<Step>(), notes); }
 
         void Reopen(List<Window> closed, List<Step> steps, List<string> notes)
         {

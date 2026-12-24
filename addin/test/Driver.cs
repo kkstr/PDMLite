@@ -225,6 +225,15 @@ namespace PdmLite.Test
                 Activate(path);
                 Release(actions, null);
                 Equal("Released: " + Path.GetFileName(path), "released", helper.Run("status", path).Part("file").Text("state"));
+                // Releasing closes the file and opens what the vault now holds.
+                IModelDoc2 written = (IModelDoc2)_sw.GetOpenDocumentByName(path);
+                Check("Released: open again, read-only", written != null && written.IsOpenedReadOnly(), "");
+                foreach (string property in new[] { "CheckedBy", "ApprovedBy" })
+                    Equal("Released: " + property + " is in " + Path.GetFileName(path), "TT", Property(written, property));
+                Check("Released: and the dates", Property(written, "CheckedDate") != "" && Property(written, "ApprovedDate") != "", "");
+                Equal("Released: the revision is in it", "0", Property(written, "Revision"));
+                if (path == drawingPath) Equal("Released: the drawing's mark is gone", "", Property(written, "Watermark"));
+                else if (path == partPath) { part = written; file = new CadFile(_sw, part); }
             }
             Refused("A released file can't be checked out", "Released", delegate { actions.Do("check-out", null); });
 
@@ -238,6 +247,7 @@ namespace PdmLite.Test
             Check("Changes left behind are explained", user.Told.Count == 1 && user.Told[0].Contains("changed copy"), string.Join("; ", user.Told));
 
             FromExplorer(helper, folder, partPath);
+            ReleaseFails(helper, folder);
 
             // Everything is lost locally, and comes back from the vault.
             _sw.CloseAllDocuments(true);
@@ -255,11 +265,46 @@ namespace PdmLite.Test
             used = new CadFile(_sw, opened).ReadReferences();
             Check("With its part, twice", File.Exists(partPath) && used.ContainsKey(partPath) && used[partPath] == 2, string.Join(", ", used));
             FileStatus shown = helper.Overview(new[] { assemblyPath })[0];
-            Equal("The panel's texts", "2/2 Released 0 P-00002 released", string.Join(" ", shown.Version, shown.State, shown.Revision, shown.PartNumber, shown.Badge));
+            Equal("The panel's texts", "3/3 Released 0 P-00002 released", string.Join(" ", shown.Version, shown.State, shown.Revision, shown.PartNumber, shown.Badge));
             FileNode tree = actions.ActiveTree();
             Check("The panel's tree", tree.Children.Count == 1 && tree.Children[0].Path == partPath, "");
             WhileOpen(helper, partPath);
             Renamed(helper, folder);
+        }
+
+        /// <summary>A release that can't write into one of its files releases nothing, unless the user says to go without.</summary>
+        static void ReleaseFails(Helper helper, string folder)
+        {
+            _sw.CloseAllDocuments(true);
+            Robot user = new Robot();
+            VaultActions actions = new VaultActions(_sw, helper, user);
+            string part = Path.Combine(folder, "Halfway part.SLDPRT"), assembly = Path.Combine(folder, "Halfway assembly.SLDASM");
+            IModelDoc2 block = New(swUserPreferenceStringValue_e.swDefaultTemplatePart, 0);
+            Block(block);
+            SaveAs(block, part);
+            IModelDoc2 made = New(swUserPreferenceStringValue_e.swDefaultTemplateAssembly, 0);
+            ((IAssemblyDoc)made).AddComponent5(part, 0, "", false, "", 0, 0, 0);
+            SaveAs(made, assembly);
+            actions.Do("check-in", new[] { assembly });
+            actions.Do("step:Check", new[] { assembly });
+            actions.Do("step:Approve", new[] { assembly });
+            string[] paths = { part, assembly };
+            string before = string.Join(" ", helper.Overview(paths).ConvertAll(s => s.State + " " + s.Version));
+
+            // The part is written first. Then the assembly can't be, because the part is not where it says.
+            _sw.CloseAllDocuments(true);
+            string aside = part + ".aside";
+            File.Move(part, aside);
+            user.Yes = false;
+            try { Refused("Halfway: nothing is released", "Nothing was released", delegate { actions.Do("step:Release", new[] { assembly }); }); }
+            finally { File.Move(aside, part); }
+            Check("Halfway: it was asked", user.Confirmed.Contains("aren't on this computer"), user.Confirmed);
+            Equal("Halfway: and the vault is as it was", before, string.Join(" ", helper.Overview(paths).ConvertAll(s => s.State + " " + s.Version)));
+
+            user.Yes = true;
+            user.Confirmed = "";
+            actions.Do("step:Release", new[] { assembly });
+            Check("Halfway: tried again, both are released", helper.Overview(paths).TrueForAll(s => s.State == "Released") && user.Confirmed == "", user.Confirmed);
         }
 
         /// <summary>The versions of other files that use the latest version of one, as "name version".</summary>
@@ -444,7 +489,7 @@ namespace PdmLite.Test
             Equal("Rename: the assembly in front is in front again", top, actions.ActivePath());
             Check("Rename: the old name is gone from SOLIDWORKS", _sw.GetOpenDocumentByName(part) == null && _sw.GetOpenDocumentByName(newPart) != null, "");
             foreach (FileStatus status in helper.Overview(new[] { newPart, newDrawing, sub, top }))
-                Equal("Rename: " + status.Name, status.Name == "Lever.SLDASM" ? "3/3 " : "2/2 ", status.Version + " " + status.Warning);
+                Equal("Rename: " + status.Name, status.Name == "Lever.SLDASM" ? "4/4 " : status.Name.EndsWith(".SLDDRW") ? "2/2 " : "3/3 ", status.Version + " " + status.Warning);
             Equal("Rename: the assembly is still released", "Released 0", helper.Overview(new[] { sub })[0].State + " " + helper.Overview(new[] { sub })[0].Revision);
 
             // Fresh copies from the vault, with nothing left in memory.

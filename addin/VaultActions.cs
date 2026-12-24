@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using SolidWorks.Interop.sldworks;
@@ -209,7 +210,116 @@ namespace PdmLite
             Dictionary<string, object> values = new Dictionary<string, object>();
             foreach (AskField field in question.Fields)
                 if (field.Value != "") values[field.Variable] = field.Value;
+            bool releases = step.Effect == "release" || step.Effect == "keep_revision";
+            if (releases && ordered.Any(IsCadFile) && ReleaseWritten(step, ordered, values, question.Comment)) return;
             _helper.Send(new { transition = step.Id, files = ordered, values = values, comment = question.Comment, latest = step.Approves }, "transition");
+        }
+
+        /// <summary>
+        /// Releases with the approval written into the SOLIDWORKS files, so that their title blocks show it. It is written into
+        /// fresh copies, and the vault takes those and the release in one step, so a failure leaves everything as it was.
+        /// False if the user would rather release without.
+        /// </summary>
+        bool ReleaseWritten(Step step, List<string> files, Dictionary<string, object> values, string comment)
+        {
+            List<string> notes = new List<string>();
+            List<Relocator.Window> closed = new List<Relocator.Window>();
+            Relocator windows = null;
+            string staging = null;
+            try
+            {
+                List<object> updates = new List<object>();
+                try
+                {
+                    if (_sw == null && !StartSolidWorks("write the approval into the files"))
+                        throw new VaultException("SOLIDWORKS was not started.");
+                    List<Answer> variables = _helper.ServerList("/variables") ?? new List<Answer>();
+                    Answer prepared = _helper.Send(new { files = files }, "prepare-release");
+                    staging = prepared.Text("staging");
+                    List<Answer> copies = prepared.List("files").Where(f => IsCadFile(f.Text("name"))).ToList();
+                    windows = new Relocator(_sw, _helper, _user, OpenDocument) { Nothing = "Nothing was released." };
+                    windows.Close(new HashSet<string>(copies.Select(f => f.Text("path")), StringComparer.OrdinalIgnoreCase), closed);
+                    foreach (Answer file in copies) updates.Add(WriteApproval(step, file, values, variables));
+                }
+                catch (Exception ex)
+                {
+                    if (!_user.Discard("The approval could not be written into the files, so their title blocks would not show it.\n\n" +
+                        ex.Message + "\n\nRelease them without it?", "Release without"))
+                        throw new VaultException("Nothing was released.");
+                    return false;
+                }
+                Answer done = _helper.Send(new { transition = step.Id, files = files, values = values, comment = comment, updates = updates },
+                    "release-with-content");
+                notes.AddRange(done.Texts("problems"));
+                List<string> others = files.Where(f => !IsCadFile(f)).Select(f => Path.GetFileName(f)).ToList();
+                if (others.Count > 0)
+                    notes.Add("Released without anything written into them, because they aren't SOLIDWORKS files: " + string.Join(", ", others) + ".");
+            }
+            finally
+            {
+                if (windows != null) windows.Reopen(closed, notes);
+                // Only holds copies of what is in the vault.
+                try { if (staging != null) Directory.Delete(staging, true); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            if (notes.Count > 0) _user.Tell(string.Join("\n", notes));
+            return true;
+        }
+
+        /// <summary>Writes the approval into one fresh copy, and returns what to tell the vault about it.</summary>
+        object WriteApproval(Step step, Answer file, Dictionary<string, object> values, List<Answer> variables)
+        {
+            string name = file.Text("name"), copy = file.Text("copy"), kind = FileStatus.KindOf(name);
+            List<string> missing = CadFile.StoredPaths(_sw, copy).Where(used => !File.Exists(used)).Select(used => Path.GetFileName(used)).ToList();
+            // Saving without them could damage it.
+            if (missing.Count > 0)
+                throw new VaultException(name + " uses files that aren't on this computer: " + string.Join(", ", missing) + ". Get the latest version first.");
+
+            Dictionary<string, string> written = new Dictionary<string, string>(), properties = new Dictionary<string, string>();
+            foreach (string property in new[] { Names.CheckedBy, Names.CheckedDate, Names.ApprovedBy, Names.ApprovedDate })
+            {
+                // By the property, because the variable may have been renamed.
+                Answer variable = variables.Find(v => v.Text("property") == property);
+                string called = variable != null ? variable.Text("name")
+                    : property.Substring(0, property.Length - (property.EndsWith("By") ? 2 : 4)) + (property.EndsWith("By") ? " By" : " Date");
+                object given;
+                string value = values.TryGetValue(called, out given) ? Convert.ToString(given) : file.Part("fields").Text(called);
+                bool date = property.EndsWith("Date");
+                if (!date) value = value.ToUpperInvariant();
+                DateTime day;
+                properties[property] = date && DateTime.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out day)
+                    ? day.ToString("d") : value;
+                // The vault knows them by these names, whatever the variables are called.
+                if (value != "") written[property.Substring(0, property.Length - (date ? 4 : 2)) + (date ? " Date" : " By")] = value;
+            }
+            string revision = step.Effect == "keep_revision" && file.Has("revision") ? file.Text("revision") : file.Text("next_revision");
+            properties[Names.Revision] = revision;
+            written["Revision"] = revision;
+            if (kind == "drawing")
+            {
+                properties[Names.Watermark] = written["Watermark"] = "";
+                properties[Names.ProjectPath] = written["Project Path"] = file.Text("folder");
+            }
+
+            int type = (int)(kind == "part" ? swDocumentTypes_e.swDocPART : kind == "assembly" ? swDocumentTypes_e.swDocASSEMBLY : swDocumentTypes_e.swDocDRAWING);
+            _sw.DocumentVisible(false, type);
+            IModelDoc2 doc = null;
+            try
+            {
+                doc = OpenDocument(copy);
+                if (!string.Equals(doc.GetPathName(), copy, StringComparison.OrdinalIgnoreCase))
+                    throw new VaultException("SOLIDWORKS opened another file called " + name + " instead of the vault's copy. Close it first.");
+                CadFile open = new CadFile(_sw, doc);
+                foreach (KeyValuePair<string, string> property in properties) open.WriteWhereRead(property.Key, property.Value);
+                open.Save();
+            }
+            finally
+            {
+                if (doc != null) _sw.CloseDoc(doc.GetTitle());
+                _sw.DocumentVisible(true, type);
+            }
+            return new { name = name, version = file.Number("version"), copy = copy, written = written };
         }
 
         /// <summary>Returns something the user should know, or null.</summary>

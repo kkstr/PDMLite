@@ -11,7 +11,8 @@ namespace PdmLite
     public static class Names
     {
         public const string PartNo = "PartNo", PartNumber = "Part Number", Revision = "Revision", Weight = "Weight", Material = "Material",
-            DrawnBy = "DrawnBy", DateDrawn = "DateOfDrawing", ProjectPath = "ProjectPath", Watermark = "Watermark";
+            DrawnBy = "DrawnBy", DateDrawn = "DateOfDrawing", ProjectPath = "ProjectPath", Watermark = "Watermark",
+            CheckedBy = "CheckedBy", CheckedDate = "CheckedDate", ApprovedBy = "ApprovedBy", ApprovedDate = "ApprovedDate";
         /// <summary>What a drawing takes from the model it shows.</summary>
         public static readonly string[] FromModel = { PartNo, "PartName", "CadNum", "Number" };
         /// <summary>Where a drawing records what was taken, so that a value typed over it is left alone.</summary>

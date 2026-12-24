@@ -92,6 +92,10 @@ assembly, its new and changed parts are ticked too, and a release includes the p
 - The weight is SOLIDWORKS' mass of the active configuration in kg. A part without a material gets none, unless its mass
   is overridden, and you are told. The other configurations keep their own properties and materials, but no weight,
   because reading it would mean switching configuration.
+- Release and Finish minor edit write `CheckedBy`, `CheckedDate`, `ApprovedBy`, `ApprovedDate` and `Revision` into the
+  files, and clear a drawing's watermark, so that title blocks show them. It is done in fresh copies, which the vault
+  stores as new versions in the same step as the release. If that can't be done, you choose between releasing without
+  and not releasing. Other kinds of files are released without.
 - The data card is filled from the file's properties with the same names, such as `Description` and `Material`. A
   configuration's own value wins, and Material falls back to the material applied to the part.
 - At check-in the add-in writes `Revision` and `Part Number` into the file, for use in title blocks. A new part or
