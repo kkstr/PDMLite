@@ -70,16 +70,22 @@ namespace PdmLite
         public static void Report(Exception error)
         {
             if (!_said.Add(error.GetType().FullName + error.StackTrace)) return;
+            Log(error.ToString());
+            Failed(error);
+        }
+
+        /// <summary>Kept so that what went wrong can still be found out after its message was closed.</summary>
+        public static void Log(string text)
+        {
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(ErrorLog));
                 // Started anew when it has grown large.
                 if (File.Exists(ErrorLog) && new FileInfo(ErrorLog).Length > 200000) File.Delete(ErrorLog);
-                File.AppendAllText(ErrorLog, DateTime.Now.ToString("s") + " " + error + Environment.NewLine);
+                File.AppendAllText(ErrorLog, DateTime.Now.ToString("s") + " " + text + Environment.NewLine);
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
-            Failed(error);
         }
 
         /// <summary>Windows' "Text size" setting, from 1 to 2.25.</summary>
