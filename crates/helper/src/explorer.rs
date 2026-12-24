@@ -27,13 +27,13 @@ use cloud_filter::root::{
 };
 use cloud_filter::utility::WriteAt;
 use serde::{Deserialize, Serialize};
-use vault::{Actor, Checksum, FileInfo, State, Version};
+use vault::{Actor, Checksum, FileInfo, State, StateKind, Version};
 use windows_registry::LOCAL_MACHINE;
 use working::Source;
 
 use crate::client::Client;
 use crate::dropped::{Adder, Listing};
-use crate::settings::Settings;
+use crate::settings::{Clearing, Settings};
 
 const READ_ONLY: u32 = 0x1;
 /// The right to change a file's sync details. Unlike the right to write, a read-only file gives it.
@@ -147,6 +147,10 @@ impl Write for Progress<'_> {
     }
 }
 
+/// The file that `clear_copies` is emptying after a sign-out, which it knows the vault holds. While
+/// signed out nothing else is emptied, because there is nobody to ask.
+static CLEARING: Mutex<Option<PathBuf>> = Mutex::new(None);
+
 /// Vault files are read-only unless they are checked out here.
 fn protected(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|about| about.is_file() && about.permissions().readonly())
@@ -214,7 +218,18 @@ impl SyncFilter for Provider {
         let path = request.path();
         let in_vault = || {
             let identity: Identity = serde_json::from_slice(request.file_blob()).ok()?;
-            Some(protected(&path) && working::checksum(&path).ok()? == identity.checksum)
+            // Windows' own note says which version it was, not whether the vault still has it.
+            let stored = if self.signed_out {
+                CLEARING
+                    .lock()
+                    .ok()?
+                    .as_deref()
+                    .is_some_and(|now| same_folder(now, &path))
+            } else {
+                let versions = self.client.history(&identity.name).ok()?;
+                versions.iter().any(|v| v.checksum == identity.checksum)
+            };
+            Some(stored && protected(&path) && working::checksum(&path).ok()? == identity.checksum)
         };
         if in_vault() != Some(true) {
             return Err(CloudErrorKind::DehydrationDisallowed);
@@ -231,17 +246,22 @@ impl Provider {
         }
     }
 
-    /// The folder was removed here. False if the vault still has something in it. Without a server
-    /// it goes from here all the same, and comes back at the next look at the vault.
+    /// The folder was removed here. False if the vault still has something in it. Without the vault's
+    /// word only one without files goes, which comes back at the next look at the vault.
     fn remove_from_vault(&self, folder: &Path) -> bool {
-        let Some(inside) = vault_path(&self.root, folder).filter(|_| !self.signed_out) else {
+        let Some(inside) = vault_path(&self.root, folder) else {
             return true;
         };
-        let body = serde_json::json!({ "path": inside });
-        !matches!(
-            self.client.request("POST", "/folders/delete", Some(&body)),
-            Ok((409, _))
-        )
+        if !self.signed_out {
+            let body = serde_json::json!({ "path": inside });
+            match self.client.request("POST", "/folders/delete", Some(&body)) {
+                Ok((200, _)) => return true,
+                Ok((409, _)) => return false,
+                _ => {}
+            }
+        }
+        let mut found = HashMap::new();
+        walk(folder, &mut found, &mut Vec::new()).is_ok() && found.is_empty()
     }
 
     fn holds_vault_files(&self, folder: &Path) -> bool {
@@ -686,13 +706,13 @@ impl Folder {
                 }
             }
         }
-        match self.client.request("GET", "/folders", None)? {
-            (200, list) => {
-                let list = serde_json::from_value(list).context("the list of folders")?;
+        match self.client.folders_and_refused()? {
+            Some((list, refused)) => {
+                problems.extend(refused);
                 problems.extend(self.sync_folders(list)?);
             }
             // A server from before folders: only those of files are kept.
-            _ => {
+            None => {
                 for folder in folders.iter().rev() {
                     let wanted = files
                         .iter()
@@ -860,7 +880,11 @@ impl Folder {
 
         // Another user's work in progress on this computer is read-only until they are back, and
         // theirs again then. Only the attribute changes, never the content.
-        if here_checked_out && !is_online_only(&path) && protected(&path) == held {
+        if here_checked_out
+            && !is_online_only(&path)
+            && protected(&path) == held
+            && self.still_so(file)?
+        {
             working::set_writable(&path, held)?;
         }
 
@@ -889,6 +913,15 @@ impl Folder {
             }
         }
         let mut version = self.version_of(&path, file)?;
+        // Left writable, such as when the answer to a check-in was lost.
+        if let Some(found) = &version
+            && !here_checked_out
+            && !now.online_only
+            && !protected(&path)
+            && self.still_so(file)?
+        {
+            self.protect(&path, found)?;
+        }
         if let Some(found) = &version
             && !here_checked_out
             && now.identity.is_none()
@@ -915,6 +948,36 @@ impl Folder {
             _ => {}
         }
         self.show(&path, status(file, held, version.map(|v| v.number)))
+    }
+
+    /// Whether a file is checked out, or not, as it was when the list was fetched. Asked before its
+    /// protection changes, because pdm-helper may have been at work since.
+    fn still_so(&self, file: &FileInfo) -> Result<bool> {
+        let who = |file: &FileInfo| {
+            let out = file.checkout.as_ref();
+            out.map(|c| (c.user.clone(), c.computer.clone()))
+        };
+        let now = self.client.file(&file.name)?;
+        Ok(now.is_some_and(|now| now.uid == file.uid && who(&now) == who(file)))
+    }
+
+    /// Makes a file read-only that is exactly this version. One that is in use, or was just written,
+    /// is looked at again next time.
+    fn protect(&mut self, path: &Path, version: &Version) -> Result<()> {
+        let seen = |about: fs::Metadata| Ok::<_, io::Error>((about.len(), about.modified()?));
+        let before = seen(fs::metadata(path)?)?;
+        if working::checksum(path)? != version.checksum {
+            self.sums.remove(path);
+            return Ok(());
+        }
+        // Held, so that nothing is written between the look and the change.
+        let Ok(file) = hold(path) else {
+            return Ok(());
+        };
+        if seen(file.metadata()?)? == before {
+            working::set_writable(path, false)?;
+        }
+        Ok(())
     }
 
     /// Which version a local file is. `None` means it has changes that aren't in the vault.
@@ -1026,11 +1089,12 @@ fn is_ours(folder: &Path) -> bool {
 
 /// Takes unchanged copies off the disk, which leaves them listed. Says how many, and which could
 /// not be. Never touched: what is writable (checked out, or the user's own), what differs from the
-/// version it stands for, what a program has open, and the names in `keep` (lower case).
+/// version it stands for, what the vault didn't say it holds, what a program has open, and the names
+/// to keep.
 ///
 /// Each file is done on its own, held so that nothing can change it meanwhile, so that stopping
 /// halfway leaves every file either as it was or listed.
-pub fn clear_copies(root: &Path, keep: &HashSet<String>) -> Result<(usize, Vec<String>)> {
+pub fn clear_copies(root: &Path, asked: &Clearing) -> Result<(usize, Vec<String>)> {
     let mut files = HashMap::new();
     let mut folders = Vec::new();
     if root.is_dir() {
@@ -1038,7 +1102,10 @@ pub fn clear_copies(root: &Path, keep: &HashSet<String>) -> Result<(usize, Vec<S
     }
     let (mut cleared, mut left) = (0, Vec::new());
     for (name, paths) in files {
-        if keep.contains(&name) {
+        let Some(stored) = asked.stored.get(&name) else {
+            continue;
+        };
+        if asked.keep.contains(&name) {
             continue;
         }
         for path in paths {
@@ -1048,7 +1115,7 @@ pub fn clear_copies(root: &Path, keep: &HashSet<String>) -> Result<(usize, Vec<S
             if path.with_file_name(lock).exists() {
                 continue;
             }
-            match clear_one(&path) {
+            match clear_one(&path, stored) {
                 Ok(true) => cleared += 1,
                 Ok(false) => {}
                 Err(e) => left.push(format!("{}: {e:#}", path.display())),
@@ -1059,13 +1126,34 @@ pub fn clear_copies(root: &Path, keep: &HashSet<String>) -> Result<(usize, Vec<S
     Ok((cleared, left))
 }
 
+/// The files whose copies signing out would clear, by the name in the folder in lower case, each with
+/// the name the vault knows it by.
+pub fn clearable(root: &Path, keep: &HashSet<String>) -> Vec<(String, String)> {
+    let mut files = HashMap::new();
+    if walk(root, &mut files, &mut Vec::new()).is_err() {
+        return Vec::new();
+    }
+    files
+        .into_iter()
+        .filter(|(name, _)| !keep.contains(name))
+        .filter_map(|(name, paths)| {
+            let here = |path: &PathBuf| local(path).ok().filter(|l| !l.online_only)?.identity;
+            Some((name, paths.iter().find_map(here)?.name))
+        })
+        .collect()
+}
+
 /// `false` means that it was to stay.
-fn clear_one(path: &Path) -> Result<bool> {
+fn clear_one(path: &Path, stored: &[Checksum]) -> Result<bool> {
     let now = local(path)?;
     let Some(identity) = now.identity else {
         return Ok(false);
     };
-    if now.online_only || !protected(path) || now.pin == PinState::Pinned {
+    if now.online_only
+        || !protected(path)
+        || now.pin == PinState::Pinned
+        || !stored.contains(&identity.checksum)
+    {
         return Ok(false);
     }
     if working::checksum(path)? != identity.checksum {
@@ -1088,7 +1176,16 @@ fn clear_one(path: &Path) -> Result<bool> {
         return Ok(false);
     }
     let options = UpdateOptions::default().update_if_in_sync().dehydrate();
-    Placeholder::from(file).update(options, None)?;
+    let now = |path| {
+        if let Ok(mut clearing) = CLEARING.lock() {
+            *clearing = path;
+        }
+    };
+    now(Some(path.to_owned()));
+    let mut details = Placeholder::from(file);
+    let done = details.update(options, None).map(|_| ());
+    now(None);
+    done?;
     Ok(true)
 }
 
@@ -1156,15 +1253,16 @@ fn status(file: &FileInfo, held: bool, local: Option<u32>) -> Vec<ItemProperty> 
         value,
         icon: format!("%SystemRoot%\\system32\\imageres.dll,{icon}"),
     };
-    let (state, icon) = match file.state {
-        State::InWork => ("In Work", 97),
-        State::Released => ("Released", 101),
-        State::MinorEdit => ("Minor Edit", 290),
-        State::Obsolete => ("Obsolete", 207),
+    let icon = match file.state_kind {
+        StateKind::Editable if file.state == State::MinorEdit => 290,
+        StateKind::Editable => 97,
+        StateKind::Locked => 54,
+        StateKind::Released => 101,
+        StateKind::Obsolete => 207,
     };
     let state = match file.revision {
-        Some(revision) => format!("{state}, revision {revision}"),
-        None => state.to_owned(),
+        Some(revision) => format!("{}, revision {revision}", file.state_name),
+        None => file.state_name.clone(),
     };
     let mut all = vec![item(1, state, icon)];
     match &file.checkout {

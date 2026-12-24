@@ -3,6 +3,7 @@
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use tempfile::NamedTempFile;
@@ -75,18 +76,32 @@ pub fn place(
     if checksum(temp.path())? != version.checksum {
         bail!("{name} arrived damaged. Nothing was changed, so try again");
     }
-    // Again, because a large file takes a while, and work may have been saved in the meantime.
-    check_replaceable(vault, name, &path)?;
-    if path.try_exists()? {
-        // Windows refuses to replace a read-only file.
-        set_writable(&path, true)?;
+    let mut tries = 0;
+    loop {
+        // Again each time, because a large file takes a while, and work may have been saved meanwhile.
+        check_replaceable(vault, name, &path)?;
+        if path.try_exists()? {
+            // Windows refuses to replace a read-only file.
+            set_writable(&path, true)?;
+        }
+        match temp.persist(&path) {
+            Ok(_) => break,
+            // pdm-explorer protects a file again after writing its status, which can come in between.
+            Err(e) if e.error.kind() == io::ErrorKind::PermissionDenied && tries < 5 => {
+                temp = e.file;
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Err(e) => {
+                return Err(e.error).with_context(|| {
+                    format!(
+                        "replacing {}. Is it open in another program?",
+                        path.display()
+                    )
+                });
+            }
+        }
     }
-    temp.persist(&path).map_err(|e| e.error).with_context(|| {
-        format!(
-            "replacing {}. Is it open in another program?",
-            path.display()
-        )
-    })?;
     set_writable(&path, writable)?;
     Ok(path)
 }
@@ -159,5 +174,44 @@ mod tests {
         let placed = place(&vault, "P.SLDPRT", &version, folder.path(), false);
         assert_eq!(fs::read(&vault.file).unwrap(), b"my work");
         assert!(placed.is_err());
+    }
+
+    /// pdm-explorer and pdm-helper can be at the same file at the same moment.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_is_busy_for_a_moment_is_still_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        struct Two(Vec<Version>);
+        impl Source for Two {
+            fn history(&self, _: &str) -> Result<Vec<Version>> {
+                Ok(self.0.clone())
+            }
+            fn read(&self, _: &str, _: &Version, to: &mut dyn Write) -> Result<()> {
+                Ok(to.write_all(b"new")?)
+            }
+        }
+        let version = |number: u32, content: &[u8]| -> Version {
+            let (checksum, size) = Checksum::of(content).unwrap();
+            serde_json::from_value(serde_json::json!({
+                "number": number, "checksum": checksum, "size": size,
+                "comment": "", "at": "", "user": "k", "computer": "PC"
+            }))
+            .unwrap()
+        };
+        let vault = Two(vec![version(2, b"new"), version(1, b"old")]);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("P.SLDPRT");
+        fs::write(&path, b"old").unwrap();
+        // Shared for reading only, so replacing it is refused until this is let go.
+        let busy = fs::OpenOptions::new().read(true).share_mode(1).open(&path);
+        let busy = busy.unwrap();
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(70));
+            drop(busy);
+        });
+        place(&vault, "P.SLDPRT", &vault.0[0], folder.path(), false).unwrap();
+        other.join().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
     }
 }
