@@ -55,13 +55,21 @@ namespace PdmLite
         string PickFile(Helper helper);
     }
 
+    /// <summary>A SOLIDWORKS for the Explorer menu.</summary>
+    public class BegunSolidWorks
+    {
+        public ISldWorks App;
+        /// <summary>It was started for this, so it is closed afterwards. The user's own never is.</summary>
+        public bool Ours;
+    }
+
     /// <summary>Everything the add-in and the Explorer menu can do. Failures are thrown as VaultException.</summary>
     public class VaultActions : IDisposable
     {
         ISldWorks _sw;
         readonly Helper _helper;
         readonly IUser _user;
-        readonly Func<ISldWorks> _start;
+        readonly Func<BegunSolidWorks> _start;
         FileTree _tree;
         bool _started;
 
@@ -69,7 +77,7 @@ namespace PdmLite
 
         /// <param name="sw">SOLIDWORKS, or null if it isn't running.</param>
         /// <param name="start">Starts a hidden SOLIDWORKS, which is closed again afterwards.</param>
-        public VaultActions(ISldWorks sw, Helper helper, IUser user, Func<ISldWorks> start)
+        public VaultActions(ISldWorks sw, Helper helper, IUser user, Func<BegunSolidWorks> start)
         {
             _sw = sw;
             _helper = helper;
@@ -82,6 +90,14 @@ namespace PdmLite
         {
             if (!_started) return;
             _started = false;
+            Array docs = _sw.GetDocuments() as Array;
+            // The user can have come to it meanwhile, such as by opening a file from Explorer.
+            if (_sw.Visible || docs != null && docs.Cast<IModelDoc2>().Any(doc => doc.GetSaveFlag()))
+            {
+                _sw.Visible = true;
+                _sw.UserControl = true;
+                return;
+            }
             _sw.CloseAllDocuments(true);
             _sw.ExitApp();
         }
@@ -277,7 +293,7 @@ namespace PdmLite
                 throw new VaultException(name + " uses files that aren't on this computer: " + string.Join(", ", missing) + ". Get the latest version first.");
 
             Dictionary<string, string> written = new Dictionary<string, string>(), properties = new Dictionary<string, string>();
-            foreach (string property in new[] { Names.CheckedBy, Names.CheckedDate, Names.ApprovedBy, Names.ApprovedDate })
+            foreach (string property in Names.Approval)
             {
                 // By the property, because the variable may have been renamed.
                 Answer variable = variables.Find(v => v.Text("property") == property);
@@ -287,9 +303,7 @@ namespace PdmLite
                 string value = values.TryGetValue(called, out given) ? Convert.ToString(given) : file.Part("fields").Text(called);
                 bool date = property.EndsWith("Date");
                 if (!date) value = value.ToUpperInvariant();
-                DateTime day;
-                properties[property] = date && DateTime.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out day)
-                    ? day.ToString("d") : value;
+                properties[property] = Shown(property, value);
                 // The vault knows them by these names, whatever the variables are called.
                 if (value != "") written[property.Substring(0, property.Length - (date ? 4 : 2)) + (date ? " Date" : " By")] = value;
             }
@@ -307,9 +321,11 @@ namespace PdmLite
             IModelDoc2 doc = null;
             try
             {
-                doc = OpenDocument(copy);
-                if (!string.Equals(doc.GetPathName(), copy, StringComparison.OrdinalIgnoreCase))
+                IModelDoc2 opened = OpenDocument(copy);
+                // Another file of that name is the user's, and stays open.
+                if (!string.Equals(opened.GetPathName(), copy, StringComparison.OrdinalIgnoreCase))
                     throw new VaultException("SOLIDWORKS opened another file called " + name + " instead of the vault's copy. Close it first.");
+                doc = opened;
                 CadFile open = new CadFile(_sw, doc);
                 foreach (KeyValuePair<string, string> property in properties) open.WriteWhereRead(property.Key, property.Value);
                 open.Save();
@@ -363,7 +379,7 @@ namespace PdmLite
             {
                 foreach (FileChoice file in files)
                     if (asked.Contains(file.Path) && file.Status.Step(action).Id != first.Id)
-                        throw new VaultException("These files are in different states, so " + first.Name + " them one state at a time.");
+                        throw new VaultException("These files are in different states, so choose " + first.Name + " for one state at a time.");
                 files.RemoveAll(file => file.Status.Step(action).Id != first.Id);
             }
             FileQuestion question = new FileQuestion { Title = Sentence(action), Button = Sentence(action), Files = files, Hint = "" };
@@ -425,7 +441,7 @@ namespace PdmLite
                     file.WriteProperty(Names.Revision, about.Has("next_revision") ? about.Text("next_revision") : status.Text("working_revision"));
                     string number = status.Part("card").Text("part_number");
                     if (number != "") file.WriteProperty(Names.PartNumber, number);
-                    Measured measured = variables == null ? null : TitleBlock(file, path, status, number, added, notes);
+                    Measured measured = variables == null ? null : TitleBlock(file, path, status, number, added, variables, notes);
                     Answer stored = Store(file, path, comment, false, variables, measured, notes);
                     // A new part or assembly is only given its number as it is added, so it isn't in the file yet.
                     string given = stored.Text("part_number");
@@ -444,14 +460,39 @@ namespace PdmLite
             return notes.Count == 0 ? null : string.Join("\n\n", notes);
         }
 
+        /// <summary>An approval as a title block shows it: dates the way this computer writes them.</summary>
+        static string Shown(string property, string value)
+        {
+            DateTime day;
+            return property.EndsWith("Date") && DateTime.TryParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out day)
+                ? day.ToString("d") : value.ToUpperInvariant();
+        }
+
+        /// <summary>
+        /// The vault clears the approval with a new revision, and the file still has the one before. Without this, that would
+        /// stay in the title block beside a revision that nobody approved.
+        /// </summary>
+        static void KeepApprovalTrue(CadFile file, Answer status, bool added, List<Answer> variables, Dictionary<string, string> present)
+        {
+            foreach (string property in Names.Approval)
+            {
+                Answer variable = variables.Find(v => v.Text("property") == property);
+                if (variable == null) continue;
+                string shown, holds = added ? "" : Shown(property, status.Part("card").Part("fields").Text(variable.Text("name")));
+                if (!present.TryGetValue(property, out shown)) shown = "";
+                if (shown != holds) file.WriteWhereRead(property, holds);
+            }
+        }
+
         /// <summary>What was measured of a model before it was saved.</summary>
         class Measured { public string Weight; }
 
         /// <summary>Writes into the file what its title block, or that of its drawing, is to show.</summary>
-        Measured TitleBlock(CadFile file, string path, Answer status, string number, bool added, List<string> notes)
+        Measured TitleBlock(CadFile file, string path, Answer status, string number, bool added, List<Answer> variables, List<string> notes)
         {
             string kind = FileStatus.KindOf(path);
             Dictionary<string, string> present = file.Effective();
+            KeepApprovalTrue(file, status, added, variables, present);
             if (number != "") file.WriteProperty(Names.PartNo, number);
             if (added)
             {
@@ -707,8 +748,9 @@ namespace PdmLite
         {
             if (_start == null || !_user.Confirm("SOLIDWORKS has to " + purpose +
                 " first. It will start in the background, which can take a minute.")) return false;
-            _sw = _start();
-            _started = true;
+            BegunSolidWorks begun = _start();
+            _sw = begun.App;
+            _started = begun.Ours;
             _tree = new FileTree(_sw);
             return true;
         }

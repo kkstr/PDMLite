@@ -260,6 +260,14 @@ namespace PdmLite.Test
             Activate(partPath);
             actions.Do(NewRevision, null);
             actions.Do("check-out", null);
+            if (!Old)
+            {
+                actions.Do("check-in", null);
+                foreach (string property in new[] { "CheckedBy", "CheckedDate", "ApprovedBy", "ApprovedDate" })
+                    Equal("New revision: " + property + " is no longer in the file", "", Property(part, property));
+                Equal("New revision: it shows the next one", "1", Property(part, "Revision"));
+                actions.Do("check-out", null);
+            }
             file.WriteProperty("Description", "Never checked in");
             file.Save();
             user.Told.Clear();

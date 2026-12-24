@@ -69,19 +69,20 @@ namespace PdmLite
         public static System.Windows.Forms.ImageList CheckBoxes(int size, Theme theme)
         {
             System.Windows.Forms.ImageList list = new System.Windows.Forms.ImageList { ImageSize = new Size(size, size), ColorDepth = System.Windows.Forms.ColorDepth.Depth32Bit };
-            foreach (bool value in new[] { false, true })
-            {
-                bool ticked = value;
-                list.Images.Add(Draw(size, delegate(Graphics g)
-                {
-                    using (Brush back = new SolidBrush(ticked ? theme.Accent : theme.Field)) g.FillRectangle(back, 2, 2, 12, 12);
-                    using (Pen edge = new Pen(ticked ? theme.Accent : theme.Edge, 1.2f)) g.DrawRectangle(edge, 2, 2, 12, 12);
-                    if (ticked)
-                        using (Pen mark = new Pen(theme.Dark ? Color.FromArgb(20, 20, 20) : Color.White, 2))
-                            g.DrawLines(mark, new[] { new PointF(4.5f, 8), new PointF(7, 10.8f), new PointF(11.8f, 5.2f) });
-                }));
-            }
+            foreach (bool ticked in new[] { false, true }) list.Images.Add(CheckBox(size, ticked, theme));
             return list;
+        }
+
+        public static Bitmap CheckBox(int size, bool ticked, Theme theme)
+        {
+            return Draw(size, delegate(Graphics g)
+            {
+                using (Brush back = new SolidBrush(ticked ? theme.Accent : theme.Field)) g.FillRectangle(back, 2, 2, 12, 12);
+                using (Pen edge = new Pen(ticked ? theme.Accent : theme.Edge, 1.2f)) g.DrawRectangle(edge, 2, 2, 12, 12);
+                if (ticked)
+                    using (Pen mark = new Pen(theme.Dark ? Color.FromArgb(20, 20, 20) : Color.White, 2))
+                        g.DrawLines(mark, new[] { new PointF(4.5f, 8), new PointF(7, 10.8f), new PointF(11.8f, 5.2f) });
+            });
         }
 
         /// <summary>Writes the icons as SOLIDWORKS wants them: one file for each size.</summary>

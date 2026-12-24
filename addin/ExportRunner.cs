@@ -70,6 +70,8 @@ namespace PdmLite
             return GetLastInputInfo(ref info) && unchecked((uint)System.Environment.TickCount - info.Time) >= Quiet.TotalMilliseconds;
         }
 
+        bool Suits() { return ExportRules.Suits(_sw.Visible, Application.OpenForms.Cast<Form>().Any(form => form is PdmForm)); }
+
         bool Unsaved() { return Loaded().Any(doc => doc.GetSaveFlag()); }
 
         static bool IsSolidWorks(int process)
@@ -84,12 +86,12 @@ namespace PdmLite
             if (_working) return;
             if (_held != null) { Try(); return; }
             if (_mark.There) { Stopped(); return; }
-            if (!ExportRules.MayTake(Idle(), Unsaved())) return;
+            if (!Suits() || !ExportRules.MayTake(Idle(), Unsaved())) return;
             _working = true;
             Away(delegate { return _helper.RunList("jobs"); }, delegate(object answer)
             {
                 // Signed out, no right to, or an older server: there is nothing to do, and nothing to say.
-                Answer job = answer == null || !ExportRules.MayTake(Idle(), Unsaved()) ? null : ((List<Answer>)answer).FirstOrDefault(May);
+                Answer job = answer == null || !Suits() || !ExportRules.MayTake(Idle(), Unsaved()) ? null : ((List<Answer>)answer).FirstOrDefault(May);
                 if (job == null) { _working = false; return; }
                 Take(job);
             });

@@ -18,6 +18,30 @@ namespace PdmLite
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
         [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] static extern int SetWindowTheme(IntPtr window, string app, string id);
 
+        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr w, IntPtr l);
+
+        /// <summary>Gives a list its check boxes or branches of another size, and throws the ones before away.</summary>
+        public static void StateImages(ListView list, ImageList next)
+        {
+            ImageList before = list.StateImageList;
+            LetGoOfStateImages(list);
+            list.StateImageList = next;
+            if (before != null && before != next) before.Dispose();
+        }
+
+        /// <summary>
+        /// Windows destroys the state images of a list with check boxes along with the list, although they are ours. Windows
+        /// Forms then destroys them a second time, and by then that can be another list of the same program, SOLIDWORKS' own
+        /// included. So they are taken away from every list before it goes.
+        /// </summary>
+        public static void LetGoOfStateImages(Control within)
+        {
+            const int SetImageList = 0x1003, State = 2;
+            ListView list = within as ListView;
+            if (list != null && list.IsHandleCreated) SendMessage(list.Handle, SetImageList, (IntPtr)State, IntPtr.Zero);
+            foreach (Control child in within.Controls) LetGoOfStateImages(child);
+        }
+
         /// <summary>The test draws windows as they would be at another scale.</summary>
         public static float? Forced;
         /// <summary>Where window sizes are remembered. Null remembers nothing.</summary>
@@ -285,7 +309,9 @@ namespace PdmLite
 
         protected override void WndProc(ref Message message)
         {
-            const int DpiChanged = 0x02E0;
+            const int DpiChanged = 0x02E0, Destroy = 0x0002;
+            // It comes before the lists inside are destroyed.
+            if (message.Msg == Destroy) Ui.LetGoOfStateImages(this);
             if (message.Msg == DpiChanged && _ready && !Ui.Forced.HasValue)
             {
                 int[] to = new int[4];
@@ -378,8 +404,7 @@ namespace PdmLite
             Ui.Guard(delegate
             {
                 using (Brush back = new SolidBrush(_theme.Back)) e.Graphics.FillRectangle(back, ClientRectangle);
-                using (System.Windows.Forms.ImageList boxes = Icons.CheckBoxes(Box, _theme))
-                    boxes.Draw(e.Graphics, 0, (Height - Box) / 2, Checked ? 1 : 0);
+                using (Bitmap box = Icons.CheckBox(Box, Checked, _theme)) e.Graphics.DrawImage(box, 0, (Height - Box) / 2, Box, Box);
                 Rectangle room = new Rectangle(Space, 0, Width - Space, Height);
                 TextRenderer.DrawText(e.Graphics, Text, Font, room, Enabled ? _theme.Text : _theme.Disabled,
                     TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | (ShowKeyboardCues ? 0 : TextFormatFlags.HidePrefix));

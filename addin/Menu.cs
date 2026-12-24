@@ -1,5 +1,6 @@
 // PdmLite.Menu.exe: what the PDMLite menu in File Explorer runs, once for each file.
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -15,11 +16,11 @@ namespace PdmLite
         readonly Helper _helper;
         readonly IUser _user;
         readonly ISldWorks _running;
-        readonly Func<ISldWorks> _start;
+        readonly Func<BegunSolidWorks> _start;
 
         /// <param name="running">SOLIDWORKS, or null if it isn't running.</param>
         /// <param name="start">Starts a hidden SOLIDWORKS, which is closed again afterwards.</param>
-        public MenuActions(Helper helper, IUser user, ISldWorks running, Func<ISldWorks> start)
+        public MenuActions(Helper helper, IUser user, ISldWorks running, Func<BegunSolidWorks> start)
         {
             _helper = helper;
             _user = user;
@@ -52,6 +53,7 @@ namespace PdmLite
             Application.EnableVisualStyles();
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
             Application.ThreadException += delegate(object sender, System.Threading.ThreadExceptionEventArgs e) { Ui.Report(e.Exception); };
+            Patient.Register();
             Dialogs dialogs = new Dialogs();
             if (args.Length != 2) { dialogs.Tell("Right-click a file in the vault folder and choose PDMLite."); return 2; }
             string folder = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
@@ -72,13 +74,57 @@ namespace PdmLite
             catch (COMException) { return null; }
         }
 
-        static ISldWorks Start()
+        static BegunSolidWorks Start()
         {
+            // The user may have opened it while being asked.
+            ISldWorks already = Running();
+            if (already != null) return new BegunSolidWorks { App = already };
+            if (Process.GetProcessesByName("SLDWORKS").Length > 0)
+                throw new VaultException("SOLIDWORKS is just starting. Try again once it is open.");
             ISldWorks sw = (ISldWorks)Activator.CreateInstance(Type.GetTypeFromProgID("SldWorks.Application"));
-            sw.Visible = false;
-            sw.UserControl = false;
+            // One that a person started is theirs, whatever it was that answered.
+            bool ours = !sw.UserControl && !sw.Visible && sw.GetDocumentCount() == 0;
+            if (ours)
+            {
+                sw.Visible = false;
+                sw.UserControl = false;
+            }
             for (int i = 0; i < 1200 && !sw.StartupProcessCompleted; i++) Thread.Sleep(100);
-            return sw;
+            return new BegunSolidWorks { App = sw, Ours = ours };
         }
+    }
+
+    /// <summary>
+    /// SOLIDWORKS turns calls from other programs away while it is busy or shows a question. Without this they fail at once,
+    /// also halfway through an action. They are made again for a minute instead.
+    /// </summary>
+    [ComImport, Guid("00000016-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMessageFilter
+    {
+        [PreserveSig] int HandleInComingCall(int type, IntPtr caller, int ticks, IntPtr info);
+        [PreserveSig] int RetryRejectedCall(IntPtr callee, int ticks, int reason);
+        [PreserveSig] int MessagePending(IntPtr callee, int ticks, int type);
+    }
+
+    class Patient : IMessageFilter
+    {
+        [DllImport("ole32.dll")]
+        static extern int CoRegisterMessageFilter(IMessageFilter filter, out IMessageFilter before);
+
+        public static void Register()
+        {
+            IMessageFilter before;
+            CoRegisterMessageFilter(new Patient(), out before);
+        }
+
+        public int HandleInComingCall(int type, IntPtr caller, int ticks, IntPtr info) { return 0; /* Handled. */ }
+
+        public int RetryRejectedCall(IntPtr callee, int ticks, int reason)
+        {
+            const int RetryLater = 2;
+            return reason == RetryLater && ticks < 60000 ? 250 : -1;
+        }
+
+        public int MessagePending(IntPtr callee, int ticks, int type) { return 2; /* Go on waiting. */ }
     }
 }

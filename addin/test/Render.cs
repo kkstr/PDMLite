@@ -65,6 +65,7 @@ namespace PdmLite.Test
             OwnAccordRule();
             ExportRule();
             UnreadRule();
+            StateImagesRule();
             foreach (bool dark in new[] { true, false })
             {
                 Contrast(new Theme(dark));
@@ -74,6 +75,35 @@ namespace PdmLite.Test
             GC.KeepAlive(never);
             Console.WriteLine(_failures == 0 ? "PASS" : "FAIL: " + _failures);
             return _failures;
+        }
+
+        [DllImport("comctl32.dll")]
+        static extern int ImageList_GetImageCount(IntPtr list);
+
+        /// <summary>A window with check boxes takes no other picture list with it when it goes, not even much later.</summary>
+        static void StateImagesRule()
+        {
+            Dialogs dialogs = new Dialogs(delegate { return false; }, delegate { return IntPtr.Zero; });
+            dialogs.ShowForm = delegate(PdmForm form) { form.Prepare(1, Away); form.Show(); form.Hide(); return DialogResult.Cancel; };
+            Ui.Forced = 1;
+            Comments.Given = new string[0];
+            int killed = 0;
+            for (int round = 0; round < 10; round++)
+            {
+                for (int i = 0; i < 5; i++)
+                    dialogs.Ask(new FileQuestion { Title = "Check in", Button = "Check in", Hint = "", AsksComment = true,
+                        Files = new List<FileChoice> { new FileChoice { Status = new FileStatus(@"C:\x\A.SLDPRT", new Answer(null)) } } });
+                List<ImageList> others = new List<ImageList>();
+                for (int i = 0; i < 30; i++) others.Add(Icons.CheckBoxes(18, new Theme(false)));
+                List<IntPtr> handles = others.Select(list => list.Handle).ToList();
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                killed += handles.Count(handle => ImageList_GetImageCount(handle) != 2);
+                GC.KeepAlive(others);
+                if (killed > 0) break;
+            }
+            if (killed > 0) _failures++;
+            Console.WriteLine("{0} state images: closing a window leaves other pictures alone ({1} lost)", killed == 0 ? "ok  " : "FAIL", killed);
         }
 
         /// <summary>A file that nothing has read can be checked out and in, but not moved on.</summary>
@@ -109,6 +139,8 @@ namespace PdmLite.Test
             };
             need("taken only when still and nothing is unsaved",
                 ExportRules.MayTake(true, false) && !ExportRules.MayTake(false, false) && !ExportRules.MayTake(true, true));
+            need("not in a hidden SOLIDWORKS, nor behind an open window",
+                ExportRules.Suits(true, false) && !ExportRules.Suits(false, false) && !ExportRules.Suits(true, true));
             DateTime now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc), end = now.AddMinutes(30);
             need("done when all is still clear", ExportRules.Taken(true, false, true, now, end, false) == ExportRules.Next.Export);
             need("held while the user is back, has unsaved work or has the file open",

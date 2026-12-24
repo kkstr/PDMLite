@@ -21,6 +21,9 @@ namespace PdmLite
         /// </summary>
         public static bool MayTake(bool still, bool unsaved) { return still && !unsaved; }
 
+        /// <summary>Nor in a SOLIDWORKS that the Explorer menu started out of sight, nor behind a window somebody may be reading.</summary>
+        public static bool Suits(bool visible, bool windowOpen) { return visible && !windowOpen; }
+
         public enum Next { Export, Hold, LetGo, GiveBack }
 
         /// <summary>

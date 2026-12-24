@@ -214,7 +214,7 @@ namespace PdmLite
                     foreach (TextBox box in boxes) box.Width = Ui.Px(s, 160);
                     if (below != null) { below.Height = Ui.Px(s, 185 + 34 * boxes.Count); below.Padding = new Padding(0, Ui.Px(s, 8), 0, 0); }
                     icons.Give(list, Ui.Px(s, 20));
-                    list.StateImageList = Icons.CheckBoxes(Ui.Px(s, 18), form.Theme);
+                    Ui.StateImages(list, Icons.CheckBoxes(Ui.Px(s, 18), form.Theme));
                     bool[] ticks = new bool[question.Files.Count];
                     for (int i = 0; i < ticks.Length; i++) ticks[i] = list.Items.Count > i ? list.Items[i].Checked : question.Files[i].Ticked;
                     filling = true;
@@ -461,7 +461,7 @@ namespace PdmLite
                     }
                     catch (VaultException ex) { Tell(ex.Message); }
                 };
-                search.Click += find;
+                search.Click += delegate { Ui.Guard(delegate { find(null, EventArgs.Empty); }); };
                 up.Click += delegate { Ui.Guard(goUp); };
                 open.Click += delegate { Ui.Guard(choose); };
                 // Emptying the box brings the folder back.

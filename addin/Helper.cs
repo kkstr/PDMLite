@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Web.Script.Serialization;
 
@@ -150,8 +151,11 @@ namespace PdmLite
         object Ask(string input, string command, params string[] arguments)
         {
             StringBuilder line = new StringBuilder(command);
-            // Windows file names can't contain quotes, so quoting is all they need.
-            foreach (string argument in arguments) line.Append(" \"").Append(argument).Append('"');
+            // Windows file names can't contain quotes, so quoting is all they need. They can start with a dash, so what follows
+            // the "--" is never taken for an option.
+            foreach (string option in arguments.Where(a => a.StartsWith("--"))) line.Append(' ').Append(option);
+            if (arguments.Length > 0) line.Append(" --");
+            foreach (string argument in arguments.Where(a => !a.StartsWith("--"))) line.Append(" \"").Append(argument).Append('"');
 
             ProcessStartInfo start = new ProcessStartInfo(_program, line.ToString())
             {
@@ -167,8 +171,13 @@ namespace PdmLite
                 using (Process process = Process.Start(start))
                 {
                     byte[] bytes = Encoding.UTF8.GetBytes(input ?? "");
-                    process.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
-                    process.StandardInput.Close();
+                    // The helper may refuse before it has read everything, such as when nobody is signed in. Its answer says why.
+                    try
+                    {
+                        process.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+                        process.StandardInput.Close();
+                    }
+                    catch (IOException) { }
                     output = process.StandardOutput.ReadToEnd();
                     process.WaitForExit();
                 }

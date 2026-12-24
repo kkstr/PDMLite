@@ -251,11 +251,7 @@ namespace PdmLite
         public string For(string kind, string badge)
         {
             string key = kind + "/" + badge;
-            // Windows now and then refuses a picture for no reason that could be found. It is asked twice, and a row without
-            // a picture is better than no list.
-            for (int attempt = 0; attempt < 2 && !List.Images.ContainsKey(key); attempt++)
-                try { List.Images.Add(key, Icons.FileIcon(kind, badge, List.ImageSize.Width)); }
-                catch (InvalidOperationException) { }
+            if (!List.Images.ContainsKey(key)) List.Images.Add(key, Icons.FileIcon(kind, badge, List.ImageSize.Width));
             return key;
         }
     }

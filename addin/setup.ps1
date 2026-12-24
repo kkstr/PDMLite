@@ -5,7 +5,8 @@ param(
     # Only needed if SOLIDWORKS is not found: the folder that contains SLDWORKS.exe.
     [string]$SolidWorksFolder,
     # For test\setup.ps1 only: installs into this folder, without touching Windows or SOLIDWORKS.
-    [string]$TestTarget
+    [string]$TestTarget,
+    [switch]$TestFailure
 )
 $ErrorActionPreference = 'Stop'
 
@@ -41,7 +42,10 @@ function Stop-Tray {
     }
 }
 
-function Remove-Addin {
+# The installed folder while a new one takes its place. It is put back if that fails.
+$before = "$target.before"
+
+function Remove-Addin([switch]$Keep) {
     Stop-Tray
     # Only the copy that was installed. It is safe to stop at any moment.
     Get-Process pdm-explorer -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $explorer } |
@@ -51,7 +55,29 @@ function Remove-Addin {
         if (Test-Path $addinKey) { Remove-Item $addinKey -Recurse }
         if (Test-Path $shortcut) { Remove-Item $shortcut }
     }
-    if (Test-Path $target) { Remove-Item $target -Recurse }
+    if (-not (Test-Path $target)) { return }
+    # Moved first, because that is all or nothing, also while a program in it is running. Deleting would stop halfway.
+    if (Test-Path $before) { Remove-Item $before -Recurse -Force }
+    Move-Item $target $before
+    if (-not $Keep) { Remove-Item $before -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+function Register-Addin {
+    # RegAsm warns that the add-in is unsigned. That is expected, because it was built on this PC.
+    & $regasm $dll /codebase /nologo /silent
+    if ($LASTEXITCODE -ne 0) { throw 'Windows did not register the add-in. Copy the text above into the chat with Claude.' }
+    New-Item $addinKey -Force | Out-Null
+    New-ItemProperty $addinKey -Name '(default)' -Value 1 -PropertyType DWord | Out-Null   # 1: load at startup
+    New-ItemProperty $addinKey -Name 'Title' -Value 'PDMLite' | Out-Null
+    New-ItemProperty $addinKey -Name 'Description' -Value 'Check-in, check-out and release in the PDMLite vault' | Out-Null
+
+    # The way back to it after Exit.
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+    $link.TargetPath = $tray
+    $link.Arguments = '--open'
+    $link.WorkingDirectory = $target
+    $link.Description = 'The PDMLite icon by the clock, and the administration of the vault'
+    $link.Save()
 }
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -75,6 +101,16 @@ if ($Uninstall) {
 
 $built = 'pdm-helper.exe', 'pdm-explorer.exe' | ForEach-Object { Join-Path (Split-Path $PSScriptRoot) "target\release\$_" }
 if ($built | Where-Object { -not (Test-Path $_) }) { throw 'Build the programs first. In the PDMLite folder, run: cargo build --release' }
+# Cargo builds them again whenever one of these changes, so an older program was not built from what is here.
+$root = Split-Path $PSScriptRoot
+$changed = @('crates\helper\src', 'crates\working\src', 'crates\vault\src' | ForEach-Object { Join-Path $root $_ } | Where-Object { Test-Path $_ } |
+    ForEach-Object { Get-ChildItem $_ -Recurse -File }) + @(Get-Item (Join-Path $root 'Cargo.lock') -ErrorAction SilentlyContinue)
+$newest = $changed | Sort-Object LastWriteTime | Select-Object -Last 1
+foreach ($program in $built) {
+    if ($newest -and (Get-Item $program).LastWriteTime -lt $newest.LastWriteTime) {
+        throw "$(Split-Path $program -Leaf) is older than $($newest.Name). In the PDMLite folder, run: cargo build --release"
+    }
+}
 
 # Look where SOLIDWORKS records its install folder, newest version first, then in the usual place.
 $folders = @()
@@ -119,29 +155,31 @@ try {
     & (Join-Path $net 'csc.exe') /nologo /target:winexe /platform:x64 "/out:$(Join-Path $staging 'PdmLite.Menu.exe')" $references $menuSources
     if ($LASTEXITCODE -ne 0) { throw 'The Explorer menu did not build. Copy the text above into the chat with Claude.' }
 
-    Remove-Addin
-    New-Item $target -ItemType Directory | Out-Null
-    Copy-Item (Join-Path $staging '*') $target
+    try {
+        Remove-Addin -Keep
+        New-Item $target -ItemType Directory | Out-Null
+        Copy-Item (Join-Path $staging '*') $target
+        if ($TestFailure) { throw 'failing on purpose' }
+        if (-not $TestTarget) { Register-Addin }
+    }
+    catch {
+        $why = $_
+        if (Test-Path $before) {
+            if (Test-Path $target) { Remove-Item $target -Recurse -Force }
+            Move-Item $before $target
+        }
+        if (-not $TestTarget -and (Test-Path $dll)) {
+            Register-Addin
+            Start-AsUser $explorer
+            Start-AsUser $tray
+        }
+        throw "The new version could not be put in place, so the one before is back. $why"
+    }
+    # What is still running from it goes with the next installation.
+    if (Test-Path $before) { Remove-Item $before -Recurse -Force -ErrorAction SilentlyContinue }
 }
 finally { Remove-Item $staging -Recurse -Force -ErrorAction SilentlyContinue }
 if ($TestTarget) { return }
-
-# RegAsm warns that the add-in is unsigned. That is expected, because it was built on this PC.
-& $regasm $dll /codebase /nologo /silent
-if ($LASTEXITCODE -ne 0) { throw 'Windows did not register the add-in. Copy the text above into the chat with Claude.' }
-
-New-Item $addinKey -Force | Out-Null
-New-ItemProperty $addinKey -Name '(default)' -Value 1 -PropertyType DWord | Out-Null   # 1: load at startup
-New-ItemProperty $addinKey -Name 'Title' -Value 'PDMLite' | Out-Null
-New-ItemProperty $addinKey -Name 'Description' -Value 'Check-in, check-out and release in the PDMLite vault' | Out-Null
-
-# The way back to it after Exit.
-$link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
-$link.TargetPath = $tray
-$link.Arguments = '--open'
-$link.WorkingDirectory = $target
-$link.Description = 'The PDMLite icon by the clock, and the administration of the vault'
-$link.Save()
 
 Start-AsUser $explorer
 Start-AsUser $tray
