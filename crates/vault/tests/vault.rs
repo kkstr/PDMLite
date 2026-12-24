@@ -433,11 +433,9 @@ fn damage_is_reported_never_handed_out_and_repaired_by_a_good_copy() {
         ));
     }
     let backup = f.path("backup");
-    assert!(matches!(
-        f.vault.back_up(&backup),
-        Err(Error::Damaged { .. })
-    ));
-    assert!(!backup.exists());
+    let health = f.vault.back_up(&backup).unwrap();
+    assert_eq!(health.problems.len(), 2, "{health:?}");
+    std::fs::remove_dir_all(&backup).unwrap();
 
     f.vault
         .add(&pc(), "copy of a", &b"good"[..], &comment(""))
@@ -540,16 +538,25 @@ fn a_backup_made_during_check_ins_is_consistent() {
 }
 
 #[test]
-fn damaged_backups_are_not_restored() {
+fn one_damaged_file_does_not_cost_the_others_in_a_backup() {
     let f = fixture();
+    let other = f
+        .vault
+        .add(&pc(), "b", &b"other"[..], &comment(""))
+        .unwrap();
     let version = f.vault.add(&pc(), "a", &b"good"[..], &comment("")).unwrap();
     f.vault.back_up(&f.path("backup")).unwrap();
     fs::write(object(&f.path("backup"), &version), b"bad!").unwrap();
-    let result = Vault::restore(&f.path("backup"), &f.path("restored"));
-    assert!(matches!(result, Err(Error::Damaged { .. })));
-    assert!(!f.path("restored").exists());
+    let health = Vault::restore(&f.path("backup"), &f.path("restored")).unwrap();
+    assert_eq!(health.problems.len(), 1, "{health:?}");
+    assert!(health.problems[0].contains("backup"), "{health:?}");
+    let restored = Vault::open(&f.path("restored")).unwrap();
+    restored.read(&other, io::sink()).unwrap();
+    // The damage is not copied as if it were the file.
+    let read = restored.read(&version, io::sink());
+    assert!(matches!(read, Err(Error::Damaged { .. })));
     // Nothing half-made is left lying around either.
-    assert_eq!(fs::read_dir(f.dir.path()).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(f.dir.path()).unwrap().count(), 3);
 }
 
 #[test]

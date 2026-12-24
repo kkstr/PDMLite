@@ -111,6 +111,14 @@ enum Command {
         #[arg(long, short = 'm')]
         comment: String,
     },
+    /// Take a step of the workflow by its name, such as "Start Work". For steps that ask nothing
+    Step {
+        name: String,
+        step: String,
+        /// Why
+        #[arg(long, short = 'm')]
+        comment: Option<String>,
+    },
     /// Make a released file obsolete
     Retire { name: String },
     /// Bring an obsolete file back to Released
@@ -298,7 +306,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 root.display(),
                 health.files_checked
             );
-            return Ok(ExitCode::SUCCESS);
+            return Ok(left_out(&health));
         }
         Command::BackupPrepare { folder } => {
             rotate::prepare(folder)?;
@@ -408,6 +416,33 @@ fn run(cli: Cli) -> Result<ExitCode> {
             };
             told(&vault.transition(&actor()?, &name, Which::Key(key), &said)?);
         }
+        Command::Step {
+            name,
+            step,
+            comment,
+        } => {
+            let workflow = vault.workflow()?;
+            let key = vault.file(&name)?.state_key;
+            let state = workflow.states.iter().find(|s| s.key == key);
+            let state = state.context("the vault has no such state")?.id;
+            let steps = workflow.transitions.iter();
+            let from_here = steps.filter(|t| t.from == state && !t.retired);
+            let Some(found) = from_here
+                .clone()
+                .find(|t| t.name.eq_ignore_ascii_case(&step))
+            else {
+                let names: Vec<_> = from_here.map(|t| t.name.as_str()).collect();
+                bail!(
+                    "{name} has no step called {step}. It has: {}",
+                    names.join(", ")
+                );
+            };
+            let said = Said {
+                comment,
+                ..Said::default()
+            };
+            told(&vault.transition(&actor()?, &name, Which::Id(found.id), &said)?);
+        }
         Command::Retire { name } => change_state(&vault, &actor()?, &name, Action::Retire)?,
         Command::Reinstate { name } => {
             change_state(&vault, &actor()?, &name, Action::Reinstate)?;
@@ -459,7 +494,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     format!("  checked out by {} on {}", c.user, c.computer)
                 });
                 let state = match file.revision {
-                    None => String::new(),
+                    None => format!("  {}", file.state_name),
                     Some(revision) => format!("  {} rev {revision}", file.state_name),
                 };
                 let folder = if file.folder.is_empty() {
@@ -586,9 +621,22 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 to.display(),
                 health.files_checked
             );
+            return Ok(left_out(&health));
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Says what a copy had to leave out.
+fn left_out(health: &Health) -> ExitCode {
+    for problem in &health.problems {
+        eprintln!("NOT IN THE COPY: {problem}");
+    }
+    if health.problems.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 /// Never taken from the command line or the environment, where others could see it.

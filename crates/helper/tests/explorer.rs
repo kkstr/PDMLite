@@ -1141,19 +1141,6 @@ fn folders_are_the_same_here_and_in_the_vault() {
     s.wait("the folder made meanwhile", || has("Offline"));
 }
 
-fn copy_folder(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let there = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_folder(&entry.path(), &there);
-        } else {
-            fs::copy(entry.path(), &there).unwrap();
-        }
-    }
-}
-
 /// The vault can be put back to an earlier copy, and the PC then has the only copy of what came after.
 #[test]
 fn signing_out_keeps_what_the_vault_no_longer_has() {
@@ -1162,8 +1149,8 @@ fn signing_out_keeps_what_the_vault_no_longer_has() {
     s.add("Q.SLDPRT", "", b"still there");
     let (p, q) = (s.path("P.SLDPRT"), s.path("Q.SLDPRT"));
     s.wait("the listing", || p.exists() && q.exists());
-    let (vault, earlier) = (s.dir.join("vault"), s.dir.join("earlier"));
-    copy_folder(&vault, &earlier);
+    let (folder, earlier) = (s.dir.join("vault"), s.dir.join("earlier"));
+    s.vault().back_up(&earlier).unwrap();
     s.change("P.SLDPRT", b"two, newer");
     s.wait("the new version", || {
         fs::metadata(&p).is_ok_and(|about| about.len() == 10)
@@ -1173,11 +1160,11 @@ fn signing_out_keeps_what_the_vault_no_longer_has() {
     fs::read(&q).unwrap();
     s.a_while();
     let end = Instant::now() + Duration::from_secs(10);
-    while fs::remove_dir_all(&vault).is_err() {
+    while fs::remove_dir_all(&folder).is_err() {
         assert!(Instant::now() < end, "the vault stays in use");
         std::thread::sleep(Duration::from_millis(5));
     }
-    copy_folder(&earlier, &vault);
+    vault::Vault::restore(&earlier, &folder).unwrap();
     s.a_while();
 
     let done = s.tell(&["sign-out"], r#"{"confirmed":true}"#);

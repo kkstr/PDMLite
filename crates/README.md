@@ -49,6 +49,7 @@ pdm card Bracket.SLDPRT
 pdm check Bracket.SLDPRT --initials ab
 pdm approve Bracket.SLDPRT --initials cd
 pdm release Bracket.SLDPRT            # revision 0
+pdm step Bracket.SLDPRT "Start Work"   # any other step, by its name
 pdm minor-edit Bracket.SLDPRT         # check out, fix, check in, then:
 pdm finish-minor-edit Bracket.SLDPRT --initials ab   # still revision 0
 pdm new-revision Bracket.SLDPRT       # back to In Work; the next release is revision 1
@@ -84,7 +85,8 @@ Both need a new folder, and it only appears once the copy is complete and every 
 backup is a full copy, so old ones have to be removed by hand.
 
 `pdm verify` re-reads every stored file. If it reports one as damaged or missing, copy the file with the same name from
-the `objects` folder of an earlier backup. Backups stop with an error until that is done, rather than copy the damage.
+the `objects` folder of an earlier backup. Until that is done, backups hold everything else, say what is missing, count as failed, and
+remove no older backup. A restore from such a backup works the same way.
 
 ## Server
 

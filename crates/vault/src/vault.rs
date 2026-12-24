@@ -790,12 +790,14 @@ impl Vault {
     }
 
     /// Copies the vault to a new folder. The folder only appears once the copy is complete and has
-    /// been checked. The vault can stay in use meanwhile.
+    /// been checked. The vault can stay in use meanwhile. The result names stored files that are damaged
+    /// in the vault: those are not in the copy.
     pub fn back_up(&self, to: &Path) -> Result<Health> {
         copy(&self.db, &self.store, to, BACKUP_DATABASE)
     }
 
-    /// Turns a backup into a working vault in a new folder. The backup is not changed.
+    /// Turns a backup into a working vault in a new folder. The backup is not changed. The result names
+    /// stored files that are damaged in the backup: those are missing from the vault.
     pub fn restore(backup: &Path, to: &Path) -> Result<Health> {
         let database = backup.join(BACKUP_DATABASE);
         if !database.is_file() {
@@ -1432,7 +1434,8 @@ fn verify(db: &Db, store: &Store) -> Result<Health> {
     })
 }
 
-/// Backup and restore are the same job: a verified copy into a new folder.
+/// Backup and restore are the same job: a verified copy into a new folder. A stored file that can't be
+/// read whole is left out and named among the problems, so that one doesn't cost all the others.
 fn copy(db: &Db, store: &Store, to: &Path, database: &str) -> Result<Health> {
     build_folder(to, |partial| {
         // The database goes first. Stored files are never removed, so everything this snapshot
@@ -1447,23 +1450,29 @@ fn copy(db: &Db, store: &Store, to: &Path, database: &str) -> Result<Health> {
 
         let new_db = Db::open_read_only(&path)?;
         let new_store = Store::create(partial)?;
+        let mut left_out = Vec::new();
         for checksum in new_db.read(|tx| tx.checksums())? {
-            match new_store.insert(store.open(&checksum)?, Some(&checksum)) {
-                // Name the damaged original rather than the copy.
-                Err(Error::ChecksumMismatch { .. }) => {
-                    return Err(store.check(&checksum)?.unwrap_or_else(|| {
-                        Error::BadCopy(format!("{checksum} changed while being read"))
-                    }));
+            let copied = store
+                .open(&checksum)
+                .and_then(|file| new_store.insert(file, Some(&checksum)));
+            if let Err(error) = copied {
+                // Name the damaged original rather than the copy. When the original is whole, it was
+                // the copying that failed, as on a full disk.
+                match store.check(&checksum) {
+                    Ok(None) => return Err(error),
+                    Ok(Some(damage)) | Err(damage) => left_out.push(damage.to_string()),
                 }
-                other => other?,
-            };
+            }
         }
 
         let health = verify(&new_db, &new_store)?;
-        if !health.problems.is_empty() {
+        if health.problems.len() != left_out.len() {
             return Err(Error::BadCopy(health.problems.join("; ")));
         }
-        Ok(health)
+        Ok(Health {
+            problems: left_out,
+            ..health
+        })
     })
 }
 

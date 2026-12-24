@@ -133,7 +133,7 @@ Taken from k's home setup notes as the working plan. It is easy to change. The f
 WSL was deleted, and the Dell's is now the only one.
 
 - **Start (over):** the server ran in WSL2, the Linux system inside Windows, on the main PC, beside SOLIDWORKS, the add-in and the desktop helper.
-- **Now:** the server runs on an always-on Linux mini PC, so that restarts, sleep or gaming don't get in the way. The machine is a Dell OptiPlex 5000 SFF, bought along with a 16-port switch. A 12U open rack and mirrored SSDs are planned, with no NAS. The parts are in [the charts](architecture.md#planned-server-hardware). Moving a vault to another machine is a backup followed by a restore, so the restore test in build step 2 also proves a move.
+- **Now:** the server runs on an always-on Linux machine, so that restarts, sleep or gaming don't get in the way. It is a virtual machine on a small Proxmox cluster. A 12U open rack and mirrored SSDs are planned, with no NAS. The parts are in [the charts](architecture.md#server-hardware). Moving a vault to another machine is a backup followed by a restore, so the restore test in build step 2 also proves a move.
 - **Working files:** CAD files are opened from the main PC's own SSD, never directly from the server. Check-in sends them to the vault.
 - **Power:** a rack UPS is left out while testing, because the house has its own UPS. Check that it covers the server, switches over fast enough and can signal a low battery before the vault holds real work.
 - **Setting it up:** the installer, damage check and timed backups are in [deploy](../deploy/README.md). k decided on 2026-12-23 that backups are connected later.

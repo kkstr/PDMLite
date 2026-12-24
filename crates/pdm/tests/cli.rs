@@ -107,7 +107,7 @@ fn a_refused_check_out_leaves_the_file_free() {
         &["checkout", "a.txt", "--to", "other"],
         "not in the vault",
     );
-    assert_eq!(ok(dir, &["list"]).trim(), "a.txt  v1");
+    assert_eq!(ok(dir, &["list"]).trim(), "a.txt  v1  In Work");
 }
 
 #[test]
@@ -126,6 +126,32 @@ fn verify_fails_loudly_on_damage() {
     let object = fs::read_dir(shard).unwrap().next().unwrap().unwrap().path();
     fs::write(object, "0ne").unwrap();
     refused(dir, &["verify"], "damaged");
+
+    // The nightly backup is still made, says so, and keeps every older one.
+    fs::write(dir.join("b.txt"), "two").unwrap();
+    ok(dir, &["add", "b.txt"]);
+    ok(dir, &["backup-prepare", "drive"]);
+    let nightly = ["backup-rotate", "drive", "--keep", "1"];
+    refused(dir, &nightly, "damaged");
+    refused(dir, &nightly, "No old backup was removed");
+    let made = fs::read_dir(dir.join("drive")).unwrap();
+    assert_eq!(
+        made.filter(|e| e.as_ref().unwrap().path().is_dir()).count(),
+        2
+    );
+}
+
+#[test]
+fn a_step_is_taken_by_its_name() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    ok(dir, &["init"]);
+    fs::write(dir.join("a.txt"), "one").unwrap();
+    ok(dir, &["add", "a.txt"]);
+    refused(dir, &["step", "a.txt", "Start Work"], "It has: ");
+    checked_and_approved(dir, "a.txt");
+    let said = ok(dir, &["step", "a.txt", "release"]);
+    assert!(said.contains("Released"), "{said}");
 }
 
 /// Kills check-ins at many different moments. Each must have happened completely or not at all.
@@ -169,7 +195,10 @@ fn killed_check_ins_never_leave_a_broken_version() {
             ok(dir, &["checkin", "big.bin"]);
         }
         version += 1;
-        assert_eq!(ok(dir, &["list"]).trim(), format!("big.bin  v{version}"));
+        assert_eq!(
+            ok(dir, &["list"]).trim(),
+            format!("big.bin  v{version}  In Work")
+        );
     }
     assert!(
         killed > 0,
@@ -207,7 +236,10 @@ fn an_old_assembly_can_be_fetched_whole() {
 
     refused(dir, &["delete", "P.SLDPRT"], "A.SLDASM");
     ok(dir, &["delete", "A.SLDASM"]);
-    assert_eq!(ok(dir, &["list", "--deleted"]).trim(), "A.SLDASM  v1");
+    assert_eq!(
+        ok(dir, &["list", "--deleted"]).trim(),
+        "A.SLDASM  v1  In Work"
+    );
     ok(dir, &["recover", "A.SLDASM"]);
 }
 

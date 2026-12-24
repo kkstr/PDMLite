@@ -16,7 +16,7 @@ You need [VS Code](https://code.visualstudio.com/) 1.94 or later, [Git](https://
 and a paid Claude plan or a Claude Console account.
 
 1. In VS Code, press `Ctrl+Shift+P`, run **Git: Clone**, and paste
-   `https://github.com/kkstr/PDMLite.git`. Sign in to GitHub if asked, because the repository is private.
+   `https://github.com/kkstr/PDMLite.git`.
 2. Choose **Open** when the clone finishes.
 3. Accept the recommended extensions, or install
    [Claude Code](https://marketplace.visualstudio.com/items?itemName=anthropic.claude-code) yourself.
