@@ -216,6 +216,7 @@ pub fn app(vault: PathBuf) -> Router {
             let stored = Arc::new(Mutex::new(None));
             axum::routing::get(move |State(root): State<Root>| health(stored, root))
         })
+        .route("/health/jobs", axum::routing::get(jobs_health))
         .nest("/api/v1", api)
         .with_state(root)
 }
@@ -290,7 +291,12 @@ async fn with_vault<T: Send + 'static>(
     // Set for every request that came with a key, by `require_key`.
     let user = ACTING.try_with(|user| *user).unwrap_or_default();
     tokio::task::spawn_blocking(move || {
-        let mut vault = Vault::open(&root)?;
+        let mut vault = Vault::open(&root).map_err(|e| {
+            // Said without paths, because this comes before the key is looked at.
+            eprintln!("the vault can't be opened: {e}");
+            let message = "the vault can't be opened; see the server's log".into();
+            Failure(StatusCode::SERVICE_UNAVAILABLE, message)
+        })?;
         vault.act_for(user);
         work(&vault)
     })
@@ -590,6 +596,21 @@ async fn health(
         }
     })
     .await
+}
+
+/// Whether the timed damage check and backups are well, for a program that watches the server. Says no
+/// more than that, because anyone can ask: what is wrong is among the warnings.
+async fn jobs_health(State(root): State<Root>) -> Result<&'static str, Failure> {
+    let warnings = vault::jobs::warnings(&root, jiff::Timestamp::now()).map_err(|e| {
+        eprintln!("the records of the timed jobs can't be read: {e}");
+    });
+    match warnings {
+        Ok(warnings) if warnings.is_empty() => Ok("ok"),
+        _ => Err(Failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "a backup or damage check needs attention".into(),
+        )),
+    }
 }
 
 /// Backups and damage checks that need attention. Empty when all is well.

@@ -109,7 +109,7 @@ only reads, and **Sign out** revokes it.
 ### API
 
 Send the key as `Authorization: Bearer KEY`. It decides which computer a check-out belongs to. Paths start with
-`/api/v1`, except `/health`, which needs no key, and neither does `POST /api/v1/sign-in`, which is how a key is got. Refusals come back as `{"error": "..."}`. `/health` answers `ok`, or 503 when the vault can't store anything, such as on a full disk, which it looks at
+`/api/v1`, except `/health` and `/health/jobs`, which need no key, and neither does `POST /api/v1/sign-in`, which is how a key is got. Refusals come back as `{"error": "..."}`. `/health/jobs` answers `ok`, or 503 when a timed backup or damage check failed or is overdue, without saying which. `/health` answers `ok`, or 503 when the vault can't store anything, such as on a full disk, which it looks at
 no more than once a minute.
 
 | Request | Does |

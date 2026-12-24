@@ -38,6 +38,24 @@ pub struct Health {
     pub problems: Vec<String>,
 }
 
+/// Which of the files that are still to move goes next: one that uses none of the others. Goes by
+/// file, not by version, because what is recorded can be an earlier version of one of them. Each is
+/// given with its latest version.
+pub(crate) fn next_to_move(tx: &Tx, waiting: &[(i64, i64)]) -> Result<usize> {
+    for (at, (_, version)) in waiting.iter().enumerate() {
+        let mut free = true;
+        for (used, ..) in tx.reference_rows(*version)? {
+            let file = tx.version_row(used)?.0;
+            free &= !waiting.iter().any(|(other, _)| *other == file);
+        }
+        if free {
+            return Ok(at);
+        }
+    }
+    // Files that use each other can only be taken in the order given.
+    Ok(0)
+}
+
 impl Vault {
     /// Makes a new, empty vault. The folder must not exist yet, or be empty.
     pub fn create(root: &Path) -> Result<Self> {
@@ -292,24 +310,11 @@ impl Vault {
             for name in names {
                 let (file, name) = find_live(tx, name)?;
                 let (version, _) = find_version(tx, file, &name, None)?;
-                let uses: Vec<String> = tx
-                    .references(version)?
-                    .into_iter()
-                    .map(|used| used.name.to_lowercase())
-                    .collect();
-                waiting.push((name, uses));
+                waiting.push((name, file, version));
             }
             while !waiting.is_empty() {
-                let next = waiting
-                    .iter()
-                    .position(|(_, uses)| {
-                        waiting
-                            .iter()
-                            .all(|(other, _)| !uses.contains(&other.to_lowercase()))
-                    })
-                    // Files that use each other can only be taken in the order given.
-                    .unwrap_or(0);
-                let (name, _) = waiting.remove(next);
+                let files: Vec<_> = waiting.iter().map(|w| (w.1, w.2)).collect();
+                let (name, ..) = waiting.remove(next_to_move(tx, &files)?);
                 // A refusal says which file it is about.
                 transition(tx, &key.actor, Some(key), &name, which, said)
                     .map_err(|e| e.about(&name))?;

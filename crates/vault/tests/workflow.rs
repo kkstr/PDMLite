@@ -579,3 +579,49 @@ fn history_takes_the_user_from_the_key_and_not_from_a_name() {
         assert!(ids.iter().any(Option::is_some), "{table}: {ids:?}");
     }
 }
+
+#[test]
+fn new_files_start_in_whatever_state_comes_first() {
+    let (_dir, v) = vault();
+    add(&v, "Before.SLDPRT");
+    let mut w = current(&v);
+    let first = json!({"id": -1, "name": "Reference File", "kind": "editable"});
+    w["states"].as_array_mut().unwrap().insert(0, first);
+    let start = json!({"name": "Start Work", "from": -1, "to": "in_work", "effect": "none"});
+    w["transitions"].as_array_mut().unwrap().push(start);
+    set(&v, &w).unwrap();
+
+    add(&v, "P.SLDPRT");
+    let state = |name: &str| v.file(name).unwrap().state_name;
+    assert_eq!(state("Before.SLDPRT"), "In Work");
+    assert_eq!(state("P.SLDPRT"), "Reference File");
+    v.check_out(&pc(), "P.SLDPRT").unwrap();
+    v.check_in(&pc(), "P.SLDPRT", &b"changed"[..], &Default::default())
+        .unwrap();
+    let boss = key(&v, "boss", &[1]);
+    let steps = v.transitions_for(&boss, "P.SLDPRT").unwrap();
+    let names: Vec<_> = steps.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["Start Work"]);
+    let moved = v
+        .transition_for(
+            &boss,
+            "P.SLDPRT",
+            Which::Id(steps[0].id),
+            &Default::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        (moved.state_name.as_str(), moved.next_revision),
+        ("In Work", Some(0))
+    );
+}
+
+#[test]
+fn what_a_step_asks_is_never_taken_for_nothing() {
+    let (dir, v) = vault();
+    let database = rusqlite::Connection::open(dir.path().join("vault").join("vault.db")).unwrap();
+    database
+        .execute("UPDATE transitions SET asks = '[{' WHERE key = 'check'", [])
+        .unwrap();
+    assert!(v.workflow().is_err());
+}
