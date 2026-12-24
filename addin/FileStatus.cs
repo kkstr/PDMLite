@@ -43,7 +43,9 @@ namespace PdmLite
         /// <summary>In SOLIDWORKS, but not saved yet. Set by whoever can ask SOLIDWORKS.</summary>
         public bool Unsaved;
         public bool Changed { get { return InVault && !Missing && (Unsaved || !_row.Has("local_version")); } }
-        public bool Old { get { return !Changed && _row.Has("local_version") && _row.Number("local_version") != Latest; } }
+        public bool Old { get { return !Changed && _row.Has("local_version") && (Replaced || _row.Number("local_version") != Latest); } }
+        /// <summary>This copy is what its version held before a check-in replaced that. The number is still the same.</summary>
+        public bool Replaced { get { return _row.Is("replaced"); } }
         public int Latest { get { return _file.Number("latest_version"); } }
         /// <summary>What the vault calls it now, if this copy still has a name from before.</summary>
         public string NewName
@@ -104,7 +106,7 @@ namespace PdmLite
             get
             {
                 if (!InVault) return "-";
-                return (Missing ? "-" : _row.Has("local_version") ? _row.Text("local_version") : "edited") + "/" + Latest;
+                return (Missing ? "-" : _row.Has("local_version") ? _row.Text("local_version") + (Replaced ? " old" : "") : "edited") + "/" + Latest;
             }
         }
 
@@ -158,6 +160,7 @@ namespace PdmLite
                 if (Expected != "") return "Not the vault's copy, which is at " + Expected;
                 if (HeldElsewhere) return "Checked out by " + CheckedOutBy;
                 if (Changed && !HeldHere) return "Changed without being checked out";
+                if (Old && Replaced) return "Version " + _row.Text("local_version") + " was replaced in the vault since";
                 if (Old) return "There is a newer version in the vault";
                 return HeldHere && Changed ? "Changed since it was checked out" : "";
             }

@@ -75,6 +75,7 @@ impl Vault {
             stored.push(self.store.insert(content, Some(&update.checksum))?);
         }
         self.db.write(|tx| {
+            stored.iter().try_for_each(|s| self.store.require(s))?;
             let mut files = plan(tx, key, change)?;
             let said = Said {
                 comment: change.comment.clone(),

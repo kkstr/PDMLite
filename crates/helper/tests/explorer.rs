@@ -12,9 +12,7 @@ use std::time::{Duration, Instant};
 
 use cloud_filter::placeholder::{OpenOptions, UpdateOptions};
 use cloud_filter::root::{SecurityId, SyncRootIdBuilder, SyncRootInfo};
-use pdm_helper::explorer::{
-    FORMER_NOTICE, registered_name, registration_lock, retire, tracked_version,
-};
+use pdm_helper::explorer::{FORMER_NOTICE, registered_name, registration_lock, retire, tracked};
 use pdm_helper::shell::Entries;
 use serde_json::{Value, json};
 use vault::{Action, Actor, CheckIn, NewUser, Reference, Vault};
@@ -566,7 +564,9 @@ fn a_change_that_keeps_size_and_time_is_not_taken_for_the_old_content() {
     working::set_writable(&p, false).unwrap();
     let saved = fs::metadata(&p).unwrap().modified().unwrap();
     s.start();
-    s.wait("the file to be tracked", || tracked_version(&p) == Some(1));
+    s.wait("the file to be tracked", || {
+        tracked(&p).is_some_and(|(n, _)| n == 1)
+    });
     working::set_writable(&p, true).unwrap();
     let mut file = fs::File::options().write(true).open(&p).unwrap();
     file.write_all(b"two").unwrap();
@@ -1254,4 +1254,69 @@ fn the_state_is_shown_as_the_vault_calls_it() {
     let p = s.path("P.SLDPRT");
     s.wait("the listing", || p.exists());
     s.wait("the state", || status(&p).contains("Approved"));
+}
+
+impl Setup {
+    /// The latest version is replaced from another computer, and what it held is cleaned away.
+    fn replace(&self, name: &str, content: &[u8]) {
+        let (vault, laptop) = (self.vault(), self.actor("LAPTOP"));
+        vault.check_out(&laptop, name).unwrap();
+        let latest = vault.file(name).unwrap().latest_version;
+        let details = CheckIn::default();
+        vault
+            .overwrite(&laptop, name, latest, content, &details)
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(
+            vault.clean_overwritten(Duration::from_millis(1)).unwrap(),
+            1
+        );
+    }
+}
+
+#[test]
+fn a_replaced_version_is_told_from_the_copy_that_is_here() {
+    let s = Setup::new("replaced");
+    for (name, content) in [("P.SLDPRT", b"p one"), ("Q.SLDPRT", b"q one")] {
+        s.add(name, "", content);
+    }
+    let (p, q) = (s.path("P.SLDPRT"), s.path("Q.SLDPRT"));
+    s.wait("the listing", || p.exists() && q.exists());
+    assert_eq!(fs::read(&p).unwrap(), b"p one");
+    s.replace("P.SLDPRT", b"p one, better");
+    s.replace("Q.SLDPRT", b"q one, better");
+
+    // One that is only listed stands for the new content.
+    s.wait("the new size", || {
+        fs::metadata(&q).is_ok_and(|m| m.len() == 13)
+    });
+    assert_eq!(fs::read(&q).unwrap(), b"q one, better");
+    assert!(status(&q).is_empty() || !status(&q).contains("replaced"));
+
+    // One that was downloaded is kept, is said to be old, and can't be thrown away by itself,
+    // because the vault couldn't give it back.
+    s.wait("the status", || {
+        status(&p).contains("Version 1 as it was before it was replaced")
+    });
+    let done = Command::new("attrib").args(["+U", "-P"]).arg(&p).status();
+    assert!(done.unwrap().success());
+    s.a_while();
+    assert!(!online_only(&p) && read_only(&p));
+    assert_eq!(fs::read(&p).unwrap(), b"p one");
+    let paths = json!([&p, &q]).to_string();
+    let rows = &s.tell(&["overview"], &paths)["ok"];
+    assert_eq!(
+        (&rows[0]["local_version"], &rows[0]["replaced"]),
+        (&json!(1), &json!(true))
+    );
+    assert_eq!(
+        (&rows[1]["local_version"], &rows[1]["replaced"]),
+        (&json!(1), &json!(false))
+    );
+
+    // Asked for, the latest takes its place.
+    let answer = s.helper(&["open", "P.SLDPRT"]);
+    assert!(answer.contains("\"ok\""), "{answer}");
+    assert_eq!(fs::read(&p).unwrap(), b"p one, better");
+    s.wait("the status to clear", || !status(&p).contains("replaced"));
 }

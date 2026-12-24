@@ -24,6 +24,8 @@ struct Trouble {
     quiet: bool,
     /// Answers as a server from before users and workflows.
     older: bool,
+    /// Answers as a server from before a version could be replaced.
+    adds_only: bool,
     /// Answers as a server from before jobs could be given back.
     keeps_jobs: bool,
 }
@@ -52,6 +54,9 @@ fn start() -> Setup {
             async move {
                 let path = request.uri().path().to_owned();
                 if path.ends_with("/give-back") && hook.lock().unwrap().keeps_jobs {
+                    return axum::http::StatusCode::NOT_FOUND.into_response();
+                }
+                if path.ends_with("/overwrite") && hook.lock().unwrap().adds_only {
                     return axum::http::StatusCode::NOT_FOUND.into_response();
                 }
                 let answer = next.run(request).await;
@@ -158,6 +163,26 @@ impl Setup {
             .collect();
         let request = json!({"file": folder.join(file), "comment": "æ", "card": card, "references": references});
         self.ask(computer, &["check-in"], &request.to_string())
+    }
+
+    /// `more` goes into the request, or replaces what is there.
+    fn overwrite(&self, computer: &str, file: &str, version: u32, more: Value) -> Value {
+        let mut request = json!({"file": self.folder(computer).join(file), "comment": "better",
+            "card": {}, "references": [], "version": version});
+        let more = more.as_object().unwrap().clone();
+        request.as_object_mut().unwrap().extend(more);
+        self.ask(computer, &["overwrite"], &request.to_string())
+    }
+
+    /// The overview's row about one file.
+    fn row(&self, computer: &str, file: &str) -> Value {
+        let paths = json!([self.folder(computer).join(file)]).to_string();
+        self.ask(computer, &["overview"], &paths)["ok"][0].clone()
+    }
+
+    fn overwritable(&self, computer: &str, file: &str) -> Value {
+        let paths = json!([self.folder(computer).join(file)]).to_string();
+        self.ask(computer, &["overwritable"], &paths)["ok"][0].clone()
     }
 
     fn write(&self, computer: &str, file: &str, content: &str) {
@@ -483,6 +508,7 @@ impl Setup {
             quiet: false,
             older: false,
             keeps_jobs: false,
+            adds_only: false,
         };
     }
 
@@ -1225,4 +1251,131 @@ fn the_add_in_is_told_whether_the_server_has_a_workflow() {
     assert_eq!(old["workflow"], false, "{old}");
     assert!(old["transitions"].is_null(), "{old}");
     assert_eq!(old["in_vault"], true, "{old}");
+}
+
+#[test]
+fn a_check_in_can_replace_the_latest_version() {
+    let s = with_a_part();
+    let free = json!({"version": 1, "reason": null});
+    assert_eq!(s.overwritable("PC", "P.SLDPRT"), free);
+    let new = json!({"version": null, "reason": null});
+    assert_eq!(s.overwritable("PC", "New.SLDPRT"), new);
+    s.ask("LAPTOP", &["open", "P.SLDPRT"], "");
+    let old = s.read("LAPTOP", "P.SLDPRT");
+
+    refused(
+        &s.overwrite("PC", "P.SLDPRT", 1, json!({})),
+        "not checked out",
+    );
+    s.on("PC", &["check-out"], "P.SLDPRT");
+    s.write("PC", "P.SLDPRT", "better");
+    refused(
+        &s.overwrite("PC", "P.SLDPRT", 2, json!({})),
+        "the latest is 1",
+    );
+    refused(
+        &s.overwrite("PC", "P.SLDPRT", 1, json!({"version": null})),
+        "which version",
+    );
+    refused(&s.overwrite("PC", "New.SLDPRT", 1, json!({})), "");
+    // The other way to ask never takes such a request for one that adds a version.
+    let request = json!({"file": s.folder("PC").join("P.SLDPRT"), "comment": "", "card": {},
+        "references": [], "version": 1});
+    refused(
+        &s.ask("PC", &["check-in"], &request.to_string()),
+        "adds a version",
+    );
+    assert_eq!(s.vault().history("P.SLDPRT").unwrap().len(), 1);
+
+    let done = s.overwrite("PC", "P.SLDPRT", 1, json!({"card": {"Material": "S355"}}));
+    assert_eq!(done["ok"]["version"], 1, "{done}");
+    assert_eq!(done["ok"]["part_number"], "P-00001", "{done}");
+    assert!(read_only(&s.folder("PC").join("P.SLDPRT")));
+    assert_eq!(s.vault().history("P.SLDPRT").unwrap().len(), 1);
+    let row = s.row("PC", "P.SLDPRT");
+    assert_eq!(
+        (&row["local_version"], &row["replaced"]),
+        (&json!(1), &json!(false))
+    );
+
+    // The laptop has what was replaced: an old copy, not the latest and not somebody's work.
+    for row in [
+        s.row("LAPTOP", "P.SLDPRT"),
+        s.on("LAPTOP", &["status"], "P.SLDPRT")["ok"].clone(),
+    ] {
+        assert_eq!(
+            (&row["local_version"], &row["replaced"]),
+            (&json!(1), &json!(true)),
+            "{row}"
+        );
+    }
+    refused(
+        &s.on("LAPTOP", &["change-state", "release"], "P.SLDPRT"),
+        "not the latest",
+    );
+    s.write("LAPTOP", "A.SLDASM", "asm");
+    refused(
+        &s.check_in("LAPTOP", "A.SLDASM", &["P.SLDPRT"], json!({})),
+        "is an old copy: version 1 was replaced",
+    );
+    // Nothing replaces it by itself, and asking for the latest does.
+    assert_eq!(s.read("LAPTOP", "P.SLDPRT"), old);
+    s.ask("LAPTOP", &["open", "P.SLDPRT"], "");
+    assert_eq!(s.read("LAPTOP", "P.SLDPRT"), "better");
+    let added = s.check_in("LAPTOP", "A.SLDASM", &["P.SLDPRT"], json!({}));
+    assert_eq!(added["ok"]["version"], 1, "{added}");
+
+    // Now it is used.
+    let reason = s.overwritable("PC", "P.SLDPRT")["reason"].to_string();
+    assert!(reason.contains("A.SLDASM"), "{reason}");
+    s.on("PC", &["check-out"], "P.SLDPRT");
+    s.write("PC", "P.SLDPRT", "best");
+    refused(&s.overwrite("PC", "P.SLDPRT", 1, json!({})), "uses it");
+    assert_eq!(s.read("PC", "P.SLDPRT"), "best");
+    assert!(!read_only(&s.folder("PC").join("P.SLDPRT")));
+    let next = s.check_in("PC", "P.SLDPRT", &[], json!({}));
+    assert_eq!(next["ok"]["version"], 2);
+}
+
+#[test]
+fn work_on_a_copy_of_replaced_content_is_kept() {
+    let s = with_a_part();
+    s.ask("LAPTOP", &["open", "P.SLDPRT"], "");
+    let copy = s.folder("LAPTOP").join("P.SLDPRT");
+    working::set_writable(&copy, true).unwrap();
+    s.write("LAPTOP", "P.SLDPRT", "changed without a check-out");
+    s.on("PC", &["check-out"], "P.SLDPRT");
+    s.write("PC", "P.SLDPRT", "better");
+    s.overwrite("PC", "P.SLDPRT", 1, json!({}));
+    let row = s.row("LAPTOP", "P.SLDPRT");
+    assert_eq!(
+        (&row["local_version"], &row["replaced"]),
+        (&Value::Null, &json!(false))
+    );
+    refused(
+        &s.ask("LAPTOP", &["open", "P.SLDPRT"], ""),
+        "changes that are not",
+    );
+    refused(
+        &s.on("LAPTOP", &["check-out"], "P.SLDPRT"),
+        "changes that are not",
+    );
+    assert_eq!(s.read("LAPTOP", "P.SLDPRT"), "changed without a check-out");
+}
+
+#[test]
+fn an_older_server_is_named_and_nothing_is_added() {
+    let s = with_a_part();
+    s.trouble.lock().unwrap().adds_only = true;
+    let reason = s.overwritable("PC", "P.SLDPRT")["reason"].to_string();
+    assert!(reason.contains("too old to replace"), "{reason}");
+    s.on("PC", &["check-out"], "P.SLDPRT");
+    s.write("PC", "P.SLDPRT", "better");
+    refused(
+        &s.overwrite("PC", "P.SLDPRT", 1, json!({})),
+        "too old to replace",
+    );
+    let history = s.vault().history("P.SLDPRT").unwrap();
+    assert_eq!((history.len(), history[0].overwritten.len()), (1, 0));
+    assert!(s.vault().file("P.SLDPRT").unwrap().checkout.is_some());
 }

@@ -365,6 +365,7 @@ impl Vault {
         self.db.write(|tx| {
             tx.end_old_leases()?;
             held(tx, key, id)?;
+            self.store.require(&stored)?;
             let export = tx.insert_export(id, file_name, stored, &key.actor)?;
             tx.end_job(id, JobState::Done, "")?;
             tx.export(export)

@@ -31,6 +31,34 @@ pub fn checksum(path: &Path) -> Result<Checksum> {
     read().with_context(|| format!("reading {}", path.display()))
 }
 
+/// Where some content stands in the history of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// The newest version that holds it.
+    Version(u32),
+    /// This version held it, until a check-in replaced that. The vault no longer has it.
+    Replaced(u32),
+    /// The vault never had it, so it is somebody's work.
+    Changed,
+}
+
+impl Standing {
+    pub fn of(checksum: &Checksum, history: &[Version]) -> Self {
+        if let Some(version) = history.iter().find(|v| v.checksum == *checksum) {
+            return Self::Version(version.number);
+        }
+        let was = history.iter().find(|v| v.used_to_hold(checksum));
+        was.map_or(Self::Changed, |v| Self::Replaced(v.number))
+    }
+}
+
+/// Where the content of a local file stands.
+pub fn standing(vault: &impl Source, name: &str, path: &Path) -> Result<Standing> {
+    // Read after asking, so that the answer is about the file as it is now.
+    let history = vault.history(name)?;
+    Ok(Standing::of(&checksum(path)?, &history))
+}
+
 /// The newest version of `name` with exactly the content of the local file, if there is one.
 pub fn matching_version(vault: &impl Source, name: &str, path: &Path) -> Result<Option<Version>> {
     // Read after asking, so that the answer is about the file as it is now.
@@ -41,9 +69,10 @@ pub fn matching_version(vault: &impl Source, name: &str, path: &Path) -> Result<
         .find(|version| version.checksum == local))
 }
 
-/// Refuses if putting a file at `path` would lose edits that were never checked in.
+/// Refuses if putting a file at `path` would lose edits that were never checked in. A copy of what a
+/// check-in replaced holds none.
 pub fn check_replaceable(vault: &impl Source, name: &str, path: &Path) -> Result<()> {
-    if path.try_exists()? && matching_version(vault, name, path)?.is_none() {
+    if path.try_exists()? && standing(vault, name, path)? == Standing::Changed {
         bail!(
             "{} has changes that are not in the vault. Move it somewhere else first",
             path.display()
@@ -174,6 +203,55 @@ mod tests {
         let placed = place(&vault, "P.SLDPRT", &version, folder.path(), false);
         assert_eq!(fs::read(&vault.file).unwrap(), b"my work");
         assert!(placed.is_err());
+    }
+
+    #[test]
+    fn a_copy_of_replaced_content_is_old_and_not_somebodys_work() {
+        let sum = |content: &[u8]| Checksum::of(content).unwrap().0;
+        let version = |number: u32, content: &[u8], was: &[&[u8]]| -> Version {
+            let was = was.iter().map(|was| {
+                serde_json::json!({
+                    "checksum": sum(was), "size": was.len(), "comment": "", "at": "",
+                    "user": "k", "computer": "PC", "replaced_at": ""
+                })
+            });
+            serde_json::from_value(serde_json::json!({
+                "number": number, "checksum": sum(content), "size": content.len(),
+                "comment": "", "at": "", "user": "k", "computer": "PC",
+                "overwritten": was.collect::<Vec<_>>()
+            }))
+            .unwrap()
+        };
+        let history = vec![
+            version(2, b"vault", &[b"was 2", b"one", b"vault"]),
+            version(1, b"one", &[]),
+        ];
+        let of = |content: &[u8]| Standing::of(&sum(content), &history);
+        assert_eq!(of(b"vault"), Standing::Version(2));
+        assert_eq!(of(b"was 2"), Standing::Replaced(2));
+        // What the vault still has under any number is that version.
+        assert_eq!(of(b"one"), Standing::Version(1));
+        assert_eq!(of(b"work"), Standing::Changed);
+
+        struct Has(Vec<Version>);
+        impl Source for Has {
+            fn history(&self, _: &str) -> Result<Vec<Version>> {
+                Ok(self.0.clone())
+            }
+            fn read(&self, _: &str, _: &Version, to: &mut dyn Write) -> Result<()> {
+                Ok(to.write_all(b"vault")?)
+            }
+        }
+        let vault = Has(history);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("P.SLDPRT");
+        fs::write(&path, b"was 2").unwrap();
+        assert_eq!(matching_version(&vault, "P.SLDPRT", &path).unwrap(), None);
+        place(&vault, "P.SLDPRT", &vault.0[0], folder.path(), true).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"vault");
+        fs::write(&path, b"work").unwrap();
+        place(&vault, "P.SLDPRT", &vault.0[0], folder.path(), true).unwrap_err();
+        assert_eq!(fs::read(&path).unwrap(), b"work");
     }
 
     /// pdm-explorer and pdm-helper can be at the same file at the same moment.

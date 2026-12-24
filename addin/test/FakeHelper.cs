@@ -41,6 +41,12 @@ static class FakeHelper
                 }
                 answer = rows;
                 break;
+            case "overwritable":
+                List<object> about = new List<object>();
+                foreach (string path in json.Deserialize<string[]>(input))
+                    about.Add(new { version = 3, reason = Path.GetFileName(path).StartsWith("Workbench") ? null : "version 2 of \"Workbench frame.SLDASM\" uses it" });
+                answer = about;
+                break;
             case "session":
                 answer = new { signed_in = true, initials = "tt" };
                 break;
@@ -55,7 +61,8 @@ static class FakeHelper
                     },
                     versions = new object[]
                     {
-                        new { number = 3, at = "2026-01-05T09:12:00Z", user = "tester", comment = "Moved the two holes 4 mm outwards" },
+                        new { number = 3, at = "2026-01-05T09:12:00Z", user = "tester", comment = "Moved the two holes 4 mm outwards",
+                            overwritten = new object[] { new { at = "2026-01-05T08:30:00Z", user = "tester" } } },
                         new { number = 2, at = "2026-01-04T17:40:00Z", user = "tester", comment = "Part number added" },
                         new { number = 1, at = "2026-01-04T17:39:00Z", user = "tester", comment = "First version" },
                     },

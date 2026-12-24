@@ -14,6 +14,9 @@ namespace PdmLite
         public FileStatus Status;
         public int Depth;
         public bool Ticked;
+        /// <summary>The version that checking in may replace, or 0 if it can't. The reason is then in Bound.</summary>
+        public int Replaces;
+        public string Bound = "";
         public string Path { get { return Status.Path; } }
     }
 
@@ -36,6 +39,8 @@ namespace PdmLite
         public List<AskField> Fields = new List<AskField>();
         public string Comment = "";
         public bool KeepCheckedOut;
+        /// <summary>Whether to offer replacing the latest version, whether any of the files allows it, and the answer.</summary>
+        public bool AsksReplace, CanReplace, Replace;
     }
 
     /// <summary>What the actions need to ask or tell the user. The test answers in the user's place.</summary>
@@ -181,7 +186,7 @@ namespace PdmLite
             HashSet<string> wanted = new HashSet<string>(ticked, StringComparer.OrdinalIgnoreCase);
             List<string> ordered = PartsFirst(chosen).Where(wanted.Contains).ToList();
 
-            IModelDoc2 before = _sw == null ? null : _sw.ActiveDoc as IModelDoc2;
+            Action goBack = Front();
             List<string> done = new List<string>(), notes = new List<string>();
             try
             {
@@ -199,7 +204,7 @@ namespace PdmLite
                 notes.Insert(0, ex.Message + "\n\nThese were done before that: " + string.Join(", ", done) + ".");
                 throw new VaultException(string.Join("\n\n", notes));
             }
-            finally { Activate(before); }
+            finally { goBack(); }
             if (notes.Count > 0) _user.Tell(string.Join("\n\n", notes));
         }
 
@@ -327,7 +332,7 @@ namespace PdmLite
                     throw new VaultException("SOLIDWORKS opened another file called " + name + " instead of the vault's copy. Close it first.");
                 doc = opened;
                 CadFile open = new CadFile(_sw, doc);
-                foreach (KeyValuePair<string, string> property in properties) open.WriteWhereRead(property.Key, property.Value);
+                foreach (KeyValuePair<string, string> property in properties) open.WriteForFile(property.Key, property.Value);
                 open.Save();
             }
             finally
@@ -344,7 +349,7 @@ namespace PdmLite
             switch (action)
             {
                 case "check-out": CheckOut(path); return null;
-                case "check-in": return CheckIn(path, question.Comment, question.KeepCheckedOut);
+                case "check-in": return CheckIn(path, question.Comment, question.KeepCheckedOut, question.Replace ? question.Files.First(f => string.Equals(f.Path, path, StringComparison.OrdinalIgnoreCase)).Replaces : 0);
                 case "undo-check-out": return UndoCheckOut(path);
                 default: _helper.Run("change-state", path, action); return null;
             }
@@ -397,7 +402,31 @@ namespace PdmLite
                     break;
             }
             if (files.Count == 1) question.Hint = action == "undo-check-out" ? question.Hint : "";
+            if (action == "check-in") OfferReplacing(question);
             return question;
+        }
+
+        /// <summary>Finds out which of the files may have their latest version replaced.</summary>
+        void OfferReplacing(FileQuestion question)
+        {
+            List<FileChoice> stored = question.Files.Where(f => f.Status.InVault).ToList();
+            if (stored.Count == 0) return;
+            question.AsksReplace = true;
+            try
+            {
+                List<Answer> answers = _helper.About(stored.Select(f => f.Path), "overwritable");
+                for (int i = 0; i < stored.Count; i++)
+                {
+                    stored[i].Bound = answers[i].Text("reason");
+                    stored[i].Replaces = stored[i].Bound == "" ? answers[i].Number("version") : 0;
+                }
+            }
+            // Such as from an older helper. Checking in as a new version doesn't depend on this.
+            catch (VaultException ex) { foreach (FileChoice file in stored) file.Bound = "that could not be looked up. " + ex.Message; }
+            question.CanReplace = stored.Any(f => f.Replaces > 0);
+            if (!question.CanReplace)
+                question.Hint = (question.Hint + "\n" + (question.Files.Count == 1 ? "The latest version" : "The latest version of " + stored[0].Status.Name) +
+                    " can't be replaced, because " + stored[0].Bound.TrimEnd('.') + ".").Trim();
         }
 
         static void Offer(string action, FileNode node, int depth, HashSet<string> asked, Dictionary<string, FileStatus> statuses,
@@ -424,7 +453,8 @@ namespace PdmLite
             if (doc != null) new CadFile(_sw, Loaded(path)).SetReadOnly(false);
         }
 
-        string CheckIn(string path, string comment, bool keep)
+        /// <param name="replaces">The version to replace, or 0 to add one.</param>
+        string CheckIn(string path, string comment, bool keep, int replaces)
         {
             List<string> notes = new List<string>();
             Answer status = _helper.Run("status", path);
@@ -438,22 +468,23 @@ namespace PdmLite
                     List<Answer> variables = _helper.ServerList("/variables");
                     // Written before saving, so that a title block shows what the release will make true.
                     Answer about = status.Part("file");
-                    file.WriteProperty(Names.Revision, about.Has("next_revision") ? about.Text("next_revision") : status.Text("working_revision"));
+                    file.WriteForFile(Names.Revision, about.Has("next_revision") ? about.Text("next_revision") : status.Text("working_revision"));
                     string number = status.Part("card").Text("part_number");
-                    if (number != "") file.WriteProperty(Names.PartNumber, number);
+                    if (number != "") file.WriteForFile(Names.PartNumber, number);
                     Measured measured = variables == null ? null : TitleBlock(file, path, status, number, added, variables, notes);
-                    Answer stored = Store(file, path, comment, false, variables, measured, notes);
+                    Answer stored = Store(file, path, comment, false, replaces, variables, measured, notes);
                     // A new part or assembly is only given its number as it is added, so it isn't in the file yet.
                     string given = stored.Text("part_number");
-                    if (added && given != "") AddPartNumber(file, path, given, keep, variables, measured, notes);
+                    if (added && given != "") AddPartNumber(file, path, comment, given, keep, variables, measured, notes);
                     else Hold(file, path, stored.Number("version"), keep, added, notes);
                     return stored;
                 });
             }
             else
             {
-                Answer stored = _helper.Send(new { file = path, comment = comment, card = new Dictionary<string, string>(),
-                    references = new object[0] }, "check-in");
+                Dictionary<string, object> request = new Dictionary<string, object> { { "file", path }, { "comment", comment },
+                    { "card", new Dictionary<string, string>() }, { "references", new object[0] } };
+                Answer stored = SendContent(request, replaces);
                 Note(notes, path, stored);
                 if (keep) KeepCheckedOut(path, stored.Number("version"), added, notes);
             }
@@ -480,7 +511,7 @@ namespace PdmLite
                 if (variable == null) continue;
                 string shown, holds = added ? "" : Shown(property, status.Part("card").Part("fields").Text(variable.Text("name")));
                 if (!present.TryGetValue(property, out shown)) shown = "";
-                if (shown != holds) file.WriteWhereRead(property, holds);
+                if (shown != holds || file.OwnValues(property).Values.Any(own => own != holds)) file.WriteForFile(property, holds);
             }
         }
 
@@ -493,7 +524,7 @@ namespace PdmLite
             string kind = FileStatus.KindOf(path);
             Dictionary<string, string> present = file.Effective();
             KeepApprovalTrue(file, status, added, variables, present);
-            if (number != "") file.WriteProperty(Names.PartNo, number);
+            if (number != "") file.WriteForFile(Names.PartNo, number);
             if (added)
             {
                 string by;
@@ -540,8 +571,15 @@ namespace PdmLite
             return folder.Substring(root.Length).TrimEnd('\\').Replace('\\', '/');
         }
 
-        /// <summary>Saves an open file and stores it as a new version.</summary>
-        Answer Store(CadFile file, string path, string comment, bool justAdded, List<Answer> variables, Measured measured, List<string> notes)
+        /// <summary>A command of its own for replacing, so that nothing older can take it for one that adds a version.</summary>
+        Answer SendContent(Dictionary<string, object> request, int replaces)
+        {
+            if (replaces > 0) request["version"] = replaces;
+            return _helper.Send(request, replaces > 0 ? "overwrite" : "check-in");
+        }
+
+        /// <summary>Saves an open file and stores it, as a new version or in place of the one given.</summary>
+        Answer Store(CadFile file, string path, string comment, bool justAdded, int replaces, List<Answer> variables, Measured measured, List<string> notes)
         {
             file.Save();
             Dictionary<string, object> request = new Dictionary<string, object>
@@ -566,7 +604,7 @@ namespace PdmLite
                 }
             }
             request["references"] = references;
-            Answer stored = _helper.Send(request, "check-in");
+            Answer stored = SendContent(request, replaces);
             Note(notes, path, stored);
             return stored;
         }
@@ -618,19 +656,21 @@ namespace PdmLite
         }
 
         /// <summary>
-        /// Stores a second version with the part number in the file, so that no version that can be released has a
-        /// blank title block. The first version is safe by now, so a failure here is only worth a note.
+        /// Stores the file again with its part number in it, so that no version that can be released has a blank title
+        /// block. That replaces the first version, or adds a second one where that isn't possible. The first version is
+        /// safe by now, so a failure here is only worth a note.
         /// </summary>
-        void AddPartNumber(CadFile file, string path, string number, bool keep, List<Answer> variables, Measured measured, List<string> notes)
+        void AddPartNumber(CadFile file, string path, string comment, string number, bool keep, List<Answer> variables, Measured measured, List<string> notes)
         {
             bool stored = false;
             try
             {
                 HoldInVault(path, true);
                 file.SetReadOnly(false);
-                file.WriteProperty(Names.PartNumber, number);
-                if (variables != null) file.WriteProperty(Names.PartNo, number);
-                Answer second = Store(file, path, "Part number added", true, variables, measured, notes);
+                file.WriteForFile(Names.PartNumber, number);
+                if (variables != null) file.WriteForFile(Names.PartNo, number);
+                int replaces = OnlyVersion(path);
+                Answer second = Store(file, path, replaces > 0 ? comment : "Part number added", true, replaces, variables, measured, notes);
                 stored = true;
                 Hold(file, path, second.Number("version"), keep, true, notes);
             }
@@ -638,7 +678,7 @@ namespace PdmLite
             {
                 string name = Path.GetFileName(path);
                 string about = stored ? name + " is stored with its part number, but: " + ex.Message
-                    : name + " is stored, but a second version with its part number " + number + " in the file was not: " + ex.Message;
+                    : name + " is stored, but not with its part number " + number + " in the file: " + ex.Message;
                 // Asked rather than assumed, because a reply can be lost after the vault has acted.
                 try
                 {
@@ -651,6 +691,17 @@ namespace PdmLite
                 catch (Exception) { about += "\n\nLook whether it is still checked out."; }
                 notes.Add(about);
             }
+        }
+
+        /// <summary>1 if that is the only version and it may be replaced, otherwise 0, such as with an older server.</summary>
+        int OnlyVersion(string path)
+        {
+            try
+            {
+                Answer answer = _helper.About(new[] { path }, "overwritable")[0];
+                return answer.Text("reason") == "" && answer.Number("version") == 1 ? 1 : 0;
+            }
+            catch (VaultException) { return 0; }
         }
 
         string UndoCheckOut(string path)
@@ -697,27 +748,50 @@ namespace PdmLite
         /// <summary>The same, once the user has had the chance to say no.</summary>
         void Reload(IList<string> chosen)
         {
-            List<IModelDoc2> open = new List<IModelDoc2>();
-            List<string> paths = new List<string>();
-            foreach (FileStatus status in Reloads(chosen))
+            List<string> open = Reloads(chosen).ConvertAll(s => s.Path), shown = new List<string>();
+            Action goBack = Front();
+            foreach (string path in open)
             {
-                IModelDoc2 doc = Loaded(status.Path);
+                IModelDoc2 doc = Loaded(path);
+                // SOLIDWORKS 2026 crashes when it reloads a file that is only open as part of another. In a window of its own it doesn't.
+                if (!HasWindow(doc))
+                {
+                    shown.Add(path);
+                    Activate(doc);
+                }
                 doc.ForceReleaseLocks();
-                open.Add(doc);
-                paths.Add(status.Path);
             }
             try { foreach (string path in chosen) _helper.Run("open", Path.GetFileName(path)); }
             finally
             {
                 // Also after a failure, because these files have let go of the disk.
-                for (int i = 0; i < open.Count; i++)
+                foreach (string path in open)
                 {
-                    int code = open[i].ReloadOrReplace(true, paths[i], true);
-                    if (code != (int)swComponentReloadError_e.swReloadOkay)
-                        _user.Tell(Path.GetFileName(paths[i]) + " is up to date on disk, but SOLIDWORKS could not reload it. Close it and open it again.");
+                    IModelDoc2 doc = Loaded(path);
+                    if (doc == null || !HasWindow(doc) || doc.ReloadOrReplace(true, path, true) != (int)swComponentReloadError_e.swReloadOkay)
+                        _user.Tell(Path.GetFileName(path) + " is up to date on disk, but SOLIDWORKS could not reload it. Close it and open it again.");
                 }
+                // Closes only the window, because the other file still uses it.
+                foreach (string path in shown)
+                {
+                    IModelDoc2 doc = Loaded(path);
+                    if (doc != null) _sw.CloseDoc(doc.GetTitle());
+                }
+                if (shown.Count > 0) goBack();
             }
         }
+
+        /// <summary>What brings the file back in front that is there now. By its path, because a reload makes it another object.</summary>
+        Action Front()
+        {
+            IModelDoc2 doc = _sw == null ? null : _sw.ActiveDoc as IModelDoc2;
+            string path = doc == null ? "" : doc.GetPathName();
+            // One that was never saved has no path, and can't have been reloaded.
+            return delegate { Activate(path == "" ? doc : Loaded(path)); };
+        }
+
+        /// <summary>Whether a file is open by itself, and not only because another file uses it.</summary>
+        internal static bool HasWindow(IModelDoc2 doc) { return doc.GetFirstModelView() != null; }
 
         /// <summary>Works on a file that need not be open, and leaves SOLIDWORKS as it was.</summary>
         Answer WithDocument(string path, Func<CadFile, Answer> work)

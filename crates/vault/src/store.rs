@@ -1,4 +1,5 @@
-//! File contents, kept as plain files named by checksum. Stored files are only ever added.
+//! File contents, kept as plain files named by checksum. One is only removed
+//! long after the version that held it was replaced, and if nothing else needs it.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -66,6 +67,11 @@ impl Store {
         }
 
         let path = self.path(&checksum);
+        // Makes it new again, so that it isn't removed as old before it is put to use.
+        let _ = File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(SystemTime::now()));
         // Identical content is stored once. If the copy already there is damaged, this replaces it.
         if examine(&path, &checksum)?.is_some() {
             let folder = path.parent().expect("objects are always in a subfolder");
@@ -102,6 +108,22 @@ impl Store {
             }
         }
         failed.unwrap_or(Ok(removed))
+    }
+
+    /// Refuses if content stored a moment ago was removed since. Asked inside the transaction that
+    /// puts it to use, because removing also happens inside one.
+    pub fn require(&self, (checksum, _): &(Checksum, u64)) -> Result<()> {
+        self.open(checksum).map(|_| ())
+    }
+
+    /// Removes stored content that has lain there for longer than this. `false` means that it was
+    /// too new, or gone already.
+    pub fn remove(&self, checksum: &Checksum, older_than: Duration) -> Result<bool> {
+        let path = self.path(checksum);
+        match remove_if_old(&path, older_than) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            other => other.at(&path),
+        }
     }
 
     pub fn open(&self, checksum: &Checksum) -> Result<File> {

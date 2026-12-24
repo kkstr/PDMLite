@@ -9,8 +9,11 @@ mod accounts;
 mod actions;
 mod configurations;
 mod fields;
+mod overwritten;
 mod variables;
 mod workflow;
+
+pub(crate) use overwritten::Bound;
 
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef};
 use rusqlite::{
@@ -41,6 +44,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_13.sql"),
     include_str!("schema_14.sql"),
     include_str!("schema_15.sql"),
+    include_str!("schema_16.sql"),
 ];
 
 /// The migration after which the owner of older vaults becomes a user.
@@ -217,7 +221,8 @@ const FILES: &str = "
            s.name, s.kind,
            EXISTS (SELECT 1 FROM versions v JOIN unread_versions u ON u.version_id = v.id
             WHERE v.file_id = f.id
-                AND v.number = (SELECT max(number) FROM versions WHERE file_id = f.id))
+                AND v.number = (SELECT max(number) FROM versions WHERE file_id = f.id)),
+           (SELECT checksum FROM versions WHERE file_id = f.id ORDER BY number DESC LIMIT 1)
     FROM files f JOIN states s ON s.key = f.state
     LEFT JOIN checkouts c ON c.file_id = f.id";
 
@@ -547,12 +552,16 @@ impl Tx<'_> {
             "SELECT {VERSION} FROM versions v WHERE v.file_id = ?1 ORDER BY v.number DESC"
         ))?;
         let rows = query.query_map([file], version)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut versions = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, version) in &mut versions {
+            version.overwritten = self.overwritten(*id)?;
+        }
+        Ok(versions)
     }
 
     /// One version of a file, or the latest if `number` is `None`.
     pub fn version(&self, file: i64, number: Option<u32>) -> Result<Option<(i64, Version)>> {
-        Ok(self
+        let mut found = self
             .0
             .query_row(
                 &format!(
@@ -563,7 +572,11 @@ impl Tx<'_> {
                 params![file, number],
                 version,
             )
-            .optional()?)
+            .optional()?;
+        if let Some((id, version)) = &mut found {
+            version.overwritten = self.overwritten(*id)?;
+        }
+        Ok(found)
     }
 
     pub fn insert_reference(
@@ -955,6 +968,7 @@ fn file_info(row: &Row, workflow: &Workflow) -> rusqlite::Result<FileInfo> {
         deleted: row.get(3)?,
         state: crate::workflow::nearest(workflow, &state_key, state_kind),
         unread: row.get(15)?,
+        latest_checksum: row.get(16)?,
         next_revision: Some(crate::workflow::next_revision(
             workflow, &state_key, revision,
         )),
@@ -994,6 +1008,7 @@ fn version(row: &Row) -> rusqlite::Result<(i64, Version)> {
             user: row.get(6)?,
             computer: row.get(7)?,
             unread: row.get(8)?,
+            overwritten: Vec::new(),
         },
     ))
 }

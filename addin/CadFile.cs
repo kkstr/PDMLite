@@ -67,6 +67,9 @@ namespace PdmLite
 
         void Write(ICustomPropertyManager properties, string name, string value)
         {
+            // One made as a number, a date or yes or no refuses text, or takes it without a word and keeps what it had.
+            int type = properties.GetType2(name);
+            if (type != (int)swCustomInfoType_e.swCustomInfoText && type != (int)swCustomInfoType_e.swCustomInfoUnknown) properties.Delete2(name);
             int code = properties.Add3(name, (int)swCustomInfoType_e.swCustomInfoText, value,
                 (int)swCustomPropertyAddOption_e.swCustomPropertyReplaceValue);
             if (code != (int)swCustomInfoAddResult_e.swCustomInfoAddResult_AddedOrChanged)
@@ -254,7 +257,30 @@ namespace PdmLite
             return false;
         }
 
-        /// <summary>Writes a property, in the active configuration too if that has its own.</summary>
+        /// <summary>
+        /// Writes what is true of the whole file, such as its number. A drawing shows a configuration's own property first,
+        /// so every configuration that has one gets the value too.
+        /// </summary>
+        public void WriteForFile(string name, string value)
+        {
+            WriteProperty(name, value);
+            foreach (string configuration in OwnValues(name).Where(own => own.Value != value).Select(own => own.Key))
+                Write(_doc.Extension.get_CustomPropertyManager(configuration), name, value);
+        }
+
+        /// <summary>The configurations that have this property themselves, with what it says.</summary>
+        public Dictionary<string, string> OwnValues(string name)
+        {
+            Dictionary<string, string> own = new Dictionary<string, string>();
+            foreach (string configuration in Configurations)
+            {
+                string value;
+                if (ReadProperties(configuration).TryGetValue(name, out value)) own[configuration] = value;
+            }
+            return own;
+        }
+
+        /// <summary>Writes what is true of the active configuration, such as its weight.</summary>
         public void WriteWhereRead(string name, string value)
         {
             WriteProperty(name, value);

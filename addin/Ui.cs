@@ -44,6 +44,8 @@ namespace PdmLite
 
         /// <summary>The test draws windows as they would be at another scale.</summary>
         public static float? Forced;
+        /// <summary>The test keeps windows here, off the screen, and otherwise shows them as they are for a user.</summary>
+        public static Rectangle? Area;
         /// <summary>Where window sizes are remembered. Null remembers nothing.</summary>
         public static string Store = @"Software\PDMLite\Windows";
 
@@ -324,10 +326,10 @@ namespace PdmLite
             {
                 if (!_ready)
                 {
-                    Screen screen = Near != IntPtr.Zero ? Screen.FromHandle(Near) : Screen.FromPoint(Cursor.Position);
+                    Rectangle area = Ui.Area ?? (Near != IntPtr.Zero ? Screen.FromHandle(Near) : Screen.FromPoint(Cursor.Position)).WorkingArea;
                     // Moved there first, so that the window has that monitor's scale.
-                    Location = new Point(screen.WorkingArea.X + screen.WorkingArea.Width / 4, screen.WorkingArea.Y + screen.WorkingArea.Height / 4);
-                    Prepare(Ui.ScaleOf(Handle), screen.WorkingArea);
+                    Location = new Point(area.X + area.Width / 4, area.Y + area.Height / 4);
+                    Prepare(Ui.ScaleOf(Handle), area);
                 }
             });
             base.OnLoad(e);

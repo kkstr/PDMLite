@@ -3,8 +3,8 @@
 Build step 5 of the [spec](../docs/spec.md#build-order): check in, check out and release without leaving SOLIDWORKS. The same
 installer puts the vault in File Explorer.
 
-> **Partly tested.** The code behind the buttons passed 107 checks in SOLIDWORKS 2026 on 2026-12-23. The installer, menu,
-> panel and dialogs have not been tried yet. Use new parts or copies until you trust it.
+> **Partly tested.** The code behind the buttons and its windows are tested in SOLIDWORKS 2026, with new files in a temporary
+> vault. The installer, the SOLIDWORKS menu and the side panel are only tried by hand. Use new parts or copies until you trust it.
 
 ## Install
 
@@ -65,7 +65,7 @@ The add-in works like the one from SOLIDWORKS PDM. The same actions are in three
 
 The panel lists the open file and everything it uses:
 
-- **Version** shows yours and the latest, so `2/3` means there is a newer one, and `edited/3` that yours has changes.
+- **Version** shows yours and the latest, so `2/3` means there is a newer one, `edited/3` that yours has changes, and `3 old/3` that version 3 was replaced since you got it.
 - A pencil means checked out by you, a red padlock by someone else, a blue padlock that it is waiting to be approved or released, a green tick released, and a plus not in the vault yet.
 - Select one or more files, then use a button or right-click. With nothing selected, the open file is used.
 - Below the list are the data card, history, where used and exports of the selected file. Double-click an export to
@@ -85,6 +85,10 @@ The panel lists the open file and everything it uses:
 | Change state | Offers the changes the [workflow](../docs/spec.md#workflow-and-revisions) allows, by its own names, such as Check, Approve, Release or Send back. One that asks for values, such as initials and a date, shows them beside the files, which all move together or not at all |
 
 - **Keep checked out** in the check-in window stores a version and lets you carry on.
+- **Replace the latest version** in the check-in window stores the file in place of its latest version, so that small
+  corrections don't pile up. What that version held can't be fetched again. It isn't possible once the version was checked,
+  approved or released, or once an assembly or drawing in the vault uses it, and the window says so. With several files, the
+  list shows which are replaced and which get a new version.
 - **Get latest version** also works on files that are open. SOLIDWORKS reloads them. If it has changes in them that aren't
   saved, such as edits to a file you never checked out, you are asked first, because reloading throws them away. **Check out**
   does the same when there is a newer version. To keep the edits, cancel and save a copy under another name.
@@ -102,8 +106,8 @@ The panel lists the open file and everything it uses:
 - The data card is filled from the file's properties with the same names, such as `Description` and `Material`. A
   configuration's own value wins, and Material falls back to the material applied to the part.
 - At check-in the add-in writes `Revision` and `Part Number` into the file, for use in title blocks. A new part or
-  assembly only gets its number when it is added, so the add-in then checks it in a second time, with the comment
-  "Part number added". The number is in version 2, and version 1 stays without it. If that second step fails, you are
+  assembly only gets its number when it is added, so the add-in then checks it in a second time, in place of
+  version 1. An older server gets a version 2 instead, with the comment "Part number added". If that second step fails, you are
   told that version 1 is stored and whether the file is left checked out.
 - If the network goes quiet for a minute, the action gives up, so that SOLIDWORKS doesn't hang. After a check-in or
   another change it then says that it may have been stored: refresh and look before trying again.
@@ -177,4 +181,10 @@ the parts an assembly uses. Shift+F10 on a selected file goes straight to that l
 - The folder itself is in `crates/helper/src/explorer.rs`, on the Windows Cloud Files API. Its test runs with `cargo test`, only
   on Windows.
 - `test/run.ps1` runs the actions, from the add-in and from the Explorer menu, in a hidden SOLIDWORKS against a temporary vault. Run `cargo build` first, and close
-  SOLIDWORKS. It takes about a minute and installs nothing.
+  SOLIDWORKS. It installs nothing.
+  - `-Suite basic` is the everyday round. `-Suite edges` is `test/Edges.cs`: the unusual cases, with the real windows opened
+    off the screen and answered by a program. It walks a part, an assembly and a drawing through every step of the workflow,
+    and tries odd names, property types, configurations, two computers, an unreachable server and more.
+  - Any other word runs the cases whose name has it, such as `-Suite "get latest"`. Commas separate several.
+  - A window that SOLIDWORKS or PDMLite leaves open is reported and closed, so a run doesn't hang.
+  - After finding a bug, add a case for it first and see it fail.

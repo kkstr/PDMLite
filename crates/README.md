@@ -36,6 +36,8 @@ pdm backup D:\backups\2026-12-22
 - On the command line, references are typed by hand with `--uses`. The SOLIDWORKS add-in reads them from the file.
 - The version recorded for a reference is the one lying beside the assembly, not simply the latest. If that copy has
   changes that aren't in the vault, the check-in is refused.
+- `pdm checkin FILE --replace` replaces the latest version instead of adding one, unless something rests on it, such as a
+  release or an assembly that uses it.
 - If the last version had references, a check-in must state them again, or say `--uses-nothing`.
 - Deleting only hides a file: `pdm recover` brings it back. Until then its name stays taken. A file can't be deleted
   while the latest version of something else uses it.
@@ -69,7 +71,7 @@ pdm rename Bracket.SLDPRT "Bracket left.SLDPRT"
 | Path | Holds |
 | --- | --- |
 | `vault.db` | SQLite database: files, versions, references, check-outs and the change log |
-| `objects/ab/ab12…` | File contents, named by SHA-256 |
+| `objects/ab/ab12…` | File contents, named by SHA-256. What a check-in replaced is removed after a day, if nothing else has the same content |
 | `incoming/` | Uploads in progress. Anything left here after a crash is unused, and the server removes it when it starts, once it is a day old |
 
 Don't copy this folder by hand while it is in use. Use `pdm backup`, which can run at any time.
@@ -133,6 +135,8 @@ no more than once a minute.
 | `GET /files/NAME/versions/N/content` | Downloads a version. A download that ends early must be thrown away |
 | `GET /files/NAME/versions/N/references`, `.../where-used` | What it was built from, and what was built from it |
 | `POST /files/NAME/add`, `.../check-in` | Uploads a version, as described below |
+| `POST /files/NAME/overwrite` | The same as a check-in, but replaces the latest version, which `"version"` has to name |
+| `GET /files/NAME/overwrite` | The latest version, and the reason why it can't be replaced, or null |
 | `POST /files/NAME/add-dropped` | Adds a file put into the vault folder: `{"checksum": "...", "folder": "Projects"}`, a line break and the bytes. A SOLIDWORKS file is marked `"unread"` |
 | `POST /files/NAME/check-out`, `.../undo-check-out?force=true` | Takes or lets go of a file |
 | `POST /files/NAME/delete`, `.../recover` | Hides a file or brings it back |

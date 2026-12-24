@@ -126,7 +126,7 @@ flowchart TD
     C --> D["Upload, and write the whole file to disk"]
     D --> E{"Checksum matches?"}
     E -->|no| F["Stop. The last version is untouched"]
-    E -->|yes| G["Record the new version in the history"]
+    E -->|yes| G["Record the new version in the history, or in place of the latest if asked"]
     G --> H["Release the lock and log the change"]
 ```
 
