@@ -62,7 +62,8 @@ namespace PdmLite
         public static string NameOfState(Answer file) { return file.Has("state_name") ? file.Text("state_name") : StateName(file.Text("state")); }
 
         /// <summary>Whether the server says for itself what each state allows.</summary>
-        bool HasWorkflow { get { return _file.Has("state_name"); } }
+        /// <summary>Told by the helper, because the files of an older server look much the same.</summary>
+        bool HasWorkflow { get { return _row.Is("workflow"); } }
 
         /// <summary>The ways out of the state the file is in, that this user may take.</summary>
         public List<Step> Steps

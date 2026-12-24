@@ -22,6 +22,8 @@ struct Trouble {
     /// And so are all answers from then on.
     then_quiet: bool,
     quiet: bool,
+    /// Answers as a server from before users and workflows.
+    older: bool,
 }
 
 struct Setup {
@@ -58,6 +60,12 @@ fn start() -> Setup {
                 if lose {
                     // What is left of an answer that was cut off.
                     return "{".into_response();
+                }
+                if trouble.older && path.ends_with("/me") {
+                    return axum::Json(json!({"user": "k", "computer": "PC"})).into_response();
+                }
+                if trouble.older && path.ends_with("/transitions") {
+                    return axum::http::StatusCode::NOT_FOUND.into_response();
                 }
                 answer
             }
@@ -469,6 +477,7 @@ impl Setup {
             lose_it,
             then_quiet,
             quiet: false,
+            older: false,
         };
     }
 
@@ -1140,4 +1149,24 @@ fn a_job_from_a_release_is_taken_done_and_its_export_fetched() {
         let _ = working::set_writable(&file, true);
     }
     fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn the_add_in_is_told_whether_the_server_has_a_workflow() {
+    let s = with_a_part();
+    let path = s.folder("PC").join("P.SLDPRT");
+    let row = || s.ask("PC", &["overview"], &json!([path]).to_string())["ok"][0].clone();
+    assert_eq!(row()["workflow"], true, "{}", row());
+    assert!(row()["transitions"].is_array(), "{}", row());
+    // No ways onward while checked out, which is not the same as a server without any.
+    s.ask("PC", &["check-out", path.to_str().unwrap()], "");
+    assert_eq!(row()["workflow"], true, "{}", row());
+    assert!(row()["transitions"].is_null(), "{}", row());
+    s.ask("PC", &["undo-check-out", path.to_str().unwrap()], "");
+
+    s.trouble.lock().unwrap().older = true;
+    let old = row();
+    assert_eq!(old["workflow"], false, "{old}");
+    assert!(old["transitions"].is_null(), "{old}");
+    assert_eq!(old["in_vault"], true, "{old}");
 }
