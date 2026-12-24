@@ -819,23 +819,36 @@ namespace PdmLite.Test
             Check("Explorer: get latest brings a file back", File.Exists(path), "");
             new VaultActions(_sw, helper, user).Open(path);
             // Another computer makes a new version while the file is open here.
-            string other = Path.Combine(Path.GetTempPath(), "pdmlite-old-" + Guid.NewGuid().ToString("N"));
-            File.Copy(path, other);
-            int old = helper.Overview(new[] { path })[0].Latest;
-            menu.Run("check-out", path);
-            new CadFile(_sw, (IModelDoc2)_sw.ActiveDoc).WriteProperty("Description", "Newer");
-            menu.Run("check-in", path);
-            _sw.CloseAllDocuments(true);
-            File.SetAttributes(path, FileAttributes.Normal);
-            File.Copy(other, path, true);
-            File.SetAttributes(path, FileAttributes.ReadOnly);
-            File.SetAttributes(other, FileAttributes.Normal);
-            File.Delete(other);
-            new VaultActions(_sw, helper, user).Open(path);
-            Equal("Reload: an old copy is noticed", old + "/" + (old + 1), helper.Overview(new[] { path })[0].Version);
+            Action<string> getOld = delegate(string newer)
+            {
+                string other = Path.Combine(Path.GetTempPath(), "pdmlite-old-" + Guid.NewGuid().ToString("N"));
+                File.Copy(path, other);
+                int old = helper.Overview(new[] { path })[0].Latest;
+                menu.Run("check-out", path);
+                new CadFile(_sw, (IModelDoc2)_sw.ActiveDoc).WriteProperty("Description", newer);
+                menu.Run("check-in", path);
+                _sw.CloseAllDocuments(true);
+                File.SetAttributes(path, FileAttributes.Normal);
+                File.Copy(other, path, true);
+                File.SetAttributes(path, FileAttributes.ReadOnly);
+                File.SetAttributes(other, FileAttributes.Normal);
+                File.Delete(other);
+                new VaultActions(_sw, helper, user).Open(path);
+                Equal("Reload: an old copy is noticed", old + "/" + (old + 1), helper.Overview(new[] { path })[0].Version);
+            };
+            Action<string, string> isNew = delegate(string how, string newer)
+            {
+                int latest = helper.Overview(new[] { path })[0].Latest;
+                Equal("Reload: " + how + " replaces a file that is open", latest + "/" + latest, helper.Overview(new[] { path })[0].Version);
+                Equal("Reload: and SOLIDWORKS shows it", newer, Property((IModelDoc2)_sw.GetOpenDocumentByName(path), "Description"));
+            };
+            getOld("Newer");
             menu.Run("get-latest", path);
-            Equal("Reload: get latest replaces a file that is open", (old + 1) + "/" + (old + 1), helper.Overview(new[] { path })[0].Version);
-            Equal("Reload: and SOLIDWORKS shows it", "Newer", Property((IModelDoc2)_sw.GetOpenDocumentByName(path), "Description"));
+            isNew("get latest", "Newer");
+            getOld("Newest");
+            user.Pick = Path.GetFileName(path);
+            new VaultActions(_sw, helper, user).OpenFromVault();
+            isNew("open from vault", "Newest");
             Check("Reload: nothing to complain about but weights", user.Told.TrueForAll(t => t.Contains("no material")), string.Join("; ", user.Told));
             menu.Run("check-out", path);
             Check("Explorer: SOLIDWORKS follows a check-out", !((IModelDoc2)_sw.ActiveDoc).IsOpenedReadOnly(), "");

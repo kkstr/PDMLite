@@ -758,7 +758,24 @@ namespace PdmLite
         public void OpenFromVault()
         {
             string name = _user.PickFile(_helper);
-            if (name != null) Open(_helper.Run("open", name).Text("path"));
+            if (name == null) return;
+            string path = OpenPath(name);
+            if (path == null) path = _helper.Run("open", name).Text("path");
+            // SOLIDWORKS holds on to a file that it has open, so an old copy has to be reloaded.
+            else GetLatest(new[] { path });
+            Open(path);
+        }
+
+        /// <summary>Where a file of this name that SOLIDWORKS has open is, or null. The vault has each name once.</summary>
+        string OpenPath(string name)
+        {
+            Array docs = _sw.GetDocuments() as Array;
+            string path = docs == null ? null : docs.Cast<IModelDoc2>().Select(doc => doc.GetPathName())
+                .FirstOrDefault(p => string.Equals(Path.GetFileName(p), name, StringComparison.OrdinalIgnoreCase));
+            // One of the same name from outside the vault's folder is another file.
+            if (path == null) return null;
+            FileStatus status = _helper.Overview(new[] { path })[0];
+            return status.InVault && status.Expected == "" ? path : null;
         }
 
         /// <summary>Opens a local file in SOLIDWORKS and makes it the active one.</summary>

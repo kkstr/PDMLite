@@ -1198,7 +1198,11 @@ fn walk(
     for entry in fs::read_dir(folder).with_context(|| format!("reading {}", folder.display()))? {
         let path = entry?.path();
         // Links could lead anywhere, so they are left alone.
-        let about = fs::symlink_metadata(&path)?;
+        // Gone since the folder was listed, such as a program's temporary file: no reason to stop.
+        let about = match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            about => about?,
+        };
         if about.is_dir() {
             folders.push(path.clone());
             walk(&path, files, folders)?;
