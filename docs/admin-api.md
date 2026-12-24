@@ -392,3 +392,42 @@ X10. A file that replaces a checked-out one stays checked out. One that replaces
     of the file gets "give_back_job". 409 for anyone else and once the lease has ended. The add-in gives a job back when it
     can't be started right after it was taken; against a server without the request it holds and renews it as before.
 53. A file marked "unread" is offered no change of state by the add-in, whatever the state it would lead to.
+
+## Replacing the latest version
+
+k, 2026-12-24: "there should also be an option to overwrite a previous version to cut down on version bloat". The rules
+below are Claude's.
+
+O1. A check-in can put the new content in place of the latest version. It is asked for each time and is never the default.
+    The version keeps its number. Its content, comment, time, user, card, references and configurations become the new ones.
+O2. Only the latest version, only by the user and computer that have the file checked out, and only with the edit right.
+O3. Refused, with the reason, if anything recorded rests on that version: it was released or carries a revision; it went
+    through a change of state that gave values (such as initials) or led to a state that isn't editable, also if it was
+    sent back since; any version of any file uses it, deleted files included; or a job, an export or a written approval
+    was made from it. A plain move between editable states, such as Start work, is no obstacle.
+O4. All or nothing: the new content is stored and checked first, and the version changes in one step after that.
+O5. The history keeps what was replaced: checksum, size, comment, time, user and computer. The content itself is removed
+    from the server once it was replaced more than a day ago and no version or export has the same content. The day lets
+    a backup finish that was running. Backups made earlier keep it. After that, nobody can get it back from the vault.
+O6. A local copy of replaced content is an old copy. It is shown as such, is not taken for the latest version by a check-in,
+    a change of state or an assembly that uses it, and is replaced by Get latest or Check out, like any older version. It
+    is never cleared by "Free up space" or signing out, because the vault may not have it any more. A copy with changes is
+    kept, as before.
+O7. The check-in window has "Replace the latest version". It is grey if no file allows it, and the window says why. With
+    several files, those that allow it are replaced and the others get a new version. The list says which.
+O8. A new part or assembly is checked in twice, the second time with its part number in it. That replaces version 1 and
+    keeps its comment.
+
+### As built in `overwrite-version`
+54. GET /files/{name}/overwrite (view) -> {"version": 3, "reason": null}, or the reason why version 3 can't be replaced.
+55. POST /files/{name}/overwrite (edit) takes an upload like check-in, with "version": the version to replace, which must be the
+    latest. Answers the version. 409 if it is refused. add and check-in refuse a line with "version".
+56. An older server has no such route, so nothing is added instead, and pdm-helper says that the server is too old. In the
+    same way the helper has commands of its own, "overwrite" and "overwritable", which an older helper doesn't know.
+57. A version carries "overwritten": [{checksum, size, comment, at, user, computer, replaced_at}], newest first, left out when
+    empty. A file carries "latest_checksum", because its number alone no longer tells whether a copy is up to date.
+58. The log has the action "overwrite". On the server, `pdm checkin FILE --replace` does the same.
+59. Schema 16 has the table "overwritten". The database itself still refuses any other change to a version. The server looks
+    for content to remove when it starts and every hour.
+60. Programs on the PCs from before this take a copy of replaced content for one with changes, and can't download a file that
+    was listed before it was replaced. Nothing is lost, but upgrade them right after the server.

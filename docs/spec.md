@@ -69,7 +69,12 @@ a file never needs checking out for that.
 ### Files and versions
 
 - Checking out reserves a file for one computer, so a desktop and a laptop can’t overwrite each other.
-- Every check-in creates a new version. Old versions are never changed and can always be retrieved.
+- Every check-in creates a new version, unless the user chooses to replace the latest one (k asked for this on
+  2026-12-24). Earlier versions are never changed and can always be retrieved.
+- Replacing keeps the version's number. It is refused if anything rests on that version: a release, a check or approval, a
+  version of an assembly or drawing that uses it, or files made from it. The history says what was replaced, but that
+  content can't be retrieved. The rules are Claude's proposal, in the
+  [shared contract](admin-api.md#replacing-the-latest-version).
 - Each version of an assembly or drawing records exactly which versions of its parts it used.
 - Before check-in, the add-in warns about missing or never-added references.
 - Renaming or moving a file keeps its history and its links. Assemblies and drawings store the full path of what they use,
@@ -119,7 +124,7 @@ SQLite suits one user. If the vault later serves a team, moving to PostgreSQL wo
 
 ### Robustness
 
-- **Interrupted check-in:** the file is fully written and its checksum verified before the history records it. A power cut leaves an unused file, never a broken version.
+- **Interrupted check-in:** the file is fully written and its checksum verified before the history records it. A power cut leaves an unused file, never a broken version. The same goes for a check-in that replaces a version: until the new content is stored and recorded, the old one stands.
 - **Damage:** a scheduled check re-reads stored files against their checksums and reports any mismatch.
 - **Backup:** one command makes a consistent copy of the database and files. A restore is only trusted once an automated test has performed one.
 - **Server unreachable:** checked-out files stay editable locally and are checked in later.

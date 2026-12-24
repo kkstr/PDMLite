@@ -17,6 +17,8 @@ use working::Source;
 const TOO_OLD_TO_SIGN_IN: &str = "the vault server is too old to sign in with a password; upgrade it, or use a key from pdm key-add";
 const TOO_OLD_TO_ADD: &str =
     "the vault server is too old to add files from File Explorer; upgrade it first";
+pub const TOO_OLD_TO_REPLACE: &str =
+    "the vault server is too old to replace a version; upgrade it first";
 const TOO_OLD: &str = "the vault server is too old to rename or move files; upgrade it first";
 /// Said when a change was sent but no proper answer came back.
 const UNSURE: &str = "the change may have been stored; refresh and look before trying again";
@@ -78,6 +80,16 @@ pub struct UploadHeader<'a> {
     pub configurations: Option<&'a Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_configuration: Option<&'a str>,
+    /// The version to replace, and only for that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
+}
+
+/// Whether a check-in may replace the latest version, and if not, why.
+#[derive(Deserialize)]
+pub struct Overwritable {
+    pub version: u32,
+    pub reason: Option<String>,
 }
 
 impl Client {
@@ -424,6 +436,11 @@ impl Client {
         Ok(())
     }
 
+    /// For a file that is known to be in the vault. `None` from a server that can't replace versions.
+    pub fn overwritable(&self, name: &str) -> Result<Option<Overwritable>> {
+        self.get(&format!("/files/{}/overwrite", encode(name)))
+    }
+
     /// Adds a file that was put into the vault folder, into the vault folder it lies in.
     pub fn add_dropped(
         &self,
@@ -655,6 +672,7 @@ without_paths!(serde::de::IgnoredAny);
 without_paths!(
     Actor,
     Card,
+    Overwritable,
     SignedIn,
     Version,
     Job,

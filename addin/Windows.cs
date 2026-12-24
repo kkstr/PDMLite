@@ -113,6 +113,7 @@ namespace PdmLite
                 Ui.Native(comment, form.Theme.Dark ? "DarkMode_Explorer" : "Explorer");
                 Ui.ScrollWhenNeeded(comment, delegate { return comment.TextLength > 0 ? comment.GetLineFromCharIndex(comment.TextLength) + 1 : 1; });
                 CheckBox keep = new ThemedCheckBox(form.Theme, "&Keep checked out") { Dock = DockStyle.Bottom, AutoSize = true };
+                CheckBox replace = new ThemedCheckBox(form.Theme, "&Replace the latest version" + (many ? " where possible" : "")) { Name = "replace", Dock = DockStyle.Bottom, AutoSize = true, Enabled = question.CanReplace };
                 Panel below = null;
                 if (question.AsksComment)
                 {
@@ -131,6 +132,7 @@ namespace PdmLite
                     }
                     below.Controls.Add(new Label { Text = question.CommentRequired ? "&Comment (say why)" : "&Comment (can be left blank)", Dock = DockStyle.Top, AutoSize = true });
                     if (question.AsksKeep) below.Controls.Add(keep);
+                    if (question.AsksReplace) below.Controls.Add(replace);
                     form.Controls.Add(below);
                     form.Shown += delegate { Ui.Guard(delegate { comment.Focus(); }); };
                 }
@@ -186,6 +188,7 @@ namespace PdmLite
                     });
                 };
                 bool filling = true;
+                float scale = 1;
                 Action count = delegate
                 {
                     if (filling) return;
@@ -201,10 +204,11 @@ namespace PdmLite
                 };
                 form.Sizes.Add(delegate(float s)
                 {
+                    scale = s;
                     wrap();
                     if (hint != null) hint.Padding = new Padding(0, 0, 0, Ui.Px(s, 8));
                     foreach (TextBox box in boxes) box.Width = Ui.Px(s, 160);
-                    if (below != null) { below.Height = Ui.Px(s, 185 + 34 * boxes.Count); below.Padding = new Padding(0, Ui.Px(s, 8), 0, 0); }
+                    if (below != null) { below.Height = Ui.Px(s, 185 + 34 * boxes.Count + (question.AsksReplace ? 24 : 0)); below.Padding = new Padding(0, Ui.Px(s, 8), 0, 0); }
                     icons.Give(list, Ui.Px(s, 20));
                     Ui.StateImages(list, Icons.CheckBoxes(Ui.Px(s, 18), form.Theme));
                     bool[] ticks = new bool[question.Files.Count];
@@ -215,7 +219,7 @@ namespace PdmLite
                     {
                         FileChoice file = question.Files[i];
                         list.Items.Add(new ListViewItem(new[] { file.Status.Name, file.Status.Version, file.Status.State,
-                            file.Status.InVault ? file.Status.Warning : "Will be added to the vault" })
+                            NoteOn(file, replace.Checked) })
                             { IndentCount = file.Depth, ImageKey = icons.For(file.Status.Kind, file.Status.Badge), ToolTipText = file.Path });
                         list.Items[i].Checked = ticks[i];
                     }
@@ -224,6 +228,14 @@ namespace PdmLite
                     Ui.FitColumns(list, s);
                 });
                 form.SizeChanged += delegate { Ui.Guard(delegate { wrap(); }); };
+                replace.CheckedChanged += delegate
+                {
+                    Ui.Guard(delegate
+                    {
+                        for (int i = 0; i < list.Items.Count; i++) list.Items[i].SubItems[3].Text = NoteOn(question.Files[i], replace.Checked);
+                        Ui.FitColumns(list, scale);
+                    });
+                };
                 list.ItemChecked += delegate { Ui.Guard(delegate { count(); }); };
                 if (ShowForm(form) != DialogResult.OK) return false;
                 read();
@@ -231,8 +243,17 @@ namespace PdmLite
                 question.Comment = comment.Text.Trim();
                 Comments.Used(question.Comment);
                 question.KeepCheckedOut = keep.Checked;
+                question.Replace = question.CanReplace && replace.Checked;
                 return true;
             }
+        }
+
+        /// <summary>What the list says about a file, and what becomes of it if latest versions are to be replaced.</summary>
+        static string NoteOn(FileChoice file, bool replace)
+        {
+            if (!file.Status.InVault) return "Will be added to the vault";
+            if (!replace) return file.Status.Warning;
+            return file.Replaces > 0 ? "Replaces version " + file.Replaces : "New version, because " + file.Bound;
         }
 
         public bool AskName(RelocationQuestion question)

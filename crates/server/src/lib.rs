@@ -132,6 +132,8 @@ fn table(guessing: Arc<Mutex<Guessing>>) -> Vec<Route> {
         post("/files/{name}/add", edit, add),
         post("/files/{name}/check-out", edit, check_out),
         post("/files/{name}/check-in", edit, check_in),
+        get("/files/{name}/overwrite", view, overwritable),
+        post("/files/{name}/overwrite", edit, overwrite),
         post("/files/{name}/add-dropped", edit, add_dropped),
         post("/files/{name}/undo-check-out", edit, undo_check_out),
         post("/files/{name}/delete", remove, delete_file),
@@ -829,6 +831,19 @@ struct UploadHeader {
     card: BTreeMap<String, String>,
     configurations: Option<ConfigurationValues>,
     active_configuration: Option<String>,
+    /// The version to replace. Only for the request that replaces one, which needs it.
+    version: Option<u32>,
+}
+
+impl UploadHeader {
+    /// Refuses a request to replace a version that was sent to where one would be added.
+    fn adds(self) -> vault::Result<CheckIn> {
+        if self.version.is_some() {
+            let message = "a version is only replaced by a request to overwrite";
+            return Err(Error::Invalid(message.into()));
+        }
+        Ok(self.into())
+    }
 }
 
 /// Far more than an assembly with ten thousand references needs.
@@ -890,7 +905,7 @@ async fn add(
     body: Body,
 ) -> Reply<Version> {
     upload(root, body, move |vault, content, details: UploadHeader| {
-        vault.add(&actor, &name, content, &details.into())
+        vault.add(&actor, &name, content, &details.adds()?)
     })
     .await
 }
@@ -926,7 +941,43 @@ async fn check_in(
     body: Body,
 ) -> Reply<Version> {
     upload(root, body, move |vault, content, details: UploadHeader| {
-        vault.check_in(&actor, &name, content, &details.into())
+        vault.check_in(&actor, &name, content, &details.adds()?)
+    })
+    .await
+}
+
+/// Whether a check-in may replace the latest version, and if not, why.
+#[derive(Serialize)]
+struct Overwritable {
+    version: u32,
+    reason: Option<String>,
+}
+
+async fn overwritable(
+    _: Caller,
+    State(root): State<Root>,
+    Path(name): Path<String>,
+) -> Reply<Overwritable> {
+    with_vault(root, move |vault| {
+        let (version, reason) = vault.overwritable(&name)?;
+        Ok(Json(Overwritable { version, reason }))
+    })
+    .await
+}
+
+/// A check-in that replaces the latest version. A route of its own, so that an older server, which
+/// has no such route, can't add a version instead.
+async fn overwrite(
+    Caller(actor): Caller,
+    State(root): State<Root>,
+    Path(name): Path<String>,
+    body: Body,
+) -> Reply<Version> {
+    upload(root, body, move |vault, content, details: UploadHeader| {
+        let version = details
+            .version
+            .ok_or_else(|| Error::Invalid("say which version to replace".into()))?;
+        vault.overwrite(&actor, &name, version, content, &details.into())
     })
     .await
 }

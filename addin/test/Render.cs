@@ -282,6 +282,7 @@ namespace PdmLite.Test
             {
                 form.Prepare(scale, Away);
                 form.Show();
+                if (next == "check-in-replace") ((CheckBox)form.Controls.Find("replace", true)[0]).Checked = true;
                 Pump(1500);
                 Save(form, next + tail);
                 Room(form, next + tail);
@@ -297,7 +298,7 @@ namespace PdmLite.Test
             };
 
             next = "check-in";
-            FileQuestion question = new FileQuestion { Title = "Check in", Button = "Check in", AsksComment = true, AsksKeep = true,
+            FileQuestion question = new FileQuestion { Title = "Check in", Button = "Check in", AsksComment = true, AsksKeep = true, AsksReplace = true, CanReplace = true,
                 Hint = "Parts that are new or changed are ticked, because the files that use them need them in the vault." };
             question.Files = new List<FileChoice>();
             string[] names = { "Workbench frame.SLDASM", "Bracket left.SLDPRT", "Bracket right.SLDPRT", "Leg with a long descriptive name, welded.SLDPRT", "New gusset.SLDPRT" };
@@ -306,6 +307,18 @@ namespace PdmLite.Test
                 question.Files.Add(new FileChoice { Status = statuses[i], Depth = i == 0 ? 0 : 1, Ticked = i != 2 });
             Comments.Given = new[] { "Hole moved 2 mm", "Material changed to 6082" };
             dialogs.Ask(question);
+            next = "check-in-replace";
+            List<Answer> about = helper.About(question.Files.Select(f => f.Path), "overwritable");
+            for (int i = 0; i < about.Count; i++)
+            {
+                question.Files[i].Bound = about[i].Text("reason");
+                question.Files[i].Replaces = about[i].Has("reason") ? 0 : about[i].Number("version");
+            }
+            dialogs.Ask(question);
+            next = "check-in-bound";
+            dialogs.Ask(new FileQuestion { Title = "Check in", Button = "Check in", AsksComment = true, AsksKeep = true, AsksReplace = true,
+                Files = new List<FileChoice> { question.Files[1] },
+                Hint = "The latest version can't be replaced, because version 2 of \"Workbench frame.SLDASM\" uses it." });
 
             next = "check-state";
             FileQuestion check = new FileQuestion { Title = "Check", Button = "Check", AsksComment = true, Files = question.Files,

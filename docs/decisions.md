@@ -36,6 +36,7 @@ treated as agreed.
 | 2026-12-24 | At release, the initials and dates of who checked and approved are written into the SOLIDWORKS file, so that the title block shows them. | The released content is a new version, stored in the same step as the release, all or nothing. Proposed by Claude: the vault takes new content only as part of a release, made from the latest version by someone who may release it, and it can't check that only properties changed. An assembly built from the version before can still be released. |
 | 2026-12-24 | A change of state can have actions that save files, such as STL, DXF and bend DXF for sheet parts, and PDF, or run a macro. | The server keeps a job for each and what it made, and a computer with SOLIDWORKS does the work. Proposed by Claude: a macro is itself a released file in the vault, named by version and checksum; a failed job is tried three times; exports are never replaced. |
 | 2026-12-24 | The vault in WSL held only test data, and k had it and its server deleted. | The Dell's vault is the only one. Nothing is moved from WSL, which stays for building and testing. |
+| 2026-12-24 | "there should also be an option to overwrite a previous version to cut down on version bloat" | A check-in can replace the latest version instead of adding one. How it works, and what it refuses, is Claude's proposal below. |
 
 ## Found out by testing
 
@@ -49,6 +50,8 @@ treated as agreed.
 | 2026-12-23 | SOLIDWORKS can change the path of a part inside a closed assembly, even before the part is at its new place. | A rename can be prepared in copies and stored all at once. Tried on two small assemblies only. |
 | 2026-12-23 | Renaming and moving passed in a hidden SOLIDWORKS: a part and its drawing, used twice and mated in a released assembly inside another one, with everything open. | Mates, quantities, the drawing view, the state and the revision survive. Several configurations, virtual components and Toolbox parts were not part of it. |
 | 2026-12-23 | Ubuntu Server 26.04.1 is installed on the Dell. | PDMLite wasn't installed on it then. It has been since 2026-12-24. |
+| 2026-12-25 | SOLIDWORKS 2026 crashes when it reloads an outdated file that is open only because an assembly or drawing uses it. | Get latest did that. It opens such a file in a window of its own first, and closes that again. |
+| 2026-12-25 | A part's configuration can have its own part number, revision and approval, and drawings show those first. | They are written into every configuration that has them, not only into the file. |
 | 2026-12-24 | "Files that are put in the vault from file explore should be automatically uploaded and checked in to the vault." | `pdm-explorer` adds a new file that appears in the vault folder, into the folder it lies in, and leaves it checked in and read-only. The details are Claude's, below. |
 
 ## Open: waiting on k
@@ -64,6 +67,14 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   what SOLIDWORKS has open is left to the add-in; a SOLIDWORKS file added this way is marked as unread and can't be
   checked, approved or released until it has been checked in from SOLIDWORKS; a name the vault has is left where it is;
   more than 100 files or 1 GB is asked about first; a tick box in Settings, ticked at first, switches it off.
+
+- How a check-in replaces the latest version (Claude's proposal, 2026-12-24), written out in the
+  [shared contract](admin-api.md#replacing-the-latest-version). In short: off unless ticked at that check-in; only the
+  latest version, by whoever has the file checked out; the number stays and the history says what was replaced; refused if
+  the version was released, checked or approved, is used by any version of another file, or had files made from it; the old
+  content is removed from the server a day later.
+- A new part or assembly ends up with one version (Claude's proposal, 2026-12-24): storing its part number in the file
+  replaces version 1. This changes the choice of 2026-12-23 below, that it is stored twice.
 
 - How users, groups, variables, the workflow and folders work (Claude's proposal, 2026-12-24), written out in the
   [shared contract](admin-api.md). In short: rights are the union of a user's groups; there is always an administrator who
@@ -93,8 +104,8 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   assembly recorded. The add-in starts the helper once for each action, so the add-in
   itself keeps nothing running in the background. The helper gives up after a minute of silence from the server, with
   longer for the answer to a large upload, and never limits how long a transfer that is moving may take.
-  A new part or assembly is stored twice, so that version 2 has its part number in the file and isn't released with a
-  blank title block.
+  A new part or assembly is stored twice, so that its part number is in the file and it isn't released with a
+  blank title block. With a server that can't replace versions, that still makes version 2.
 - Details Claude chose for File Explorer (2026-12-23): the entry under This PC leads to the real folder instead of using a
   drive letter, because SOLIDWORKS stores full paths and each file should have only one. It uses the Windows feature behind OneDrive's files on demand, so a small
   program, `pdm-explorer`, runs in the background from sign-in. The add-in's working folder became the vault folder, with the

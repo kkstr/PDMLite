@@ -119,6 +119,7 @@ impl Vault {
         self.db.read(allowed)?;
         let stored = self.store.insert(content, details.expected.as_ref())?;
         self.db.write(|tx| {
+            self.store.require(&stored)?;
             let (references, card, configurations) = allowed(tx)?;
             let workflow = tx.workflow()?;
             let uid = uuid::Uuid::new_v4().to_string();
@@ -157,6 +158,7 @@ impl Vault {
         self.db.read(allowed)?;
         let stored = self.store.insert(content, expected)?;
         self.db.write(|tx| {
+            self.store.require(&stored)?;
             let folder = allowed(tx)?;
             let workflow = tx.workflow()?;
             let uid = uuid::Uuid::new_v4().to_string();
@@ -201,45 +203,21 @@ impl Vault {
         content: impl Read,
         details: &CheckIn,
     ) -> Result<Version> {
-        let allowed = |tx: &Tx| {
-            let (file, name) = find_present(tx, name)?;
-            require_checkout(tx, actor, file, &name)?;
-            let (latest_id, latest) = find_version(tx, file, &name, None)?;
-            let references = match &details.references {
-                Some(references) => resolve(tx, Some(file), references)?,
-                None if tx.references(latest_id)?.is_empty() => Vec::new(),
-                None => return Err(Error::ReferencesNotStated(name)),
-            };
-            let mut card = tx.card(latest_id)?;
-            card::apply(&mut card, &details.card, &tx.variable_names()?)?;
-            let configurations = configuration::next(
-                tx.configurations(latest_id)?,
-                &details.configurations,
-                &tx.variable_names()?,
-            )?;
-            Ok((
-                file,
-                latest_id,
-                latest.number,
-                references,
-                card,
-                configurations,
-            ))
-        };
-
         // Checked twice for the same reason as in `add`.
-        self.db.read(allowed)?;
+        self.db.read(|tx| next(tx, actor, name, details))?;
         let stored = self.store.insert(content, details.expected.as_ref())?;
         self.db.write(|tx| {
-            let (file, previous, latest, references, card, configurations) = allowed(tx)?;
-            tx.delete_checkout(file)?;
-            let id = tx.insert_version(file, latest + 1, stored, &details.comment, actor)?;
-            tx.insert_configurations(id, &configurations)?;
+            self.store.require(&stored)?;
+            let next = next(tx, actor, name, details)?;
+            tx.delete_checkout(next.file)?;
+            let number = next.latest.number + 1;
+            let id = tx.insert_version(next.file, number, stored, &details.comment, actor)?;
+            tx.insert_configurations(id, &next.configurations)?;
             // Only SOLIDWORKS says what a file uses. A check-in that doesn't has read nothing.
             if details.references.is_none() {
-                tx.carry_unread(previous, id)?;
+                tx.carry_unread(next.latest_id, id)?;
             }
-            record(tx, actor, "check_in", file, id, &references, &card)
+            next.record(tx, actor, "check_in", id)
         })
     }
 
@@ -499,6 +477,7 @@ impl Vault {
             stored.push(self.store.insert(content, Some(&update.checksum))?);
         }
         self.db.write(|tx| {
+            stored.iter().try_for_each(|s| self.store.require(s))?;
             let plan = plan(tx, change)?;
             let mut comments = Vec::new();
             for step in &plan.moves {
@@ -1363,6 +1342,60 @@ fn other_user(tx: &Tx, holder: &str, actor: &str) -> Result<bool> {
         && tx.login(actor)?.is_some())
 }
 
+/// What a check-in is going to store, once it is allowed.
+pub(crate) struct Next {
+    pub file: i64,
+    pub name: String,
+    pub latest_id: i64,
+    pub latest: Version,
+    pub references: Vec<(i64, u32, String)>,
+    pub card: BTreeMap<String, String>,
+    pub configurations: Recorded,
+}
+
+/// Whether the actor may check a file in, and what that then stores.
+pub(crate) fn next(tx: &Tx, actor: &Actor, name: &str, details: &CheckIn) -> Result<Next> {
+    let (file, name) = find_present(tx, name)?;
+    require_checkout(tx, actor, file, &name)?;
+    let (latest_id, latest) = find_version(tx, file, &name, None)?;
+    let references = match &details.references {
+        Some(references) => resolve(tx, Some(file), references)?,
+        None if tx.references(latest_id)?.is_empty() => Vec::new(),
+        None => return Err(Error::ReferencesNotStated(name)),
+    };
+    let mut card = tx.card(latest_id)?;
+    card::apply(&mut card, &details.card, &tx.variable_names()?)?;
+    let configurations = configuration::next(
+        tx.configurations(latest_id)?,
+        &details.configurations,
+        &tx.variable_names()?,
+    )?;
+    Ok(Next {
+        file,
+        name,
+        latest_id,
+        latest,
+        references,
+        card,
+        configurations,
+    })
+}
+
+impl Next {
+    /// Adds what belongs to the version and logs it.
+    pub fn record(&self, tx: &Tx, actor: &Actor, action: &str, version: i64) -> Result<Version> {
+        record(
+            tx,
+            actor,
+            action,
+            self.file,
+            version,
+            &self.references,
+            &self.card,
+        )
+    }
+}
+
 /// Turns reference names into (version row, quantity, configuration), refusing anything not in
 /// the vault.
 fn resolve(
@@ -1438,8 +1471,8 @@ fn verify(db: &Db, store: &Store) -> Result<Health> {
 /// read whole is left out and named among the problems, so that one doesn't cost all the others.
 fn copy(db: &Db, store: &Store, to: &Path, database: &str) -> Result<Health> {
     build_folder(to, |partial| {
-        // The database goes first. Stored files are never removed, so everything this snapshot
-        // mentions is still there to be copied, even if check-ins continue.
+        // The database goes first. Content is removed no sooner than a day after it was replaced,
+        // so what this snapshot mentions is still there to be copied, even if check-ins continue.
         let path = partial.join(database);
         db.snapshot(&path)?;
         fs::OpenOptions::new()

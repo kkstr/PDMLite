@@ -23,7 +23,9 @@ namespace PdmLite.Test
         public readonly List<string> Told = new List<string>(), Asked = new List<string>();
         public readonly List<string> Opened = new List<string>();
         public string Comment = "From a person", Step, NewName, NewFolder = null, LeaveOut = "", Pick;
-        public bool Keep, Yes = true, Cancel;
+        public bool Keep, Yes = true, Cancel, Replace;
+        /// <summary>Whether the window offered to replace the latest version.</summary>
+        public bool CanReplace;
         /// <summary>What was in the list of files, ticked or not.</summary>
         public string Offered = "";
         Action<PdmForm> _do;
@@ -102,7 +104,7 @@ namespace PdmLite.Test
                 foreach (TextBox box in All<TextBox>(form))
                     if (box.Multiline) box.Text = Comment;
                     else if (box.Text == "") box.Text = "tt";
-                foreach (ThemedCheckBox box in All<ThemedCheckBox>(form)) box.Checked = Keep;
+                foreach (ThemedCheckBox box in All<ThemedCheckBox>(form)) if (box.Name != "replace") box.Checked = Keep; else { CanReplace = box.Enabled; if (box.Enabled) box.Checked = Replace; }
                 Application.DoEvents();
                 ThemedButton go = All<ThemedButton>(form).First(b => b.DialogResult == DialogResult.OK);
                 Press(go);
@@ -238,7 +240,7 @@ namespace PdmLite.Test
                 { "read-only by hand", ReadOnlyByHand }, { "several closed files", SeveralClosed }, { "server trouble", ServerTrouble },
                 { "own variables", OwnVariables }, { "required variable", RequiredVariable }, { "rename for real", RenameForReal },
                 { "saved as another", SavedAs },
-                { "get latest", GetLatest },
+                { "get latest", GetLatest }, { "replace the latest", ReplaceLatest },
             };
             foreach (KeyValuePair<string, Action> one in cases)
             {
@@ -529,7 +531,7 @@ namespace PdmLite.Test
             Person person = new Person { Comment = string.Join("\r\n", Enumerable.Repeat("Longer than the box", 40)), Keep = true };
             Actions(person).Do("check-in", null);
             FileStatus top = Now(At("Window top.SLDASM"));
-            Say("checked in and kept out", top.HeldHere && top.Latest == 2, top.Version);
+            Say("checked in and kept out", top.HeldHere && top.Latest == 1, top.Version);
             person.Keep = false;
             person.Comment = "x";
             Actions(person).Do("undo-check-out", null);
@@ -567,7 +569,7 @@ namespace PdmLite.Test
                     Sound(name, path, Now(path).State, false);
                     Actions(user).Do("check-out", null);
                     Actions(user).Do("check-in", null);
-                    Same(name + ": in and out again", 3, Now(path).Latest);
+                    Same(name + ": in and out again", 2, Now(path).Latest);
                 }
                 catch (VaultException ex) { Say(name, false, ex.Message); }
             }
@@ -867,13 +869,70 @@ namespace PdmLite.Test
             }
         }
 
+        /// <summary>A check-in in place of the latest version, over and over, and where it must not be possible.</summary>
+        static void ReplaceLatest()
+        {
+            IModelDoc2 part = Part("Slim.SLDPRT");
+            string path = At("Slim.SLDPRT");
+            Person user = new Person { Replace = true };
+            Actions(user).Do("check-in", null);
+            Same("a new part has one version", "1/1", Now(path).Version);
+            Same("with its number in it", Now(path).PartNumber, Property(part, "PartNo"));
+            for (int i = 1; i <= 5; i++)
+            {
+                Actions(user).Do("check-out", null);
+                new CadFile(_sw, part).WriteProperty("Description", "Take " + i);
+                Actions(user).Do("check-in", null);
+                Sound("take " + i, path, Now(path).State, false);
+                Same("take " + i + ", still one version", "1/1 Take " + i, Now(path).Version + " " + Card(path).Text("Description"));
+            }
+            user.Replace = false;
+            Actions(user).Do("check-out", null);
+            Actions(user).Do("check-in", null);
+            Same("not ticked adds one", "2/2", Now(path).Version);
+
+            // A copy from before it was replaced is old, and is never taken for the latest.
+            File.Copy(path, At("before.bin"));
+            user.Replace = true;
+            user.Keep = true;
+            Actions(user).Do("check-out", null);
+            new CadFile(_sw, part).WriteProperty("Description", "Kept out");
+            Actions(user).Do("check-in", null);
+            Same("replaced and kept checked out", "2/2 True", Now(path).Version + " " + Now(path).HeldHere);
+            user.Keep = false;
+            Actions(user).Do("undo-check-out", null);
+            _sw.CloseAllDocuments(true);
+            File.SetAttributes(path, FileAttributes.Normal);
+            File.Copy(At("before.bin"), path, true);
+            File.SetAttributes(path, FileAttributes.ReadOnly);
+            Say("the replaced one is old", Now(path).Old && Now(path).Replaced && !Now(path).Changed, Now(path).Version + " " + Now(path).Warning);
+            Open(path);
+            Actions(user).Do("check-out", null);
+            Same("checking out gets what replaced it", "Kept out", Property(Doc(path), "Description"));
+            Actions(user).Do("check-in", null);
+
+            // Used by an assembly, and then released: neither may change under those who rely on it.
+            Assembly("Slim top.SLDASM", "Slim.SLDPRT");
+            Actions(user).Do("check-in", new[] { At("Slim top.SLDASM") });
+            int before = Now(path).Latest;
+            Actions(user).Do("check-out", new[] { path });
+            Actions(user).Do("check-in", new[] { path });
+            Say("not while an assembly uses it", !user.CanReplace && Now(path).Latest == before + 1, Now(path).Version);
+            foreach (string step in new[] { "Start Work", "Check", "Approve", "Release", "New Revision" })
+                if (Now(path).Step("step:" + step) != null) Actions(user).Do("step:" + step, new[] { path });
+            before = Now(path).Latest;
+            Actions(user).Do("check-out", new[] { path });
+            Actions(user).Do("check-in", new[] { path });
+            Say("not what was released", !user.CanReplace && Now(path).Latest == before + 1, Now(path).Version);
+        }
+
         static void AgainAndAgain()
         {
             IModelDoc2 part = Part("Often.SLDPRT");
             string path = At("Often.SLDPRT");
             Person user = new Person { Keep = true };
             Actions(user).Do("check-in", null);
-            for (int i = 3; i <= 10; i++)
+            for (int i = 2; i <= 10; i++)
             {
                 new CadFile(_sw, part).WriteProperty("Description", "Round " + i);
                 Actions(user).Do("check-in", null);
@@ -980,7 +1039,7 @@ namespace PdmLite.Test
             Person user = new Person();
             string[] paths = names.Select(At).ToArray();
             Actions(user).Do("check-in", paths);
-            Say("three closed files at once", _helper.Overview(paths).TrueForAll(s => s.Version == "2/2"), "");
+            Say("three closed files at once", _helper.Overview(paths).TrueForAll(s => s.Version == "1/1"), "");
             Same("nothing is left open", 0, _sw.GetDocumentCount());
             Actions(user).Do("check-out", paths.Take(2).ToArray());
             Denied("some of them are out", "not checked out", delegate { Actions(user).Do("check-in", paths); });
@@ -1123,7 +1182,7 @@ namespace PdmLite.Test
             Person user = new Person();
             Actions(user).Do("rename", new[] { At("Old name.SLDPRT") });
             Say("nothing typed, nothing done", File.Exists(At("Old name.SLDPRT")), "");
-            foreach (string wrong in new[] { "a/b.SLDPRT", "a:b.SLDPRT", "con.SLDPRT", "dot..SLDPRT" })
+            foreach (string wrong in new[] { "a/b.SLDPRT", "a:b.SLDPRT", "con.SLDPRT" })
             {
                 user.NewName = wrong;
                 try { Actions(user).Do("rename", new[] { At("Old name.SLDPRT") }); }

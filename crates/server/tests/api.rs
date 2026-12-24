@@ -924,3 +924,67 @@ fn a_vault_that_is_gone_is_said_without_its_path() {
         );
     }
 }
+
+#[test]
+fn the_latest_version_is_replaced_only_when_asked_for() {
+    let s = start();
+    let add = upload(json!({"checksum": sum(b"one")}), b"one");
+    assert_eq!(s.json("POST", "/files/P.SLDPRT/add", &add).0, 200);
+    let path = "/files/P.SLDPRT/overwrite";
+    let possible = json!({"version": 1, "reason": null});
+    assert_eq!(s.json("GET", path, b""), (200, possible));
+    assert_eq!(s.json("GET", "/files/Q.SLDPRT/overwrite", b"").0, 404);
+
+    let two = |more: Value| {
+        let mut header = json!({"checksum": sum(b"two"), "comment": "better", "references": []});
+        header
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        upload(header, b"two")
+    };
+    let refused = |path: &str, body: &[u8], status: u16, words: &str| {
+        let (found, said) = s.json("POST", path, body);
+        assert_eq!(found, status, "{said}");
+        assert!(said["error"].as_str().unwrap().contains(words), "{said}");
+        let versions = s.json("GET", "/files/P.SLDPRT/versions", b"").1;
+        assert_eq!(versions.as_array().unwrap().len(), 1);
+        assert_eq!(versions[0]["checksum"], sum(b"one"));
+    };
+    let right = two(json!({"version": 1}));
+    refused(path, &right, 409, "not checked out");
+    s.json("POST", "/files/P.SLDPRT/check-out", b"");
+    refused(path, &two(json!({})), 400, "which version");
+    refused(path, &two(json!({"version": 2})), 409, "the latest is 1");
+    // Nothing is added by a request that means to replace, or the other way round.
+    refused("/files/P.SLDPRT/check-in", &right, 400, "only replaced by");
+    refused(
+        path,
+        &upload(json!({"checksum": sum(b"two"), "version": 1}), b"tw"),
+        400,
+        "",
+    );
+    let laptop = s.vault().add_key(&actor("LAPTOP"), true).unwrap();
+    let elsewhere = s.send(&laptop, "POST", &format!("/api/v1{path}"), &right);
+    assert_eq!(elsewhere.0, 409);
+
+    let (status, version) = s.json("POST", path, &right);
+    assert_eq!((status, &version["number"]), (200, &json!(1)), "{version}");
+    let versions = s.json("GET", "/files/P.SLDPRT/versions", b"").1;
+    assert_eq!(versions.as_array().unwrap().len(), 1);
+    assert_eq!(versions[0]["overwritten"][0]["checksum"], sum(b"one"));
+    let file = s.json("GET", "/files/P.SLDPRT", b"").1;
+    assert_eq!(file["latest_checksum"], sum(b"two"));
+    assert_eq!(file["checkout"], Value::Null);
+    let content = "/api/v1/files/P.SLDPRT/versions/1/content";
+    assert_eq!(s.send(&s.key, "GET", content, b"").1, b"two");
+
+    let header = json!({"checksum": sum(b"asm"),
+        "references": [{"name": "P.SLDPRT", "quantity": 1}]});
+    s.json("POST", "/files/A.SLDASM/add", &upload(header, b"asm"));
+    let (_, answer) = s.json("GET", path, b"");
+    assert!(
+        answer["reason"].as_str().unwrap().contains("A.SLDASM"),
+        "{answer}"
+    );
+}

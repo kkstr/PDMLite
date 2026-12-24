@@ -103,6 +103,14 @@ namespace PdmLite
             return new Answer(Ask(new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(request), command));
         }
 
+        /// <summary>What a command that takes a list of files says about each, in the order given.</summary>
+        public List<Answer> About(IEnumerable<string> paths, string command)
+        {
+            List<Answer> rows = new List<Answer>();
+            foreach (object row in (IEnumerable)Ask(new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(paths), command)) rows.Add(new Answer(row));
+            return rows;
+        }
+
         /// <summary>Where each file stands, in the order given.</summary>
         public List<FileStatus> Overview(IEnumerable<string> paths)
         {

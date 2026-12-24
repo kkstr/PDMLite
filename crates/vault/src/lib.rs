@@ -13,6 +13,7 @@ mod db;
 mod error;
 pub mod jobs;
 mod name;
+mod overwrite;
 mod release;
 mod rights;
 mod store;
@@ -35,6 +36,7 @@ pub use configuration::{ConfigurationValues, Configurations, ConfiguredUse};
 pub use error::{Error, Result};
 /// Whether a file or folder name can be used. Programs that get names from a server check them again.
 pub use name::check as check_name;
+pub use overwrite::Overwritten;
 pub use release::{ContentRelease, ContentUpdate};
 pub use rights::{Right, Rights};
 pub use variables::{FileKind, Source, Variable, VariableInput, VariableType, WorkedOut};
@@ -101,6 +103,10 @@ pub struct Version {
     /// references then says nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread: bool,
+    /// What it held before check-ins that replaced it, newest first. That content is gone, or
+    /// soon will be.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overwritten: Vec<Overwritten>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +142,9 @@ pub struct FileInfo {
     pub former_names: Vec<String>,
     /// Whether the latest version is one that nobody has read. See `Version::unread`.
     pub unread: bool,
+    /// What the latest version holds, which can change while its number stays the same. `None` from
+    /// a server where that can't happen.
+    pub latest_checksum: Option<Checksum>,
 }
 
 /// The state of a file as answers carry it. "state" is always one of the first four, which is all
@@ -188,6 +197,8 @@ struct FileAnswer {
     former_names: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     unread: bool,
+    #[serde(default)]
+    latest_checksum: Option<Checksum>,
 }
 
 impl From<FileAnswer> for FileInfo {
@@ -209,6 +220,7 @@ impl From<FileAnswer> for FileInfo {
             checkout: f.checkout,
             former_names: f.former_names,
             unread: f.unread,
+            latest_checksum: f.latest_checksum,
         }
     }
 }
@@ -228,6 +240,7 @@ impl From<FileInfo> for FileAnswer {
             checkout: f.checkout,
             former_names: f.former_names,
             unread: f.unread,
+            latest_checksum: f.latest_checksum,
         }
     }
 }

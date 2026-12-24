@@ -445,3 +445,36 @@ fn a_mistyped_name_makes_no_administrator() {
     assert!(made.status.success(), "{made:?}");
     assert!(ok(dir, &["user-list"]).contains("second  Administrators"));
 }
+
+#[test]
+fn a_check_in_can_replace_the_latest_version() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path();
+    let part = dir.join("P.SLDPRT");
+    ok(dir, &["init"]);
+    fs::write(&part, "one").unwrap();
+    ok(dir, &["add", "P.SLDPRT", "-m", "first"]);
+    refused(
+        dir,
+        &["checkin", "P.SLDPRT", "--replace"],
+        "not checked out",
+    );
+    ok(dir, &["checkout", "P.SLDPRT"]);
+    fs::write(&part, "two").unwrap();
+    let said = ok(dir, &["checkin", "P.SLDPRT", "--replace", "-m", "better"]);
+    assert_eq!(said.trim(), "Stored P.SLDPRT as version 1");
+    let history = ok(dir, &["history", "P.SLDPRT"]);
+    let lines: Vec<_> = history.lines().collect();
+    assert_eq!(lines.len(), 2, "{history}");
+    assert!(lines[0].starts_with("v1") && lines[0].ends_with("better"));
+    assert!(lines[1].contains("replaced") && lines[1].ends_with("first"));
+
+    fs::write(dir.join("A.SLDASM"), "asm").unwrap();
+    ok(dir, &["add", "A.SLDASM", "--uses", "P.SLDPRT"]);
+    ok(dir, &["checkout", "P.SLDPRT"]);
+    fs::write(&part, "three").unwrap();
+    let reason = "version 1 of \"A.SLDASM\" uses it";
+    refused(dir, &["checkin", "P.SLDPRT", "--replace"], reason);
+    ok(dir, &["checkin", "P.SLDPRT"]);
+    ok(dir, &["verify"]);
+}
