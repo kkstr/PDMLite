@@ -406,14 +406,16 @@ fn files_are_listed_first_and_downloaded_when_opened() {
         .move_to(&s.actor("PC"), "Bærearm 1.SLDPRT", "Done")
         .unwrap();
     let moved = s.path(r"Done\Bærearm 1.SLDPRT");
-    // The protection is off for a moment while the Status column is written.
-    s.wait("the move", || moved.exists() && read_only(&moved));
+    s.wait("the move", || moved.exists());
     assert!(s.path("Projects").is_dir());
-    assert_eq!(fs::read(&moved).unwrap(), b"three");
     for folder in ["Projects/Bracket", "Projects"] {
         s.vault().remove_folder(folder).unwrap();
     }
+    // Folders go after all the files of a look at the vault are done with, and the protection is
+    // only off while a file is being moved or its status written. So by now it is back.
     s.wait("the folders to go", || !s.path("Projects").exists());
+    assert!(read_only(&moved));
+    assert_eq!(fs::read(&moved).unwrap(), b"three");
 }
 
 #[test]
