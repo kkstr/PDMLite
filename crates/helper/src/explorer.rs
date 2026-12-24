@@ -32,6 +32,7 @@ use windows_registry::LOCAL_MACHINE;
 use working::Source;
 
 use crate::client::Client;
+use crate::dropped::{Adder, Listing};
 use crate::settings::Settings;
 
 const READ_ONLY: u32 = 0x1;
@@ -282,6 +283,12 @@ fn mend(path: &Path, versions: &[Version]) -> Result<()> {
     Ok(())
 }
 
+/// Whether a file is one like any other, which Windows keeps no track of.
+pub(crate) fn ordinary(path: &Path) -> bool {
+    let state = open_details(path, 0).map(|details| details.state());
+    matches!(state, Ok(Ok(None)))
+}
+
 /// Which version a local file is, if Windows keeps track of it. Reads no content, so it is quick.
 pub fn tracked_version(path: &Path) -> Option<u32> {
     Some(local(path).ok()?.identity?.version)
@@ -367,6 +374,8 @@ pub struct Folder {
     /// Checksums of local files, kept while the size and time stay the same.
     sums: HashMap<PathBuf, (u64, SystemTime, Checksum)>,
     shown: HashMap<PathBuf, Vec<ItemProperty>>,
+    /// The files of the vault at the last look at it.
+    listed: Vec<FileInfo>,
 }
 
 fn root_id(folder: &Path) -> Result<SyncRootId> {
@@ -494,6 +503,7 @@ impl Folder {
             known: HashMap::new(),
             sums: HashMap::new(),
             shown: HashMap::new(),
+            listed: Vec::new(),
         })
     }
 
@@ -539,7 +549,18 @@ impl Folder {
                 let _ = fs::remove_dir(folder);
             }
         }
+        self.listed = files;
         Ok(problems)
+    }
+
+    /// Adds what has been put into the folder. `trouble` is why the vault couldn't be looked at
+    /// just now, if it couldn't.
+    pub fn add_dropped(&self, adder: &mut Adder, trouble: Option<&str>) -> Result<Vec<String>> {
+        let listing = trouble.is_none().then(|| Listing {
+            client: &self.client,
+            files: &self.listed,
+        });
+        adder.pass(&self.settings, listing, trouble.unwrap_or_default())
     }
 
     fn sync_file(&mut self, file: &FileInfo, here: Vec<PathBuf>, me: &Actor) -> Result<()> {

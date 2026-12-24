@@ -4,6 +4,8 @@
 pub mod api;
 pub mod client;
 #[cfg(windows)]
+pub mod dropped;
+#[cfg(windows)]
 pub mod explorer;
 mod secret;
 pub mod settings;
