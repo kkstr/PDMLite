@@ -268,6 +268,24 @@ impl Client {
         Ok((files, refused))
     }
 
+    /// The vault's folders that can be kept here, and what was wrong with the others. `None` from a
+    /// server from before folders.
+    pub fn folders_and_refused(&self) -> Result<Option<(Vec<String>, Vec<String>)>> {
+        let Some(Folders(all)) = self.get("/folders")? else {
+            return Ok(None);
+        };
+        let (mut folders, mut refused) = (Vec::new(), Vec::new());
+        for folder in all {
+            match folder.split('/').try_for_each(vault::check_name) {
+                Ok(()) => folders.push(folder),
+                Err(e) => refused.push(format!(
+                    "the server sent a folder that can't be kept on this computer, so it was left out: {e}"
+                )),
+            }
+        }
+        Ok(Some((folders, refused)))
+    }
+
     pub fn search(&self, text: &str) -> Result<Vec<FileInfo>> {
         self.need("search", &format!("/files?search={}", encode(text)))
     }
@@ -607,6 +625,17 @@ impl Trusted for Listed {
 impl Trusted for Vec<FileInfo> {
     fn trusted(self) -> Result<Self> {
         Ok(Listed(self, Vec::new()).trusted()?.0)
+    }
+}
+
+/// The vault's folders, without those that can't be kept here, and what was wrong with those.
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct Folders(Vec<String>);
+
+impl Trusted for Folders {
+    fn trusted(self) -> Result<Self> {
+        Ok(self)
     }
 }
 

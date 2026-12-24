@@ -14,6 +14,9 @@ treated as agreed.
 | 2026-12-22 | No ERP connection for now, but make provisions for one. | Write no ERP code. Keep the four provisions under "Room for an ERP later" in the [spec](spec.md). |
 | 2026-12-22 | The planned Dell runs the vault, k's automation and the AI agents together. | The vault must share memory and disk with them. Agents still reach it only through its API. |
 | 2026-12-22 | Start the Rust code now. | The vault core (build step 2) goes ahead without waiting for the SOLIDWORKS trial result. The trial was run later the same day and passed. |
+| 2026-12-24 | k's vault has a state Reference File, and new files start in it. | Set in that vault's workflow, not in the program: a new vault still starts with In Work. It can be checked out. Claude added the step from it to In Work, called Start Work. Files that were there kept their state. |
+| 2026-12-24 | Faults are fixed and debt is paid back before more features are added. | Follows the review of the whole project that day. |
+| 2026-12-24 | Open from vault shows the vault's folders, not a list of every file. | Search still looks through the whole vault. |
 | 2026-12-24 | A file is checked and approved before it is released, in states of their own, with the initials and date of whoever does it. This replaces the decision of 2026-12-22 for four states and no review step. | Charted in the [spec](spec.md#workflow-and-revisions). Proposed by Claude: releasing is a step of its own after approval; finishing a minor edit goes straight back to Released with the checker's initials; sending back needs a comment; one user may do both steps. |
 | 2026-12-22 | Part numbers are generated as a plain running number, such as `P-00001`. | The number carries no meaning and is never used twice. |
 | 2026-12-22 | An assembly can't be released while a part it uses is still In Work. | The release is refused and lists the parts to sort out first. |

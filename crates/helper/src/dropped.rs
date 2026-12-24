@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
+use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -20,7 +21,7 @@ use vault::{Checksum, FileInfo, FileKind};
 
 use crate::client::Client;
 use crate::explorer::{FORMER_NOTICE, ordinary};
-use crate::settings::Settings;
+use crate::settings::{Settings, write_whole};
 
 /// Asked first when there are more files at once than this, or more bytes.
 const MANY_FILES: usize = 100;
@@ -163,7 +164,10 @@ impl Adder {
         let found = walk(root)?;
         let server = settings.server.trim_end_matches('/');
         let ours = |state: &State| state.folder == *root && state.server == server;
-        let kept = self.state.take().or_else(|| self.load());
+        let kept = match self.state.take() {
+            Some(state) => Some(state),
+            None => self.load()?,
+        };
         let mut state = match kept {
             Some(state) if ours(&state) => state,
             _ => {
@@ -187,9 +191,23 @@ impl Adder {
         done
     }
 
-    fn load(&self) -> Option<State> {
-        let text = fs::read(self.beside("added.json")).ok()?;
-        serde_json::from_slice(&text).ok()
+    fn load(&self) -> Result<Option<State>> {
+        let path = self.beside("added.json");
+        let text = match fs::read(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        let state = serde_json::from_slice(&text).ok();
+        if state.is_none() {
+            // Starting over leaves alone whatever is there, so a file may be waiting for nothing.
+            self.tell(
+                "The list of files waiting to be added to the vault was damaged, so it was started again. \
+                 Files in the vault folder that are not in the vault yet have to be added by hand: \
+                 right-click them and choose PDMLite, Check in.",
+            )?;
+        }
+        Ok(state)
     }
 
     /// Forgets what was under way, which was about another folder or another vault.
@@ -750,7 +768,6 @@ fn now_id() -> u64 {
 /// Written whole or not at all.
 fn save(path: &Path, value: &impl Serialize) -> Result<()> {
     let partial = path.with_extension("new");
-    fs::write(&partial, serde_json::to_vec(value)?)
-        .and_then(|()| fs::rename(&partial, path))
+    write_whole(&partial, path, &serde_json::to_vec(value)?)
         .with_context(|| format!("saving {}", path.display()))
 }

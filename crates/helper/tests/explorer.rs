@@ -1140,3 +1140,118 @@ fn folders_are_the_same_here_and_in_the_vault() {
     s.start();
     s.wait("the folder made meanwhile", || has("Offline"));
 }
+
+/// The vault can be put back to an earlier copy, and the PC then has the only copy of what came after.
+#[test]
+fn signing_out_keeps_what_the_vault_no_longer_has() {
+    let s = Setup::new("restored");
+    s.add("P.SLDPRT", "", b"one");
+    s.add("Q.SLDPRT", "", b"still there");
+    let (p, q) = (s.path("P.SLDPRT"), s.path("Q.SLDPRT"));
+    s.wait("the listing", || p.exists() && q.exists());
+    let (folder, earlier) = (s.dir.join("vault"), s.dir.join("earlier"));
+    s.vault().back_up(&earlier).unwrap();
+    s.change("P.SLDPRT", b"two, newer");
+    s.wait("the new version", || {
+        fs::metadata(&p).is_ok_and(|about| about.len() == 10)
+    });
+    s.a_while();
+    assert_eq!(fs::read(&p).unwrap(), b"two, newer");
+    fs::read(&q).unwrap();
+    s.a_while();
+    let end = Instant::now() + Duration::from_secs(10);
+    while fs::remove_dir_all(&folder).is_err() {
+        assert!(Instant::now() < end, "the vault stays in use");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    vault::Vault::restore(&earlier, &folder).unwrap();
+    s.a_while();
+
+    let done = s.tell(&["sign-out"], r#"{"confirmed":true}"#);
+    assert_eq!(done["ok"]["clearing"], true, "{done}");
+    s.wait("clearing the other", || online_only(&q));
+    s.a_while();
+    assert!(!online_only(&p));
+    assert_eq!(fs::read(&p).unwrap(), b"two, newer");
+}
+
+#[test]
+fn a_file_is_protected_after_a_check_in_whose_answer_was_lost() {
+    let s = Setup::new("lostanswer");
+    s.add("P.SLDPRT", "", b"one");
+    let p = s.path("P.SLDPRT");
+    s.wait("the listing", || p.exists());
+    s.helper(&["check-out", p.to_str().unwrap()]);
+    fs::write(&p, b"two").unwrap();
+    s.a_while();
+    assert!(!read_only(&p));
+    let pc = s.actor("PC");
+    let stored = s.vault();
+    stored
+        .check_in(&pc, "P.SLDPRT", &b"two"[..], &CheckIn::default())
+        .unwrap();
+    s.wait("the protection", || read_only(&p));
+    let out = s.helper(&["check-out", p.to_str().unwrap()]);
+    assert!(out.contains("\"ok\""), "{out}");
+    s.a_while();
+    assert!(!read_only(&p));
+
+    // Work that isn't in the vault is never locked away, checked out or not.
+    stored.undo_check_out(&pc, "P.SLDPRT", false).unwrap();
+    fs::write(&p, b"three").unwrap();
+    s.a_while();
+    assert!(!read_only(&p));
+}
+
+#[test]
+fn a_folder_with_work_stays_when_the_vault_cannot_be_asked() {
+    for signed_out in [true, false] {
+        let s = Setup::new(if signed_out { "away-key" } else { "away-net" });
+        s.add("P.SLDPRT", "Parts", b"one");
+        let p = s.path(r"Parts\P.SLDPRT");
+        s.wait("the listing", || p.exists());
+        s.helper(&["check-out", p.to_str().unwrap()]);
+        fs::write(&p, b"my work").unwrap();
+        s.a_while();
+        let mut settings = s.settings();
+        if signed_out {
+            settings.as_object_mut().unwrap().remove("sealed");
+        } else {
+            settings["server"] = json!("http://127.0.0.1:1");
+        }
+        fs::write(s.dir.join("helper.json"), settings.to_string()).unwrap();
+        s.a_while();
+        assert!(fs::rename(s.path("Parts"), s.dir.join("gone")).is_err());
+        assert_eq!(fs::read(&p).unwrap(), b"my work");
+        // An empty one is nobody's loss.
+        fs::create_dir(s.path("Empty")).unwrap();
+        fs::remove_dir(s.path("Empty")).unwrap();
+    }
+}
+
+#[test]
+fn a_folder_name_from_the_server_stays_inside() {
+    let s = Setup::new("badfolder");
+    s.vault().make_folder("Zed").unwrap();
+    let database = rusqlite::Connection::open(s.dir.join("vault").join("vault.db")).unwrap();
+    database
+        .execute(
+            "UPDATE folders SET path = '../outside', name_key = '../outside' WHERE path = 'Zed'",
+            [],
+        )
+        .unwrap();
+    s.vault().make_folder("Good").unwrap();
+    s.wait("the good folder", || s.path("Good").is_dir());
+    s.a_while();
+    assert!(!s.dir.join("outside").exists());
+}
+
+#[test]
+fn the_state_is_shown_as_the_vault_calls_it() {
+    let s = Setup::new("states");
+    s.add("P.SLDPRT", "", b"one");
+    check_and_approve(&s.vault(), &s.actor("PC"), "P.SLDPRT");
+    let p = s.path("P.SLDPRT");
+    s.wait("the listing", || p.exists());
+    s.wait("the state", || status(&p).contains("Approved"));
+}

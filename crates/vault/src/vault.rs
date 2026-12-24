@@ -38,6 +38,24 @@ pub struct Health {
     pub problems: Vec<String>,
 }
 
+/// Which of the files that are still to move goes next: one that uses none of the others. Goes by
+/// file, not by version, because what is recorded can be an earlier version of one of them. Each is
+/// given with its latest version.
+pub(crate) fn next_to_move(tx: &Tx, waiting: &[(i64, i64)]) -> Result<usize> {
+    for (at, (_, version)) in waiting.iter().enumerate() {
+        let mut free = true;
+        for (used, ..) in tx.reference_rows(*version)? {
+            let file = tx.version_row(used)?.0;
+            free &= !waiting.iter().any(|(other, _)| *other == file);
+        }
+        if free {
+            return Ok(at);
+        }
+    }
+    // Files that use each other can only be taken in the order given.
+    Ok(0)
+}
+
 impl Vault {
     /// Makes a new, empty vault. The folder must not exist yet, or be empty.
     pub fn create(root: &Path) -> Result<Self> {
@@ -292,24 +310,11 @@ impl Vault {
             for name in names {
                 let (file, name) = find_live(tx, name)?;
                 let (version, _) = find_version(tx, file, &name, None)?;
-                let uses: Vec<String> = tx
-                    .references(version)?
-                    .into_iter()
-                    .map(|used| used.name.to_lowercase())
-                    .collect();
-                waiting.push((name, uses));
+                waiting.push((name, file, version));
             }
             while !waiting.is_empty() {
-                let next = waiting
-                    .iter()
-                    .position(|(_, uses)| {
-                        waiting
-                            .iter()
-                            .all(|(other, _)| !uses.contains(&other.to_lowercase()))
-                    })
-                    // Files that use each other can only be taken in the order given.
-                    .unwrap_or(0);
-                let (name, _) = waiting.remove(next);
+                let files: Vec<_> = waiting.iter().map(|w| (w.1, w.2)).collect();
+                let (name, ..) = waiting.remove(next_to_move(tx, &files)?);
                 // A refusal says which file it is about.
                 transition(tx, &key.actor, Some(key), &name, which, said)
                     .map_err(|e| e.about(&name))?;
@@ -785,12 +790,14 @@ impl Vault {
     }
 
     /// Copies the vault to a new folder. The folder only appears once the copy is complete and has
-    /// been checked. The vault can stay in use meanwhile.
+    /// been checked. The vault can stay in use meanwhile. The result names stored files that are damaged
+    /// in the vault: those are not in the copy.
     pub fn back_up(&self, to: &Path) -> Result<Health> {
         copy(&self.db, &self.store, to, BACKUP_DATABASE)
     }
 
-    /// Turns a backup into a working vault in a new folder. The backup is not changed.
+    /// Turns a backup into a working vault in a new folder. The backup is not changed. The result names
+    /// stored files that are damaged in the backup: those are missing from the vault.
     pub fn restore(backup: &Path, to: &Path) -> Result<Health> {
         let database = backup.join(BACKUP_DATABASE);
         if !database.is_file() {
@@ -1427,7 +1434,8 @@ fn verify(db: &Db, store: &Store) -> Result<Health> {
     })
 }
 
-/// Backup and restore are the same job: a verified copy into a new folder.
+/// Backup and restore are the same job: a verified copy into a new folder. A stored file that can't be
+/// read whole is left out and named among the problems, so that one doesn't cost all the others.
 fn copy(db: &Db, store: &Store, to: &Path, database: &str) -> Result<Health> {
     build_folder(to, |partial| {
         // The database goes first. Stored files are never removed, so everything this snapshot
@@ -1442,23 +1450,29 @@ fn copy(db: &Db, store: &Store, to: &Path, database: &str) -> Result<Health> {
 
         let new_db = Db::open_read_only(&path)?;
         let new_store = Store::create(partial)?;
+        let mut left_out = Vec::new();
         for checksum in new_db.read(|tx| tx.checksums())? {
-            match new_store.insert(store.open(&checksum)?, Some(&checksum)) {
-                // Name the damaged original rather than the copy.
-                Err(Error::ChecksumMismatch { .. }) => {
-                    return Err(store.check(&checksum)?.unwrap_or_else(|| {
-                        Error::BadCopy(format!("{checksum} changed while being read"))
-                    }));
+            let copied = store
+                .open(&checksum)
+                .and_then(|file| new_store.insert(file, Some(&checksum)));
+            if let Err(error) = copied {
+                // Name the damaged original rather than the copy. When the original is whole, it was
+                // the copying that failed, as on a full disk.
+                match store.check(&checksum) {
+                    Ok(None) => return Err(error),
+                    Ok(Some(damage)) | Err(damage) => left_out.push(damage.to_string()),
                 }
-                other => other?,
-            };
+            }
         }
 
         let health = verify(&new_db, &new_store)?;
-        if !health.problems.is_empty() {
+        if health.problems.len() != left_out.len() {
             return Err(Error::BadCopy(health.problems.join("; ")));
         }
-        Ok(health)
+        Ok(Health {
+            problems: left_out,
+            ..health
+        })
     })
 }
 

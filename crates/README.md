@@ -49,6 +49,7 @@ pdm card Bracket.SLDPRT
 pdm check Bracket.SLDPRT --initials ab
 pdm approve Bracket.SLDPRT --initials cd
 pdm release Bracket.SLDPRT            # revision 0
+pdm step Bracket.SLDPRT "Start Work"   # any other step, by its name
 pdm minor-edit Bracket.SLDPRT         # check out, fix, check in, then:
 pdm finish-minor-edit Bracket.SLDPRT --initials ab   # still revision 0
 pdm new-revision Bracket.SLDPRT       # back to In Work; the next release is revision 1
@@ -84,7 +85,8 @@ Both need a new folder, and it only appears once the copy is complete and every 
 backup is a full copy, so old ones have to be removed by hand.
 
 `pdm verify` re-reads every stored file. If it reports one as damaged or missing, copy the file with the same name from
-the `objects` folder of an earlier backup. Backups stop with an error until that is done, rather than copy the damage.
+the `objects` folder of an earlier backup. Until that is done, backups hold everything else, say what is missing, count as failed, and
+remove no older backup. A restore from such a backup works the same way.
 
 ## Server
 
@@ -109,7 +111,7 @@ only reads, and **Sign out** revokes it.
 ### API
 
 Send the key as `Authorization: Bearer KEY`. It decides which computer a check-out belongs to. Paths start with
-`/api/v1`, except `/health`, which needs no key, and neither does `POST /api/v1/sign-in`, which is how a key is got. Refusals come back as `{"error": "..."}`. `/health` answers `ok`, or 503 when the vault can't store anything, such as on a full disk, which it looks at
+`/api/v1`, except `/health` and `/health/jobs`, which need no key, and neither does `POST /api/v1/sign-in`, which is how a key is got. Refusals come back as `{"error": "..."}`. `/health/jobs` answers `ok`, or 503 when a timed backup or damage check failed or is overdue, without saying which. `/health` answers `ok`, or 503 when the vault can't store anything, such as on a full disk, which it looks at
 no more than once a minute.
 
 | Request | Does |

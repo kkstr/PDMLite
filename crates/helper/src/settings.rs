@@ -1,10 +1,13 @@
 //! Which server and folder this computer uses. The add-in's settings window writes them.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Deserializer, Serialize};
+use vault::Checksum;
 
 use crate::secret;
 
@@ -143,8 +146,7 @@ impl Settings {
             add_new_files: self.add_new_files,
         };
         fs::create_dir_all(folder)
-            .and_then(|()| fs::write(&partial, serde_json::to_vec_pretty(&stored)?))
-            .and_then(|()| fs::rename(&partial, path))
+            .and_then(|()| write_whole(&partial, path, &serde_json::to_vec_pretty(&stored)?))
             .with_context(|| format!("saving {}", path.display()))
     }
 
@@ -170,6 +172,25 @@ impl Settings {
             .collect();
         Some(parts.join("/"))
     }
+}
+
+/// Replaces a file whole or not at all, also if the power goes. `partial` lies beside it.
+pub(crate) fn write_whole(partial: &Path, path: &Path, content: &[u8]) -> io::Result<()> {
+    let mut file = fs::File::create(partial)?;
+    file.write_all(content)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(partial, path)
+}
+
+/// What signing out leaves for the program that serves the folder, which alone can clear copies.
+#[derive(Default, Serialize, Deserialize)]
+pub struct Clearing {
+    /// Names that stay, in lower case.
+    pub keep: HashSet<String>,
+    /// What the vault said it holds of each file, by the name in the folder in lower case. Nothing else
+    /// may be cleared, because a vault that was put back to an earlier copy can lack a version.
+    pub stored: HashMap<String, Vec<Checksum>>,
 }
 
 #[cfg(test)]

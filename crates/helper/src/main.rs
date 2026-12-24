@@ -13,12 +13,14 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use vault::{ActionKind, FileInfo, Job, JobState, Move, Relocation, State, Update, Version};
+use vault::{
+    ActionKind, FileInfo, Job, JobState, Move, Relocation, State, StateKind, Update, Version,
+};
 use working::Source;
 
 use pdm_helper::api::{self, Refused};
 use pdm_helper::client::{Client, UploadHeader, unsure};
-use pdm_helper::settings::{self, Settings};
+use pdm_helper::settings::{self, Clearing, Settings};
 
 #[derive(Parser)]
 #[command(
@@ -449,6 +451,7 @@ fn setup(path: &Path) -> Result<Value> {
     let save = |new: &Settings| {
         fs::create_dir_all(&new.folder)
             .with_context(|| format!("creating {}", new.folder.display()))?;
+        stop_clearing(path)?;
         new.save(path)
     };
 
@@ -549,8 +552,7 @@ fn sign_in(path: &Path) -> Result<Value> {
     settings.key = signed.key;
     settings.computer = Some(signed.computer);
     settings.keep = request.keep;
-    // Anything not yet cleared away is wanted again.
-    let _ = fs::remove_file(clear_request(path));
+    stop_clearing(path)?;
     settings.save(path)?;
     // Using the new key ends the one it replaces.
     let _ = Client::new(&settings.server, &settings.key).me();
@@ -582,12 +584,16 @@ fn sign_out(path: &Path) -> Result<Value> {
     }
     // Windows lets only the program that serves the folder empty its files, so it is told which
     // ones to keep, and does the rest when it sees that nobody is signed in.
-    let clearing = keep.is_some() && settings.clear_copies;
-    if let Some(keep) = &keep
+    let reachable = keep.is_some();
+    // One from an earlier time would clear by what was true then.
+    stop_clearing(path)?;
+    let clearing = reachable && settings.clear_copies;
+    if let Some(keep) = keep
         && clearing
     {
         let request = clear_request(path);
-        fs::write(&request, serde_json::to_vec(keep)?)
+        let stored = stored(&client, &settings.folder, &keep);
+        fs::write(&request, serde_json::to_vec(&Clearing { keep, stored })?)
             .with_context(|| format!("writing {}", request.display()))?;
     }
     // Signed out here also when the server can't be told.
@@ -600,12 +606,46 @@ fn sign_out(path: &Path) -> Result<Value> {
         "held": held,
         "clearing": clearing,
         "server_told": told,
-        "cleared_nothing_because_unreachable": keep.is_none() && settings.clear_copies,
+        "cleared_nothing_because_unreachable": !reachable && settings.clear_copies,
     }))
 }
 
 fn clear_request(settings: &Path) -> PathBuf {
     settings.with_extension("clear")
+}
+
+/// Whatever is not cleared away yet is wanted again, or was asked for by what is no longer true.
+fn stop_clearing(settings: &Path) -> Result<()> {
+    let request = clear_request(settings);
+    match fs::remove_file(&request) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("removing {}", request.display()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// What the vault holds now of the files whose copies might be cleared. A file that it can't answer
+/// for is left out, and so is not cleared.
+#[cfg(windows)]
+fn stored(
+    client: &Client,
+    folder: &Path,
+    keep: &HashSet<String>,
+) -> HashMap<String, Vec<vault::Checksum>> {
+    pdm_helper::explorer::clearable(folder, keep)
+        .into_iter()
+        .filter_map(|(here, name)| {
+            let versions = client.history(&name).ok()?;
+            Some((here, versions.iter().map(|v| v.checksum).collect()))
+        })
+        .collect()
+}
+
+/// Only Windows has a folder to clear.
+#[cfg(not(windows))]
+fn stored(_: &Client, _: &Path, _: &HashSet<String>) -> HashMap<String, Vec<vault::Checksum>> {
+    HashMap::new()
 }
 
 /// The names of the files checked out to this user on this computer, and those together with all
@@ -789,9 +829,12 @@ fn status(client: &Client, settings: &Settings, path: &Path) -> Result<Value> {
     };
     let local = working::matching_version(client, name, path)?.map(|version| version.number);
     // The revision the content on screen belongs to, or will get when it is released.
-    let working_revision = match (file.state, file.revision) {
-        (State::InWork, Some(revision)) => revision + 1,
-        (_, revision) => revision.unwrap_or(0),
+    let working_revision = match (file.state_kind, file.next_revision, file.revision) {
+        (StateKind::Released | StateKind::Obsolete, _, revision) => revision.unwrap_or(0),
+        (_, Some(next), _) => next,
+        // From a server that doesn't say, which has the first four states only.
+        (_, None, Some(revision)) if file.state == State::InWork => revision + 1,
+        (_, None, revision) => revision.unwrap_or(0),
     };
     Ok(json!({
         "in_vault": true,

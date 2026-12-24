@@ -214,7 +214,7 @@ namespace PdmLite
                     foreach (TextBox box in boxes) box.Width = Ui.Px(s, 160);
                     if (below != null) { below.Height = Ui.Px(s, 185 + 34 * boxes.Count); below.Padding = new Padding(0, Ui.Px(s, 8), 0, 0); }
                     icons.Give(list, Ui.Px(s, 20));
-                    list.StateImageList = Icons.CheckBoxes(Ui.Px(s, 18), form.Theme);
+                    Ui.StateImages(list, Icons.CheckBoxes(Ui.Px(s, 18), form.Theme));
                     bool[] ticks = new bool[question.Files.Count];
                     for (int i = 0; i < ticks.Length; i++) ticks[i] = list.Items.Count > i ? list.Items[i].Checked : question.Files[i].Ticked;
                     filling = true;
@@ -364,6 +364,9 @@ namespace PdmLite
             }
         }
 
+        /// <summary>The folder that Open from vault showed last, so that the next file is close by.</summary>
+        string _openedIn = "";
+
         public string PickFile(Helper helper)
         {
             using (Ui.PerMonitor())
@@ -374,54 +377,122 @@ namespace PdmLite
                 list.SmallImageList = icons.List;
                 form.Theme.Apply(list);
                 Ui.Native(list, form.Theme.Dark ? "DarkMode_Explorer" : "Explorer");
-                foreach (string column in new[] { "Name", "Part number", "State", "Folder" }) list.Columns.Add(column);
                 TextBox text = new TextBox { Anchor = AnchorStyles.Left | AnchorStyles.Right };
                 form.Theme.Apply(text);
-                ThemedButton search = new ThemedButton(form.Theme, "&Search") { AutoSize = true };
-                TableLayoutPanel top = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, RowCount = 1, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
+                ThemedButton search = new ThemedButton(form.Theme, "&Search all") { AutoSize = true };
+                ThemedButton up = new ThemedButton(form.Theme, "&Up") { AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Right };
+                Label where = new Label { AutoSize = false, AutoEllipsis = true, UseMnemonic = false, TextAlign = ContentAlignment.MiddleLeft,
+                    Anchor = AnchorStyles.Left | AnchorStyles.Right };
+                TableLayoutPanel top = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, RowCount = 2, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink };
                 top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
                 top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
                 top.Controls.Add(text, 0, 0);
                 top.Controls.Add(search, 1, 0);
+                top.Controls.Add(where, 0, 1);
+                top.Controls.Add(up, 1, 1);
                 form.Controls.Add(list);
                 form.Controls.Add(top);
                 Button open = AddButtons(form, "Open", true);
+                // On a folder it goes in, so the button doesn't close the window by itself.
+                open.DialogResult = DialogResult.None;
 
                 float scale = 1;
-                List<Answer> found = new List<Answer>();
-                Action show = delegate
+                List<Answer> all = new List<Answer>(), found = null; // Found is null while looking through the folders.
+                List<string> folders = new List<string>();
+                string chosen = null;
+                // Goes to the folder, with the row of that name selected: where one came from, when going up.
+                Action<string> show = delegate(string select)
                 {
+                    list.BeginUpdate();
                     list.Items.Clear();
-                    foreach (Answer file in found)
-                        list.Items.Add(new ListViewItem(new[] { file.Text("name"), file.Text("part_number"),
-                            FileStatus.NameOfState(file), file.Text("folder") }) { ImageKey = icons.For(FileStatus.KindOf(file.Text("name")), "") });
-                    if (list.Items.Count > 0) list.Items[0].Selected = true;
+                    list.Columns.Clear();
+                    foreach (string column in found == null ? new[] { "Name", "Part number", "State" } : new[] { "Name", "Part number", "State", "Folder" })
+                        list.Columns.Add(column);
+                    if (found == null)
+                        foreach (string folder in VaultFolders.Below(_openedIn, folders))
+                            list.Items.Add(new ListViewItem(new[] { VaultFolders.NameOf(folder), "", "" }) { Tag = folder, ImageKey = icons.For("folder", "") });
+                    foreach (Answer file in found ?? all)
+                    {
+                        string folder = VaultFolders.Clean(file.Text("folder"));
+                        if (found == null && !VaultFolders.Same(folder, _openedIn)) continue;
+                        string[] cells = { file.Text("name"), file.Text("part_number"), FileStatus.NameOfState(file), folder };
+                        if (found == null) Array.Resize(ref cells, 3);
+                        list.Items.Add(new ListViewItem(cells) { ImageKey = icons.For(FileStatus.KindOf(file.Text("name")), "") });
+                    }
+                    ListViewItem first = list.Items.Count > 0 ? list.Items[0] : null;
+                    foreach (ListViewItem item in list.Items) if (select != null && item.Text == select) first = item;
+                    if (first != null) { first.Selected = true; first.Focused = true; first.EnsureVisible(); }
+                    up.Enabled = found != null || _openedIn != "";
+                    where.Text = found != null ? "Found in the whole vault: " + found.Count + (found.Count == 1 ? " file" : " files")
+                        : _openedIn == "" ? "Vault" : "Vault  >  " + _openedIn.Replace("/", "  >  ");
                     Ui.FitColumns(list, scale);
+                    list.EndUpdate();
                 };
                 form.Sizes.Add(delegate(float s)
                 {
                     scale = s;
                     top.Padding = new Padding(0, 0, 0, Ui.Px(s, 8));
                     icons.Give(list, Ui.Px(s, 20));
-                    show();
+                    show(null);
                 });
+                Action goUp = delegate
+                {
+                    // From what was found, back to the folder.
+                    if (found != null) { found = null; text.Text = ""; show(null); return; }
+                    if (_openedIn == "") return;
+                    string from = VaultFolders.NameOf(_openedIn);
+                    _openedIn = VaultFolders.Above(_openedIn);
+                    show(from);
+                };
+                Action choose = delegate
+                {
+                    if (list.SelectedItems.Count == 0) return;
+                    string folder = list.SelectedItems[0].Tag as string;
+                    if (folder != null) { _openedIn = folder; show(null); return; }
+                    chosen = list.SelectedItems[0].Text;
+                    form.DialogResult = DialogResult.OK;
+                };
                 EventHandler find = delegate
                 {
                     try
                     {
-                        found = helper.Search(text.Text);
-                        show();
+                        found = text.Text.Trim() == "" ? null : helper.Search(text.Text);
+                        show(null);
                     }
                     catch (VaultException ex) { Tell(ex.Message); }
                 };
-                search.Click += find;
+                search.Click += delegate { Ui.Guard(delegate { find(null, EventArgs.Empty); }); };
+                up.Click += delegate { Ui.Guard(goUp); };
+                open.Click += delegate { Ui.Guard(choose); };
+                // Emptying the box brings the folder back.
+                text.TextChanged += delegate { Ui.Guard(delegate { if (found != null && text.Text == "") { found = null; show(null); } }); };
                 // Enter searches while typing, and opens once the list has the focus.
                 text.Enter += delegate { Ui.Guard(delegate { form.AcceptButton = search; }); };
                 list.Enter += delegate { Ui.Guard(delegate { form.AcceptButton = open; }); };
-                list.DoubleClick += delegate { Ui.Guard(delegate { if (list.SelectedItems.Count > 0) form.DialogResult = DialogResult.OK; }); };
-                form.Shown += delegate { Ui.Guard(delegate { text.Focus(); find(null, null); }); };
-                bool chosen = ShowForm(form) == DialogResult.OK && list.SelectedItems.Count > 0;
-                return chosen ? list.SelectedItems[0].Text : null;
+                list.DoubleClick += delegate { Ui.Guard(choose); };
+                list.KeyDown += delegate(object sender, KeyEventArgs e)
+                {
+                    if (e.KeyCode != Keys.Back && !(e.Alt && e.KeyCode == Keys.Up)) return;
+                    e.Handled = e.SuppressKeyPress = true;
+                    Ui.Guard(goUp);
+                };
+                form.Shown += delegate
+                {
+                    Ui.Guard(delegate
+                    {
+                        list.Focus();
+                        try
+                        {
+                            all = helper.Search("");
+                            folders = VaultFolders.All(all, helper.Folders());
+                            // The folder of last time may be gone.
+                            if (!folders.Exists(delegate(string folder) { return VaultFolders.Same(folder, _openedIn); })) _openedIn = "";
+                            show(null);
+                        }
+                        catch (VaultException ex) { Tell(ex.Message); }
+                    });
+                };
+                return ShowForm(form) == DialogResult.OK ? chosen : null;
             }
         }
 
@@ -556,6 +627,34 @@ namespace PdmLite
             form.Controls.Add(panel);
             form.Sizes.Add(delegate(float s) { panel.Padding = new Padding(0, Ui.Px(s, 8), 0, 0); });
             return ok;
+        }
+    }
+
+    /// <summary>The vault's folders, written as Projects/Bracket. The vault itself is "". Capitals make no difference.</summary>
+    public static class VaultFolders
+    {
+        public static string Clean(string folder) { return (folder ?? "").Replace('\\', '/').Trim('/'); }
+        public static bool Same(string a, string b) { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
+        public static string NameOf(string folder) { return folder.Substring(folder.LastIndexOf('/') + 1); }
+        public static string Above(string folder) { int at = folder.LastIndexOf('/'); return at < 0 ? "" : folder.Substring(0, at); }
+
+        /// <summary>Every folder once, by name, with those above it: a file in Projects/Bracket makes Projects a folder too.</summary>
+        public static List<string> All(IEnumerable<Answer> files, IEnumerable<string> known)
+        {
+            SortedDictionary<string, string> every = new SortedDictionary<string, string>(StringComparer.CurrentCultureIgnoreCase);
+            List<string> given = new List<string>(known);
+            foreach (Answer file in files) given.Add(file.Text("folder"));
+            foreach (string one in given)
+                for (string folder = Clean(one); folder != ""; folder = Above(folder))
+                    if (!every.ContainsKey(folder)) every.Add(folder, folder);
+            return new List<string>(every.Values);
+        }
+
+        public static List<string> Below(string above, IEnumerable<string> folders)
+        {
+            List<string> below = new List<string>();
+            foreach (string folder in folders) if (Same(Above(folder), above)) below.Add(folder);
+            return below;
         }
     }
 }

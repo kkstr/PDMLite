@@ -298,3 +298,33 @@ fn only_who_may_release_brings_content() {
     let error = refused(&v, &reader, &change, "signed");
     assert!(matches!(error, Error::Forbidden(_)), "{error}");
 }
+
+/// The assembly still records version 1 of its part, and both are approved.
+#[test]
+fn a_part_that_was_revised_is_released_with_its_assembly_in_either_order() {
+    for files in [["A.SLDASM", "P.SLDPRT"], ["P.SLDPRT", "A.SLDASM"]] {
+        let (_dir, v, boss) = vault();
+        approve(&v, "P.SLDPRT");
+        v.transition(&pc(), "P.SLDPRT", Which::Key("release"), &Said::default())
+            .unwrap();
+        v.transition(
+            &pc(),
+            "P.SLDPRT",
+            Which::Key("new-revision"),
+            &Said::default(),
+        )
+        .unwrap();
+        v.check_out(&pc(), "P.SLDPRT").unwrap();
+        v.check_in(&pc(), "P.SLDPRT", &b"changed"[..], &CheckIn::default())
+            .unwrap();
+        approve(&v, "P.SLDPRT");
+        approve(&v, "A.SLDASM");
+        let mut part = update("P.SLDPRT", 2, "with approval");
+        part.written = BTreeMap::new();
+        let change = release(&v, &files, vec![part]);
+        let done = v
+            .release_with_content(&boss, &change, &b"with approval"[..])
+            .unwrap();
+        assert!(done.iter().all(|f| f.state_name == "Released"), "{files:?}");
+    }
+}

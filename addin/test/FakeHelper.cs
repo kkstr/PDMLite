@@ -64,13 +64,17 @@ static class FakeHelper
                 };
                 break;
             case "search":
-                answer = new object[]
+                answer = input.Trim() == "bracket" ? new object[] { File("Bracket left.SLDPRT", "in_work", 3, "Projects/Bracket", "P-00001", null) } : new object[]
                 {
+                    File("Plan.pdf", "in_work", 1, "", null, null),
                     File("Bracket left.SLDPRT", "in_work", 3, "Projects/Bracket", "P-00001", null),
                     File("Bracket right.SLDPRT", "released", 2, "Projects/Bracket", "P-00002", null),
                     File("Workbench frame.SLDASM", "minor_edit", 5, "Projects/Workbench", "P-00003", null),
                     File("Workbench frame.SLDDRW", "released", 4, "Projects/Workbench", null, null),
                 };
+                break;
+            case "api":
+                if (input.Contains("/folders")) answer = new[] { "Projects", "Projects/Bracket", "Projects/Workbench", "Projects/Empty", "Templates" };
                 break;
             case "sign-out":
                 answer = new { signed_out = false, held = new[] { "Bracket left.SLDPRT", "Workbench frame.SLDASM" } };

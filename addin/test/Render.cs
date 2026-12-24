@@ -65,6 +65,7 @@ namespace PdmLite.Test
             OwnAccordRule();
             ExportRule();
             UnreadRule();
+            StateImagesRule();
             foreach (bool dark in new[] { true, false })
             {
                 Contrast(new Theme(dark));
@@ -74,6 +75,35 @@ namespace PdmLite.Test
             GC.KeepAlive(never);
             Console.WriteLine(_failures == 0 ? "PASS" : "FAIL: " + _failures);
             return _failures;
+        }
+
+        [DllImport("comctl32.dll")]
+        static extern int ImageList_GetImageCount(IntPtr list);
+
+        /// <summary>A window with check boxes takes no other picture list with it when it goes, not even much later.</summary>
+        static void StateImagesRule()
+        {
+            Dialogs dialogs = new Dialogs(delegate { return false; }, delegate { return IntPtr.Zero; });
+            dialogs.ShowForm = delegate(PdmForm form) { form.Prepare(1, Away); form.Show(); form.Hide(); return DialogResult.Cancel; };
+            Ui.Forced = 1;
+            Comments.Given = new string[0];
+            int killed = 0;
+            for (int round = 0; round < 10; round++)
+            {
+                for (int i = 0; i < 5; i++)
+                    dialogs.Ask(new FileQuestion { Title = "Check in", Button = "Check in", Hint = "", AsksComment = true,
+                        Files = new List<FileChoice> { new FileChoice { Status = new FileStatus(@"C:\x\A.SLDPRT", new Answer(null)) } } });
+                List<ImageList> others = new List<ImageList>();
+                for (int i = 0; i < 30; i++) others.Add(Icons.CheckBoxes(18, new Theme(false)));
+                List<IntPtr> handles = others.Select(list => list.Handle).ToList();
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                killed += handles.Count(handle => ImageList_GetImageCount(handle) != 2);
+                GC.KeepAlive(others);
+                if (killed > 0) break;
+            }
+            if (killed > 0) _failures++;
+            Console.WriteLine("{0} state images: closing a window leaves other pictures alone ({1} lost)", killed == 0 ? "ok  " : "FAIL", killed);
         }
 
         /// <summary>A file that nothing has read can be checked out and in, but not moved on.</summary>
@@ -109,6 +139,8 @@ namespace PdmLite.Test
             };
             need("taken only when still and nothing is unsaved",
                 ExportRules.MayTake(true, false) && !ExportRules.MayTake(false, false) && !ExportRules.MayTake(true, true));
+            need("not in a hidden SOLIDWORKS, nor behind an open window",
+                ExportRules.Suits(true, false) && !ExportRules.Suits(false, false) && !ExportRules.Suits(true, true));
             DateTime now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc), end = now.AddMinutes(30);
             need("done when all is still clear", ExportRules.Taken(true, false, true, now, end, false) == ExportRules.Next.Export);
             need("held while the user is back, has unsaved work or has the file open",
@@ -295,6 +327,7 @@ namespace PdmLite.Test
             })));
             next = "open-from-vault";
             dialogs.PickFile(helper);
+            Browse(dialogs, helper, tail);
             next = "settings";
             dialogs.EditSettings(helper);
             next = "message";
@@ -357,6 +390,61 @@ namespace PdmLite.Test
                     Pump(300);
                     Save(host, "panel-" + page.Replace(' ', '-').ToLowerInvariant() + tail);
                 }
+        }
+
+        /// <summary>Goes through the folders of Open from vault the way a person does.</summary>
+        static void Browse(Dialogs dialogs, Helper helper, string tail)
+        {
+            Func<PdmForm, DialogResult> usual = dialogs.ShowForm;
+            dialogs.ShowForm = delegate(PdmForm form)
+            {
+                form.Prepare(Ui.Forced ?? 1, Away);
+                form.Show();
+                Pump(1500);
+                ListView list = form.Controls.OfType<ListView>().First();
+                List<Control> parts = form.Controls.OfType<TableLayoutPanel>().First().Controls.Cast<Control>().ToList();
+                TextBox text = parts.OfType<TextBox>().First();
+                Button up = parts.OfType<Button>().First(b => b.Text == "&Up"), search = parts.OfType<Button>().First(b => b.Text != "&Up");
+                Button open = form.Controls.OfType<FlowLayoutPanel>().First().Controls.OfType<Button>().First(b => b.Text == "Open");
+                Action<string, string> rows = delegate(string step, string wanted)
+                {
+                    string got = string.Join("|", list.Items.Cast<ListViewItem>().Select(i => i.Text));
+                    if (got == wanted) return;
+                    _failures++;
+                    Console.WriteLine("FAIL open-from-vault{0}: {1} shows {2}, not {3}", tail, step, got, wanted);
+                };
+                Action<string> enter = delegate(string name)
+                {
+                    foreach (ListViewItem item in list.Items) item.Selected = item.Text == name;
+                    open.PerformClick();
+                    Pump(50);
+                };
+                rows("the vault", "Projects|Templates|Plan.pdf");
+                enter("Projects");
+                rows("Projects", "Bracket|Empty|Workbench");
+                Save(form, "open-from-vault-in-folder" + tail);
+                Room(form, "open-from-vault-in-folder" + tail);
+                enter("Empty");
+                rows("an empty folder", "");
+                up.PerformClick();
+                if (list.SelectedItems.Count != 1 || list.SelectedItems[0].Text != "Empty") { _failures++; Console.WriteLine("FAIL going up selects where one came from"); }
+                enter("Bracket");
+                rows("Bracket", "Bracket left.SLDPRT|Bracket right.SLDPRT");
+                text.Text = "bracket";
+                search.PerformClick();
+                rows("a search", "Bracket left.SLDPRT");
+                Save(form, "open-from-vault-found" + tail);
+                Room(form, "open-from-vault-found" + tail);
+                text.Text = "";
+                rows("the folder after a search", "Bracket left.SLDPRT|Bracket right.SLDPRT");
+                enter("Bracket right.SLDPRT");
+                DialogResult result = form.DialogResult;
+                form.Hide();
+                return result;
+            };
+            string picked = dialogs.PickFile(helper);
+            dialogs.ShowForm = usual;
+            if (picked != "Bracket right.SLDPRT") { _failures++; Console.WriteLine("FAIL open-from-vault{0}: opened {1}", tail, picked); }
         }
 
         /// <summary>Nothing docked in the panel may lie over something else, such as a page over the row of page names.</summary>

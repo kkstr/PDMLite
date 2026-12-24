@@ -179,9 +179,9 @@ fn path(pattern: &str) -> String {
 fn every_request_says_what_it_needs() {
     assert_eq!(pdm_server::routes(), ROUTES);
     // Nothing gets into the server beside the table that the list above comes from: apart from the
-    // loop over it, there are only signing in, the web page and /health.
+    // loop over it, there are only signing in, the web page, /health and /health/jobs.
     let source = include_str!("../src/lib.rs");
-    assert_eq!(source.matches(".route(").count(), 6);
+    assert_eq!(source.matches(".route(").count(), 7);
     assert_eq!(source.matches(".nest(").count(), 1);
     for other in [".merge(", ".fallback", ".route_service(", ".nest_service("] {
         assert_eq!(source.matches(other).count(), 0, "{other}");

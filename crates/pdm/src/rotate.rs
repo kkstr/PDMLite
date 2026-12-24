@@ -23,7 +23,8 @@ pub fn prepare(folder: &Path) -> Result<()> {
         .with_context(|| format!("preparing {}", folder.display()))
 }
 
-/// Makes a new backup, then removes the oldest beyond `keep`. Nothing is removed if it fails.
+/// Makes a new backup, then removes the oldest beyond `keep`. Nothing is removed if it fails, or if
+/// something in the vault is damaged: an older backup may have the only whole copy of it.
 /// The new one is never removed. Ones dated later than now, as after the clock was set back, are
 /// left alone and don't count.
 pub fn run(vault: &Vault, folder: &Path, keep: usize, now: Timestamp) -> Result<PathBuf> {
@@ -38,7 +39,14 @@ pub fn run(vault: &Vault, folder: &Path, keep: usize, now: Timestamp) -> Result<
     // name goes down to milliseconds.
     let name = format!("{PREFIX}{}", now.strftime("%Y-%m-%dT%H%M%S%3fZ"));
     let new = folder.join(name);
-    vault.back_up(&new)?;
+    let problems = vault.back_up(&new)?.problems;
+    if !problems.is_empty() {
+        bail!(
+            "{} was made, without what is damaged in the vault: {}. No old backup was removed",
+            new.display(),
+            problems.join("; ")
+        );
+    }
     remove_leftovers(folder)?;
     // The names sort by time.
     let older = backups(folder)?.into_iter().filter(|old| *old < new);

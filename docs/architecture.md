@@ -62,22 +62,20 @@ flowchart TB
 The PC and server talk over Tailscale, which encrypts the plain HTTP between them. Properties are read and
 written through the add-in while SOLIDWORKS is open. The Document Manager API needs a key that may not be available.
 
-## Planned server hardware
+## Server hardware
 
-**The Dell and the switch are bought** (2026-12-23). The other parts are still planned, and k hasn't called the list final. The
-server started out in WSL2 on the main PC, and the Dell's vault is now the only one (2026-12-24).
+Since 2026-12-24 the server is a virtual machine, `vault`, on a two-node Proxmox cluster: a Dell PowerEdge T630 (`pve`), which runs it, and the
+Dell OptiPlex 5000 SFF (`pve2`) that it ran on before. A TP-Link 16-port switch is bought. A 12U open rack, mirrored SSDs and the backups are
+still planned, and k hasn't called the list final.
 
 ```mermaid
 flowchart LR
-    MAIN["Main Windows PC: runs SOLIDWORKS"] <-->|network| SWITCH
-    subgraph RACK["12U open rack, planned"]
-        SWITCH["1U high: TP-Link 16-port switch"] <-->|network| DELL["3U high: Dell OptiPlex 5000 SFF lying flat on a shelf, mirrored SSDs planned"]
-    end
-    DELL -->|nightly| USB[("2 TB USB drive")]
-    DELL --> CLOUD[("Encrypted cloud copy")]
+    MAIN["Main Windows PC: runs SOLIDWORKS"] <-->|network| SWITCH["TP-Link 16-port switch"]
+    SWITCH <-->|network| PVE["pve: Dell PowerEdge T630, runs the virtual machine vault"]
+    SWITCH <-->|network| PVE2["pve2: Dell OptiPlex 5000 SFF, runs Pi-hole"]
+    PVE -->|"planned, nightly"| USB[("2 TB USB drive")]
+    PVE -->|planned| CLOUD[("Encrypted cloud copy")]
 ```
-
-The Dell lies flat and is about 93 mm high, so it takes 3U. Keep two rack units free for a rack UPS.
 
 - **Storage:** there is no NAS. The mirrored SSDs cover one failed drive, and the USB and cloud copies cover the rest.
 - **Power:** the rack UPS is left out while testing, because the house has its own UPS. Before the vault holds real work,
@@ -90,10 +88,9 @@ the arrows into it. The read-only key is a proposal.
 
 ```mermaid
 flowchart LR
-    subgraph BRAIN["The Dell, always on"]
+    subgraph BRAIN["vault, a virtual machine, always on"]
         AUTO["Automation: n8n, Claude Code, job queue"] --> MCP["MCP servers in Docker"]
         MCP -->|"read-only key"| VAULT["PDM vault API"]
-        PIHOLE["Pi-hole in Docker: at most 1 CPU and 512 MB"]
     end
     subgraph SHOP["Main Windows PC, asleep until needed"]
         WORK["CAD worker, SOLIDWORKS MCP, Ollama"]
@@ -108,8 +105,7 @@ flowchart LR
     KUMA -->|"email alerts"| K["k"]
 ```
 
-- **Pi-hole:** it runs on the Dell in Docker, beside the vault, and is limited to 1 CPU and 512 MB, so the rest stays free for the
-  other work. It doesn't use the vault. Its set-up belongs in VaultServer.
+- **Pi-hole:** it has a container of its own on `pve2`, described in ServerDocumentation. It doesn't use the vault.
 - **Watching:** the Pi already checks from outside and emails k. Now that PDMLite is on the Dell, it can watch the vault too. Nothing depends
   on it.
 - **Memory:** 16 GB should be enough to start, though that is an estimate. Claude Code asks for

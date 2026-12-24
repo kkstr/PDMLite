@@ -320,7 +320,8 @@ fn what_is_made_is_kept_and_backed_up() {
     let object = dir.path().join("vault/objects").join(&name[..2]).join(name);
     std::fs::remove_file(object).unwrap();
     assert_eq!(v.verify().unwrap().problems.len(), 1);
-    assert!(v.back_up(&dir.path().join("again")).is_err());
+    let again = v.back_up(&dir.path().join("again")).unwrap();
+    assert_eq!(again.problems.len(), 1);
 }
 
 #[test]

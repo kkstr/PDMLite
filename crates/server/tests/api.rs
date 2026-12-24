@@ -890,3 +890,37 @@ fn a_file_put_in_from_file_explorer_is_marked_as_unread() {
     assert_ne!(status, 200);
     assert_eq!(server.json("GET", "/files/B.SLDPRT", b"").0, 404);
 }
+
+#[test]
+fn a_failed_damage_check_shows_without_a_key_and_says_nothing_more() {
+    let s = start();
+    let health = || {
+        let (status, body) = s.send("", "GET", "/health/jobs", b"");
+        (status, String::from_utf8(body).unwrap())
+    };
+    assert_eq!(health(), (200, "ok".to_owned()));
+    let failed = Some("objects/ab is damaged".to_owned());
+    vault::jobs::record(&s.root(), "verify", jiff::Timestamp::now(), failed).unwrap();
+    let (status, body) = health();
+    assert_eq!(status, 503);
+    assert!(
+        !body.contains("damaged") && !body.contains("objects"),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_vault_that_is_gone_is_said_without_its_path() {
+    let s = start();
+    let root = s.root().to_path_buf();
+    std::fs::rename(root.join("vault.db"), root.join("elsewhere.db")).unwrap();
+    for path in ["/health", "/api/v1/files"] {
+        let (status, body) = s.send("not-a-key", "GET", path, b"");
+        let body = String::from_utf8(body).unwrap();
+        assert_eq!(status, 503, "{path}: {body}");
+        assert!(
+            !body.contains('/') && !body.contains('\\'),
+            "{path}: {body}"
+        );
+    }
+}

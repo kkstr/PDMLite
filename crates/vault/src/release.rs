@@ -84,13 +84,8 @@ impl Vault {
             // What a file uses goes before it, so that it can be pointed at what that became.
             let mut replaced = HashMap::new();
             while !files.is_empty() {
-                let waiting: HashSet<i64> = files.iter().map(|f| f.version).collect();
-                let next = files
-                    .iter()
-                    .position(|f| f.uses.iter().all(|used| !waiting.contains(used)))
-                    // Files that use each other can only be taken in the order given.
-                    .unwrap_or(0);
-                let file = files.remove(next);
+                let waiting: Vec<_> = files.iter().map(|f| (f.id, f.version)).collect();
+                let file = files.remove(crate::vault::next_to_move(tx, &waiting)?);
                 let new = match file.update {
                     Some(at) => Some((stored[at], "Approval written into the file")),
                     None if file.uses.iter().any(|used| replaced.contains_key(used)) => {

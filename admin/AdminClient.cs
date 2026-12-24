@@ -4,6 +4,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Text;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -72,8 +73,13 @@ namespace PdmLite
                 using (Process process = Process.Start(start))
                 {
                     byte[] bytes = Encoding.UTF8.GetBytes(input);
-                    process.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
-                    process.StandardInput.Close();
+                    // The helper may refuse before it has read everything, such as when nobody is signed in. Its answer says why.
+                    try
+                    {
+                        process.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+                        process.StandardInput.Close();
+                    }
+                    catch (IOException) { }
                     output = process.StandardOutput.ReadToEnd();
                     process.WaitForExit();
                 }

@@ -41,10 +41,10 @@ impl Tx<'_> {
                     to: row.get(4)?,
                     effect: super::stored(row, 5)?,
                     groups: Vec::new(),
-                    asks: serde_json::from_str(&row.get::<_, String>(8)?).unwrap_or_default(),
+                    asks: listed(row, 8)?,
                     comment_required: row.get(9)?,
                     not_by_checker: row.get(10)?,
-                    actions: serde_json::from_str(&row.get::<_, String>(11)?).unwrap_or_default(),
+                    actions: listed(row, 11)?,
                     order: row.get(6)?,
                     retired: row.get(7)?,
                 })
@@ -155,4 +155,12 @@ impl Tx<'_> {
             |row| row.get(0),
         )?)
     }
+}
+
+/// What a transition asks for or does. One that can't be read is an error: taken for none, a file
+/// could be approved without the initials that are asked for.
+fn listed<T: serde::de::DeserializeOwned>(row: &rusqlite::Row, at: usize) -> rusqlite::Result<T> {
+    serde_json::from_str(&row.get::<_, String>(at)?).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(at, rusqlite::types::Type::Text, e.into())
+    })
 }

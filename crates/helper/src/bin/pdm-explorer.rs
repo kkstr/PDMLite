@@ -159,8 +159,14 @@ mod background {
         let Ok(text) = fs::read(&request) else {
             return Ok(vec!["signed out".into()]);
         };
-        let keep = serde_json::from_slice(&text).context("reading what to keep")?;
-        let (_, left) = explorer::clear_copies(&settings.folder, &keep)?;
+        // One that can't be read, such as from an earlier version, doesn't say what the vault holds.
+        let Ok(asked) = serde_json::from_slice(&text) else {
+            fs::remove_file(&request)?;
+            return Ok(vec![
+                "the copies stay, because it is not known what the vault holds".into(),
+            ]);
+        };
+        let (_, left) = explorer::clear_copies(&settings.folder, &asked)?;
         if left.is_empty() {
             fs::remove_file(&request)?;
         }

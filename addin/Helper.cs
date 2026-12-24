@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Web.Script.Serialization;
 
@@ -133,11 +134,28 @@ namespace PdmLite
             return files;
         }
 
+        /// <summary>Every folder of the vault, also the empty ones. None from a server that can't say: the files name theirs.</summary>
+        public List<string> Folders()
+        {
+            List<string> folders = new List<string>();
+            string request = new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "method", "GET" }, { "path", "/folders" } });
+            try
+            {
+                IEnumerable values = Ask(request, "api") as IEnumerable;
+                if (values != null) foreach (object value in values) folders.Add(Convert.ToString(value));
+            }
+            catch (VaultException ex) { if (ex.SignedOut) throw; }
+            return folders;
+        }
+
         object Ask(string input, string command, params string[] arguments)
         {
             StringBuilder line = new StringBuilder(command);
-            // Windows file names can't contain quotes, so quoting is all they need.
-            foreach (string argument in arguments) line.Append(" \"").Append(argument).Append('"');
+            // Windows file names can't contain quotes, so quoting is all they need. They can start with a dash, so what follows
+            // the "--" is never taken for an option.
+            foreach (string option in arguments.Where(a => a.StartsWith("--"))) line.Append(' ').Append(option);
+            if (arguments.Length > 0) line.Append(" --");
+            foreach (string argument in arguments.Where(a => !a.StartsWith("--"))) line.Append(" \"").Append(argument).Append('"');
 
             ProcessStartInfo start = new ProcessStartInfo(_program, line.ToString())
             {
@@ -153,8 +171,13 @@ namespace PdmLite
                 using (Process process = Process.Start(start))
                 {
                     byte[] bytes = Encoding.UTF8.GetBytes(input ?? "");
-                    process.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
-                    process.StandardInput.Close();
+                    // The helper may refuse before it has read everything, such as when nobody is signed in. Its answer says why.
+                    try
+                    {
+                        process.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+                        process.StandardInput.Close();
+                    }
+                    catch (IOException) { }
                     output = process.StandardOutput.ReadToEnd();
                     process.WaitForExit();
                 }
