@@ -406,9 +406,9 @@ fn files_are_listed_first_and_downloaded_when_opened() {
         .move_to(&s.actor("PC"), "Bærearm 1.SLDPRT", "Done")
         .unwrap();
     let moved = s.path(r"Done\Bærearm 1.SLDPRT");
-    s.wait("the move", || moved.exists());
+    // The protection is off for a moment while the Status column is written.
+    s.wait("the move", || moved.exists() && read_only(&moved));
     assert!(s.path("Projects").is_dir());
-    assert!(read_only(&moved));
     assert_eq!(fs::read(&moved).unwrap(), b"three");
     for folder in ["Projects/Bracket", "Projects"] {
         s.vault().remove_folder(folder).unwrap();
@@ -460,7 +460,8 @@ fn a_listed_file_that_was_moved_still_gets_new_versions() {
         .move_to(&s.actor("PC"), "P.SLDPRT", "Jigs")
         .unwrap();
     let moved = s.path(r"Jigs\P.SLDPRT");
-    s.wait("the move", || moved.exists());
+    // The protection is off for a moment while the Status column is written.
+    s.wait("the move", || moved.exists() && read_only(&moved));
     s.change("P.SLDPRT", b"version two");
     // The size arrives a moment before the file is marked read-only again.
     s.wait("the new size", || {
