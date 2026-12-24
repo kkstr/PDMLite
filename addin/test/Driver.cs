@@ -59,7 +59,7 @@ namespace PdmLite.Test
         }
     }
 
-    static class Driver
+    static partial class Driver
     {
         static ISldWorks _sw;
         static int _failed;
@@ -99,6 +99,8 @@ namespace PdmLite.Test
         }
 
         const string RealHelper = "PDMLITE_TEST_HELPER";
+        /// <summary>The helper command that fails instead, if it is not that one.</summary>
+        const string FailsOn = "PDMLITE_TEST_FAILS";
 
         /// <summary>
         /// Stands in for pdm-helper.exe, and passes everything on to it, except that the check-in which adds a part
@@ -109,7 +111,8 @@ namespace PdmLite.Test
             MemoryStream input = new MemoryStream();
             Console.OpenStandardInput().CopyTo(input);
             Stream output = Console.OpenStandardOutput();
-            if (args[0] == "check-in" && Encoding.UTF8.GetString(input.ToArray()).Contains("Part number added"))
+            string fails = Environment.GetEnvironmentVariable(FailsOn);
+            if (fails != null ? args[0] == fails : args[0] == "check-in" && Encoding.UTF8.GetString(input.ToArray()).Contains("Part number added"))
             {
                 byte[] error = Encoding.UTF8.GetBytes("{\"error\":\"made to fail by the test\"}");
                 output.Write(error, 0, error.Length);
@@ -143,10 +146,15 @@ namespace PdmLite.Test
                 Console.WriteLine("SOLIDWORKS " + _sw.RevisionNumber());
                 Old = new Helper(args[0]).ServerList("/variables") == null;
                 Console.WriteLine(Old ? "An older server." : "A server with variables and workflow.");
-                Test(new Helper(args[0]), args[1]);
-                NumberNotAdded(new Helper(args[0]), args[0], args[1]);
-                NothingIsLost(new Helper(args[0]), args[1]);
-                Exports(args[1]);
+                string suite = args.Length > 2 ? args[2] : "all";
+                if (suite == "all" || suite == "basic")
+                {
+                    Test(new Helper(args[0]), args[1]);
+                    NumberNotAdded(new Helper(args[0]), args[0], args[1]);
+                    NothingIsLost(new Helper(args[0]), args[1]);
+                    Exports(args[1]);
+                }
+                if (suite != "basic" && !Old) Edges(new Helper(args[0]), args[0], args[1], suite == "all" || suite == "edges" ? "" : suite);
             }
             catch (Exception ex) { Check("Finished without an error", false, ex.ToString()); }
             finally { if (_sw != null) { _sw.CloseAllDocuments(true); _sw.ExitApp(); } }

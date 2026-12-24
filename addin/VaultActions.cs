@@ -181,7 +181,7 @@ namespace PdmLite
             HashSet<string> wanted = new HashSet<string>(ticked, StringComparer.OrdinalIgnoreCase);
             List<string> ordered = PartsFirst(chosen).Where(wanted.Contains).ToList();
 
-            IModelDoc2 before = _sw == null ? null : _sw.ActiveDoc as IModelDoc2;
+            Action goBack = Front();
             List<string> done = new List<string>(), notes = new List<string>();
             try
             {
@@ -199,7 +199,7 @@ namespace PdmLite
                 notes.Insert(0, ex.Message + "\n\nThese were done before that: " + string.Join(", ", done) + ".");
                 throw new VaultException(string.Join("\n\n", notes));
             }
-            finally { Activate(before); }
+            finally { goBack(); }
             if (notes.Count > 0) _user.Tell(string.Join("\n\n", notes));
         }
 
@@ -327,7 +327,7 @@ namespace PdmLite
                     throw new VaultException("SOLIDWORKS opened another file called " + name + " instead of the vault's copy. Close it first.");
                 doc = opened;
                 CadFile open = new CadFile(_sw, doc);
-                foreach (KeyValuePair<string, string> property in properties) open.WriteWhereRead(property.Key, property.Value);
+                foreach (KeyValuePair<string, string> property in properties) open.WriteForFile(property.Key, property.Value);
                 open.Save();
             }
             finally
@@ -438,9 +438,9 @@ namespace PdmLite
                     List<Answer> variables = _helper.ServerList("/variables");
                     // Written before saving, so that a title block shows what the release will make true.
                     Answer about = status.Part("file");
-                    file.WriteProperty(Names.Revision, about.Has("next_revision") ? about.Text("next_revision") : status.Text("working_revision"));
+                    file.WriteForFile(Names.Revision, about.Has("next_revision") ? about.Text("next_revision") : status.Text("working_revision"));
                     string number = status.Part("card").Text("part_number");
-                    if (number != "") file.WriteProperty(Names.PartNumber, number);
+                    if (number != "") file.WriteForFile(Names.PartNumber, number);
                     Measured measured = variables == null ? null : TitleBlock(file, path, status, number, added, variables, notes);
                     Answer stored = Store(file, path, comment, false, variables, measured, notes);
                     // A new part or assembly is only given its number as it is added, so it isn't in the file yet.
@@ -480,7 +480,7 @@ namespace PdmLite
                 if (variable == null) continue;
                 string shown, holds = added ? "" : Shown(property, status.Part("card").Part("fields").Text(variable.Text("name")));
                 if (!present.TryGetValue(property, out shown)) shown = "";
-                if (shown != holds) file.WriteWhereRead(property, holds);
+                if (shown != holds || file.OwnValues(property).Values.Any(own => own != holds)) file.WriteForFile(property, holds);
             }
         }
 
@@ -493,7 +493,7 @@ namespace PdmLite
             string kind = FileStatus.KindOf(path);
             Dictionary<string, string> present = file.Effective();
             KeepApprovalTrue(file, status, added, variables, present);
-            if (number != "") file.WriteProperty(Names.PartNo, number);
+            if (number != "") file.WriteForFile(Names.PartNo, number);
             if (added)
             {
                 string by;
@@ -628,8 +628,8 @@ namespace PdmLite
             {
                 HoldInVault(path, true);
                 file.SetReadOnly(false);
-                file.WriteProperty(Names.PartNumber, number);
-                if (variables != null) file.WriteProperty(Names.PartNo, number);
+                file.WriteForFile(Names.PartNumber, number);
+                if (variables != null) file.WriteForFile(Names.PartNo, number);
                 Answer second = Store(file, path, "Part number added", true, variables, measured, notes);
                 stored = true;
                 Hold(file, path, second.Number("version"), keep, true, notes);
@@ -697,27 +697,50 @@ namespace PdmLite
         /// <summary>The same, once the user has had the chance to say no.</summary>
         void Reload(IList<string> chosen)
         {
-            List<IModelDoc2> open = new List<IModelDoc2>();
-            List<string> paths = new List<string>();
-            foreach (FileStatus status in Reloads(chosen))
+            List<string> open = Reloads(chosen).ConvertAll(s => s.Path), shown = new List<string>();
+            Action goBack = Front();
+            foreach (string path in open)
             {
-                IModelDoc2 doc = Loaded(status.Path);
+                IModelDoc2 doc = Loaded(path);
+                // SOLIDWORKS 2026 crashes when it reloads a file that is only open as part of another. In a window of its own it doesn't.
+                if (!HasWindow(doc))
+                {
+                    shown.Add(path);
+                    Activate(doc);
+                }
                 doc.ForceReleaseLocks();
-                open.Add(doc);
-                paths.Add(status.Path);
             }
             try { foreach (string path in chosen) _helper.Run("open", Path.GetFileName(path)); }
             finally
             {
                 // Also after a failure, because these files have let go of the disk.
-                for (int i = 0; i < open.Count; i++)
+                foreach (string path in open)
                 {
-                    int code = open[i].ReloadOrReplace(true, paths[i], true);
-                    if (code != (int)swComponentReloadError_e.swReloadOkay)
-                        _user.Tell(Path.GetFileName(paths[i]) + " is up to date on disk, but SOLIDWORKS could not reload it. Close it and open it again.");
+                    IModelDoc2 doc = Loaded(path);
+                    if (doc == null || !HasWindow(doc) || doc.ReloadOrReplace(true, path, true) != (int)swComponentReloadError_e.swReloadOkay)
+                        _user.Tell(Path.GetFileName(path) + " is up to date on disk, but SOLIDWORKS could not reload it. Close it and open it again.");
                 }
+                // Closes only the window, because the other file still uses it.
+                foreach (string path in shown)
+                {
+                    IModelDoc2 doc = Loaded(path);
+                    if (doc != null) _sw.CloseDoc(doc.GetTitle());
+                }
+                if (shown.Count > 0) goBack();
             }
         }
+
+        /// <summary>What brings the file back in front that is there now. By its path, because a reload makes it another object.</summary>
+        Action Front()
+        {
+            IModelDoc2 doc = _sw == null ? null : _sw.ActiveDoc as IModelDoc2;
+            string path = doc == null ? "" : doc.GetPathName();
+            // One that was never saved has no path, and can't have been reloaded.
+            return delegate { Activate(path == "" ? doc : Loaded(path)); };
+        }
+
+        /// <summary>Whether a file is open by itself, and not only because another file uses it.</summary>
+        internal static bool HasWindow(IModelDoc2 doc) { return doc.GetFirstModelView() != null; }
 
         /// <summary>Works on a file that need not be open, and leaves SOLIDWORKS as it was.</summary>
         Answer WithDocument(string path, Func<CadFile, Answer> work)
