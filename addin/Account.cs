@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Windows.Forms;
@@ -40,6 +41,47 @@ namespace PdmLite
         {
             return other != null && SignedIn == other.SignedIn && Admin == other.Admin && Reachable == other.Reachable &&
                 User == other.User && Server == other.Server && Folder == other.Folder;
+        }
+    }
+
+    /// <summary>
+    /// A virus scanner or the search index can read a listed file, and that asks for the sign-in window.
+    /// Such a window doesn't come back for a while after Cancel, unless somebody has signed in since.
+    /// Kept in a file, so that it also holds after the program has been closed.
+    /// </summary>
+    public class OwnAccord
+    {
+        public static readonly TimeSpan Quiet = TimeSpan.FromMinutes(10);
+        readonly string _file;
+
+        public OwnAccord(string file) { _file = file; }
+
+        /// <summary>Whether a window that nobody asked for may open.</summary>
+        public bool May(DateTime now)
+        {
+            long cancelled;
+            try
+            {
+                if (!File.Exists(_file) || !long.TryParse(File.ReadAllText(_file), out cancelled)) return true;
+            }
+            catch (IOException) { return true; }
+            catch (UnauthorizedAccessException) { return true; }
+            // A clock that was set back must not keep the window away for longer.
+            return Math.Abs(now.Ticks - cancelled) >= Quiet.Ticks;
+        }
+
+        public void Cancelled(DateTime now)
+        {
+            try { File.WriteAllText(_file, now.Ticks.ToString()); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        public void SignedIn()
+        {
+            try { File.Delete(_file); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
     }
 

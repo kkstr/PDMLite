@@ -20,6 +20,7 @@ namespace PdmLite
         readonly string _folder = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
         readonly Helper _helper;
         readonly AccountWindows _account;
+        readonly OwnAccord _ownAccord = new OwnAccord(Path.ChangeExtension(Helper.SettingsFile, "asked"));
         readonly NotifyIcon _icon = new NotifyIcon();
         readonly ContextMenuStrip _menu = new ContextMenuStrip();
         readonly Control _ui = new Control();
@@ -75,6 +76,7 @@ namespace PdmLite
                 Ui.Guard(delegate
                 {
                     if (what == "exit") Leave();
+                    else if (what == "sign-in-by-itself") { if (_ownAccord.May(DateTime.UtcNow)) SignIn(); }
                     else if (what == "sign-in" || !_session.SignedIn) SignIn();
                     // Starting it for the first time only asks for a sign-in that is missing.
                     else if (what == "start") return;
@@ -112,6 +114,7 @@ namespace PdmLite
         void Show(Session session)
         {
             _session = session;
+            if (session.SignedIn) _ownAccord.SignedIn();
             Color dot = !session.SignedIn ? Color.FromArgb(150, 155, 160) : !session.Reachable ? Color.FromArgb(235, 150, 40) : Color.FromArgb(50, 170, 80);
             Icon old = _icon.Icon;
             _icon.Icon = Draw(dot);
@@ -185,13 +188,19 @@ namespace PdmLite
             {
                 _busy = false;
                 if (_session.SignedIn && _session.Reachable) return;
-                if (_session.Server != "") Ask(delegate { _account.SignIn(_session); });
+                if (_session.Server != "") Ask(AskToSignIn);
                 else
                 {
                     Ask(delegate { new Dialogs().EditSettings(_helper); });
-                    Look(delegate { if (_session.Server != "" && !_session.SignedIn) Ask(delegate { _account.SignIn(_session); }); });
+                    Look(delegate { if (_session.Server != "" && !_session.SignedIn) Ask(AskToSignIn); });
                 }
             });
+        }
+
+        void AskToSignIn()
+        {
+            if (_account.SignIn(_session)) _ownAccord.SignedIn();
+            else _ownAccord.Cancelled(DateTime.UtcNow);
         }
 
         void SignOut()
@@ -273,7 +282,7 @@ namespace PdmLite
             bool first;
             using (Mutex one = new Mutex(true, @"Local\PDMLite.Admin", out first))
             {
-                Dictionary<string, EventWaitHandle> asks = new[] { "show", "sign-in", "exit" }.ToDictionary(
+                Dictionary<string, EventWaitHandle> asks = new[] { "show", "sign-in", "sign-in-by-itself", "exit" }.ToDictionary(
                     name => name, name => new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\PDMLite.Admin." + name));
                 if (!first)
                 {
@@ -289,7 +298,7 @@ namespace PdmLite
                     string name = ask.Key;
                     ThreadPool.RegisterWaitForSingleObject(ask.Value, delegate { tray.Asked(name); }, null, -1, false);
                 }
-                if (what != "background") tray.Asked(what == "sign-in" ? "sign-in" : "start");
+                if (what != "background") tray.Asked(what.StartsWith("sign-in") ? what : "start");
                 Application.Run(tray);
                 return 0;
             }

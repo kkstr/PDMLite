@@ -62,6 +62,7 @@ namespace PdmLite.Test
             Helper helper = new Helper(args[0]);
             _out = args[1];
             Directory.CreateDirectory(_out);
+            OwnAccordRule();
             foreach (bool dark in new[] { true, false })
             {
                 Contrast(new Theme(dark));
@@ -71,6 +72,27 @@ namespace PdmLite.Test
             GC.KeepAlive(never);
             Console.WriteLine(_failures == 0 ? "PASS" : "FAIL: " + _failures);
             return _failures;
+        }
+
+        /// <summary>A sign-in window that nobody asked for stays away after Cancel. No window is involved.</summary>
+        static void OwnAccordRule()
+        {
+            string file = Path.Combine(_out, "rule.asked");
+            OwnAccord rule = new OwnAccord(file);
+            rule.SignedIn();
+            DateTime now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            Action<string, bool> need = delegate(string what, bool good)
+            {
+                if (!good) _failures++;
+                Console.WriteLine("{0} own accord: {1}", good ? "ok  " : "FAIL", what);
+            };
+            need("opens when never cancelled", rule.May(now));
+            rule.Cancelled(now);
+            need("stays away just after Cancel", !rule.May(now.AddSeconds(31)));
+            need("stays away for ten minutes, also after the program is started again", !new OwnAccord(file).May(now.AddMinutes(9.9)));
+            need("opens after ten minutes", rule.May(now.AddMinutes(10)));
+            rule.SignedIn();
+            need("opens once somebody has signed in since", rule.May(now.AddSeconds(31)));
         }
 
         static double Light(Color c)
