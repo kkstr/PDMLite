@@ -1033,3 +1033,45 @@ fn a_file_is_checked_approved_and_released_through_the_workflows_own_steps() {
     let reply = go(&step("Release"), json!({}));
     assert_eq!(reply["ok"][0]["state"], "released", "{reply}");
 }
+
+#[test]
+fn what_is_written_at_release_becomes_the_released_version() {
+    let s = with_a_part();
+    let path = s.folder("PC").join("P.SLDPRT");
+    let step = |name: &str| {
+        let input = json!([path]).to_string();
+        let row = s.ask("PC", &["overview"], &input)["ok"][0].clone();
+        let ways = row["transitions"].as_array().unwrap().clone();
+        ways.into_iter().find(|way| way["name"] == name).unwrap()["id"].clone()
+    };
+    for (name, by) in [("Check", "Checked"), ("Approve", "Approved")] {
+        let values = json!({format!("{by} By"): "ab", format!("{by} Date"): "2026-01-02"});
+        let request = json!({"transition": step(name), "files": [path], "values": values});
+        let reply = s.ask("PC", &["transition"], &request.to_string());
+        assert!(reply["ok"].is_array(), "{reply}");
+    }
+
+    let request = json!({"files": [path]});
+    let prepared = s.ask("PC", &["prepare-release"], &request.to_string())["ok"].clone();
+    let file = &prepared["files"][0];
+    assert_eq!(file["fields"]["Checked By"], "AB", "{prepared}");
+    let copy = PathBuf::from(file["copy"].as_str().unwrap());
+    fs::write(&copy, "one, approved").unwrap();
+    let release = |written: &str| {
+        let request = json!({"transition": step("Release"), "files": [path],
+            "updates": [{"name": "P.SLDPRT", "version": file["version"], "copy": copy,
+                "written": {"Checked By": written}}]});
+        s.ask("PC", &["release-with-content"], &request.to_string())
+    };
+    // Initials that aren't what the vault records are refused, and nothing changes.
+    assert!(release("ZZ")["error"].is_string());
+    assert_eq!(s.read("PC", "P.SLDPRT"), "one");
+    let reply = release("AB");
+    assert_eq!(reply["ok"], json!({"problems": []}), "{reply}");
+    assert_eq!(s.read("PC", "P.SLDPRT"), "one, approved");
+    assert!(read_only(&path));
+    let status = s.on("PC", &["status"], "P.SLDPRT");
+    assert_eq!(status["ok"]["file"]["state"], "released", "{status}");
+    assert_eq!(status["ok"]["local_version"], 2, "{status}");
+    fs::remove_dir_all(prepared["staging"].as_str().unwrap()).unwrap();
+}

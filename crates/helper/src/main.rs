@@ -83,6 +83,10 @@ enum Command {
     Relocate,
     /// Change the state of files. {transition, files, values?, comment?, latest?} on standard input.
     Transition,
+    /// Fresh copies of the files about to be released. {files} on standard input.
+    PrepareRelease,
+    /// Release with what was written into those copies. On standard input.
+    ReleaseWithContent,
 }
 
 #[derive(Deserialize)]
@@ -160,6 +164,33 @@ struct TransitionRequest {
     /// latest.
     #[serde(default)]
     latest: bool,
+}
+
+#[derive(Deserialize)]
+struct PrepareRequest {
+    files: Vec<PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct WrittenRequest {
+    transition: i64,
+    files: Vec<PathBuf>,
+    #[serde(default)]
+    values: BTreeMap<String, String>,
+    #[serde(default)]
+    comment: String,
+    updates: Vec<Written>,
+}
+
+/// A copy that something has been written into.
+#[derive(Deserialize)]
+struct Written {
+    name: String,
+    version: u32,
+    copy: PathBuf,
+    /// {variable: value}, as it was put into the file.
+    #[serde(default)]
+    written: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -289,6 +320,8 @@ fn run(cli: Cli) -> Result<Value> {
             Ok(json!(client.act::<FileInfo>(name, &action)?))
         }
         Command::Transition => transition(&client, &settings, from_input()?),
+        Command::PrepareRelease => prepare_release(&client, &settings, &from_input()?),
+        Command::ReleaseWithContent => release_with_content(&client, &settings, from_input()?),
         Command::Open { name } => open(&client, &settings, &name),
         Command::Relocation { name } => relocation(&client, &settings, &name),
         Command::PrepareRelocation => prepare_relocation(&client, &settings, &from_input()?),
@@ -947,6 +980,88 @@ fn transition(client: &Client, settings: &Settings, request: TransitionRequest) 
         "comment": request.comment,
     }))?;
     Ok(json!(moved))
+}
+
+/// Fresh copies of the latest versions, to write the approval into. Never the local files, which
+/// may differ. Each has a folder of its own, so that SOLIDWORKS takes none of them for another's
+/// part.
+fn prepare_release(
+    client: &Client,
+    settings: &Settings,
+    request: &PrepareRequest,
+) -> Result<Value> {
+    let staging = tempfile::Builder::new()
+        .prefix("pdmlite-release-")
+        .tempdir()?;
+    let mut files = Vec::new();
+    for (place, path) in request.files.iter().enumerate() {
+        let name = file_name(path)?;
+        in_its_place(client, settings, path)?;
+        let file = client
+            .file(name)?
+            .with_context(|| format!("{name} is not in the vault"))?;
+        let version = latest(client, name)?;
+        // What is looked at is what gets approved.
+        if path.try_exists()? && local_version(client, name, path)? != Some(version.number) {
+            bail!("this copy of {name} is not the latest version in the vault");
+        }
+        let folder = staging.path().join(place.to_string());
+        let copy = working::place(client, name, &version, &folder, true)?;
+        files.push(json!({
+            "name": name,
+            "version": version.number,
+            "copy": copy,
+            "path": path,
+            "folder": file.folder,
+            "revision": file.revision,
+            "next_revision": file.next_revision,
+            "fields": client.card(name, version.number)?.fields,
+        }));
+    }
+    // The add-in removes it once it is done with it.
+    Ok(json!({ "staging": staging.keep(), "files": files }))
+}
+
+fn release_with_content(
+    client: &Client,
+    settings: &Settings,
+    request: WrittenRequest,
+) -> Result<Value> {
+    let mut names = Vec::new();
+    for path in &request.files {
+        names.push(file_name(path)?.to_owned());
+    }
+    let mut updates = Vec::new();
+    for update in &request.updates {
+        let content = fs::File::open(&update.copy)
+            .with_context(|| format!("opening {}", update.copy.display()))?;
+        let (checksum, size) = vault::Checksum::of(content)?;
+        updates.push(json!({
+            "name": update.name,
+            "version": update.version,
+            "checksum": checksum,
+            "size": size,
+            "written": update.written,
+        }));
+    }
+    let change = json!({
+        "transition": request.transition,
+        "files": names,
+        "values": request.values,
+        "comment": request.comment,
+        "updates": updates,
+    });
+    let copies: Vec<PathBuf> = request.updates.into_iter().map(|u| u.copy).collect();
+    client.transition_with_content(&change, &copies)?;
+
+    // The vault is right by now, so trouble with local copies is not a failure.
+    let mut problems = Vec::new();
+    for name in &names {
+        if let Err(e) = refresh(client, settings, name) {
+            problems.push(format!("{name}: {e:#}"));
+        }
+    }
+    Ok(json!({ "problems": problems }))
 }
 
 /// Gets the latest version of everything, not the versions once recorded, because this is for

@@ -322,6 +322,37 @@ impl Client {
         Ok(files)
     }
 
+    /// Moves files and stores new content for some of them, all in one step or not at all. The
+    /// contents follow `change` in the order of its "updates".
+    pub fn transition_with_content(
+        &self,
+        change: &Value,
+        contents: &[PathBuf],
+    ) -> Result<Vec<FileInfo>> {
+        let mut line = serde_json::to_vec(change)?;
+        line.push(b'\n');
+        let mut size = 0;
+        let mut body: Box<dyn Read> = Box::new(io::Cursor::new(line));
+        for path in contents {
+            let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+            size += file.metadata()?.len();
+            body = Box::new(body.chain(file));
+        }
+        let reply = self
+            .agent
+            .post(self.url("/transition-with-content"))
+            .config()
+            .timeout_per_read(Some(self.patience.for_upload(size)))
+            .build()
+            .header("Authorization", self.auth())
+            .header("Content-Type", "application/octet-stream")
+            .send(SendBody::from_reader(&mut body));
+        let reply = self
+            .check_change(reply)?
+            .context("the server can't store what is written at release")?;
+        parse(reply).context(UNSURE)
+    }
+
     /// Runs an action that needs nothing but the file's name.
     pub fn act<T: DeserializeOwned + Trusted>(&self, name: &str, action: &str) -> Result<T> {
         self.post(name, action, SendBody::none(), self.patience.silence)
