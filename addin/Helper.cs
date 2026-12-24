@@ -133,6 +133,20 @@ namespace PdmLite
             return files;
         }
 
+        /// <summary>Every folder of the vault, also the empty ones. None from a server that can't say: the files name theirs.</summary>
+        public List<string> Folders()
+        {
+            List<string> folders = new List<string>();
+            string request = new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "method", "GET" }, { "path", "/folders" } });
+            try
+            {
+                IEnumerable values = Ask(request, "api") as IEnumerable;
+                if (values != null) foreach (object value in values) folders.Add(Convert.ToString(value));
+            }
+            catch (VaultException ex) { if (ex.SignedOut) throw; }
+            return folders;
+        }
+
         object Ask(string input, string command, params string[] arguments)
         {
             StringBuilder line = new StringBuilder(command);

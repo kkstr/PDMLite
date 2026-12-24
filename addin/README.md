@@ -78,7 +78,7 @@ The panel lists the open file and everything it uses:
   marked as failed and is only tried again when an administrator says so. The icon by the clock says how many wait, and
   PDM Admin lists them under Jobs, with why one failed.
 - | --- |
-| Open from vault | Finds a file and gets the latest version of it and everything it uses |
+| Open from vault | Shows the vault's folders. Double-click goes into one, **Up** or Backspace goes back, and a search looks through the whole vault. Opening a file gets the latest version of it and everything it uses |
 | Check out | Reserves the open file and makes it editable |
 | Check in | Saves the file, reads its properties and references, and stores a new version. A new file is added |
 | Undo check-out | Lets go of the file. If you changed it, your copy stays and you are told what to do |

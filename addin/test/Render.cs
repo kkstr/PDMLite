@@ -295,6 +295,7 @@ namespace PdmLite.Test
             })));
             next = "open-from-vault";
             dialogs.PickFile(helper);
+            Browse(dialogs, helper, tail);
             next = "settings";
             dialogs.EditSettings(helper);
             next = "message";
@@ -357,6 +358,61 @@ namespace PdmLite.Test
                     Pump(300);
                     Save(host, "panel-" + page.Replace(' ', '-').ToLowerInvariant() + tail);
                 }
+        }
+
+        /// <summary>Goes through the folders of Open from vault the way a person does.</summary>
+        static void Browse(Dialogs dialogs, Helper helper, string tail)
+        {
+            Func<PdmForm, DialogResult> usual = dialogs.ShowForm;
+            dialogs.ShowForm = delegate(PdmForm form)
+            {
+                form.Prepare(Ui.Forced ?? 1, Away);
+                form.Show();
+                Pump(1500);
+                ListView list = form.Controls.OfType<ListView>().First();
+                List<Control> parts = form.Controls.OfType<TableLayoutPanel>().First().Controls.Cast<Control>().ToList();
+                TextBox text = parts.OfType<TextBox>().First();
+                Button up = parts.OfType<Button>().First(b => b.Text == "&Up"), search = parts.OfType<Button>().First(b => b.Text != "&Up");
+                Button open = form.Controls.OfType<FlowLayoutPanel>().First().Controls.OfType<Button>().First(b => b.Text == "Open");
+                Action<string, string> rows = delegate(string step, string wanted)
+                {
+                    string got = string.Join("|", list.Items.Cast<ListViewItem>().Select(i => i.Text));
+                    if (got == wanted) return;
+                    _failures++;
+                    Console.WriteLine("FAIL open-from-vault{0}: {1} shows {2}, not {3}", tail, step, got, wanted);
+                };
+                Action<string> enter = delegate(string name)
+                {
+                    foreach (ListViewItem item in list.Items) item.Selected = item.Text == name;
+                    open.PerformClick();
+                    Pump(50);
+                };
+                rows("the vault", "Projects|Templates|Plan.pdf");
+                enter("Projects");
+                rows("Projects", "Bracket|Empty|Workbench");
+                Save(form, "open-from-vault-in-folder" + tail);
+                Room(form, "open-from-vault-in-folder" + tail);
+                enter("Empty");
+                rows("an empty folder", "");
+                up.PerformClick();
+                if (list.SelectedItems.Count != 1 || list.SelectedItems[0].Text != "Empty") { _failures++; Console.WriteLine("FAIL going up selects where one came from"); }
+                enter("Bracket");
+                rows("Bracket", "Bracket left.SLDPRT|Bracket right.SLDPRT");
+                text.Text = "bracket";
+                search.PerformClick();
+                rows("a search", "Bracket left.SLDPRT");
+                Save(form, "open-from-vault-found" + tail);
+                Room(form, "open-from-vault-found" + tail);
+                text.Text = "";
+                rows("the folder after a search", "Bracket left.SLDPRT|Bracket right.SLDPRT");
+                enter("Bracket right.SLDPRT");
+                DialogResult result = form.DialogResult;
+                form.Hide();
+                return result;
+            };
+            string picked = dialogs.PickFile(helper);
+            dialogs.ShowForm = usual;
+            if (picked != "Bracket right.SLDPRT") { _failures++; Console.WriteLine("FAIL open-from-vault{0}: opened {1}", tail, picked); }
         }
 
         /// <summary>Nothing docked in the panel may lie over something else, such as a page over the row of page names.</summary>

@@ -30,6 +30,7 @@ namespace PdmLite
             {
                 switch (kind)
                 {
+                    case "folder": Folder(g); break;
                     case "part": Cube(g, 1.5f, 1.5f, 12, Color.FromArgb(150, 165, 180)); break;
                     case "assembly":
                         Cube(g, 5.5f, 0.5f, 8.5f, Color.FromArgb(235, 190, 70));
