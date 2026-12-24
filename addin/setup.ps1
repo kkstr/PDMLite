@@ -14,6 +14,7 @@ $target = if ($TestTarget) { $TestTarget } else { Join-Path $env:ProgramFiles 'P
 $dll = Join-Path $target 'PdmLite.dll'
 $explorer = Join-Path $target 'pdm-explorer.exe'
 $tray = Join-Path $target 'PdmLite.Admin.exe'
+$shortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'PDM Admin.lnk'
 $addinKey = "HKLM:\SOFTWARE\SolidWorks\Addins\$guid"
 $net = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319'
 $regasm = Join-Path $net 'RegAsm.exe'
@@ -48,6 +49,7 @@ function Remove-Addin {
     if (-not $TestTarget) {
         if (Test-Path $dll) { & $regasm $dll /unregister /nologo /silent }
         if (Test-Path $addinKey) { Remove-Item $addinKey -Recurse }
+        if (Test-Path $shortcut) { Remove-Item $shortcut }
     }
     if (Test-Path $target) { Remove-Item $target -Recurse }
 }
@@ -132,6 +134,14 @@ New-Item $addinKey -Force | Out-Null
 New-ItemProperty $addinKey -Name '(default)' -Value 1 -PropertyType DWord | Out-Null   # 1: load at startup
 New-ItemProperty $addinKey -Name 'Title' -Value 'PDMLite' | Out-Null
 New-ItemProperty $addinKey -Name 'Description' -Value 'Check-in, check-out and release in the PDMLite vault' | Out-Null
+
+# The way back to it after Exit.
+$link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+$link.TargetPath = $tray
+$link.Arguments = '--open'
+$link.WorkingDirectory = $target
+$link.Description = 'The PDMLite icon by the clock, and the administration of the vault'
+$link.Save()
 
 Start-AsUser $explorer
 Start-AsUser $tray
