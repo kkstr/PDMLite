@@ -72,7 +72,7 @@ static class FakeHelper
                 answer = new { signed_out = false, held = new[] { "Bracket left.SLDPRT", "Workbench frame.SLDASM" } };
                 break;
             case "settings":
-                answer = new { server = "http://vault.example:7300", folder = @"C:\PDMLite vault" };
+                answer = new { server = "http://vault.example:7300", folder = @"C:\PDMLite vault", add_new_files = true };
                 break;
         }
         Console.Write(json.Serialize(new { ok = answer }));

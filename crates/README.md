@@ -131,6 +131,7 @@ no more than once a minute.
 | `GET /files/NAME/versions/N/content` | Downloads a version. A download that ends early must be thrown away |
 | `GET /files/NAME/versions/N/references`, `.../where-used` | What it was built from, and what was built from it |
 | `POST /files/NAME/add`, `.../check-in` | Uploads a version, as described below |
+| `POST /files/NAME/add-dropped` | Adds a file put into the vault folder: `{"checksum": "...", "folder": "Projects"}`, a line break and the bytes. A SOLIDWORKS file is marked `"unread"` |
 | `POST /files/NAME/check-out`, `.../undo-check-out?force=true` | Takes or lets go of a file |
 | `POST /files/NAME/delete`, `.../recover` | Hides a file or brings it back |
 | `GET /files/NAME/versions/N/card`, `GET /files/NAME/revisions` | Data card of a version, and every release |

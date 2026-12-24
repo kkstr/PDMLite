@@ -342,3 +342,46 @@ T8. k's drawing templates KS-Drawing-A3/A2/A1 now show CheckedDate and ApprovedD
 45. Replaces the fixed 10 minutes of 42: POST /jobs/ID/renew (empty body, right as for take) gives the user and computer that hold a running job another
     10 minutes from now, and answers the job. It isn't another attempt. 409 for anyone else and once the lease has ended. A program doing a long job
     should renew about every 3 minutes.
+
+## New files dropped in from File Explorer
+
+k, 2026-12-24: "files that are put in the vault from file explore should be automatically uploaded and checked in to the
+vault". The rules below are Claude's.
+
+X1. pdm-explorer adds a new file (one the vault doesn't know) that appears anywhere in the vault folder, in the vault
+    folder it lies in, and leaves it checked in and read-only. Version comment "Added from File Explorer". Subfolders too.
+X2. Only what appears after this is first switched on. What already lies there then is remembered and left alone until it
+    is checked in by hand.
+X3. Only a finished file: size and time the same for 10 seconds, and no program has it open for writing. Never hidden or
+    system files, or ~$*, *.tmp, *.temp, *.crdownload, *.part, *.partial, *.bak, *.swp, Thumbs.db, desktop.ini.
+X4. A file that SOLIDWORKS made or has open (a ~$ file beside it at any time since it appeared) is left to the add-in.
+X5. SOLIDWORKS files are added too, marked as unread. Such a file can't be checked, approved or released until it has
+    been checked in once from SOLIDWORKS. The panel and card show "Open it in SOLIDWORKS and check it in once".
+X6. A name the vault already has, anywhere, also a former or deleted one: not uploaded, not renamed, left as it is, and k
+    is told which file has the name.
+X7. Signed out, server away or no Edit right: it waits and is tried again; told once. Never lose or change the local
+    file: only the read-only attribute, and only after the server confirmed the same checksum. If the file changed during
+    the upload, it isn't made read-only and the difference is told.
+X8. More than 100 files or 1 GB at once: asked first, once, by the program by the clock.
+X9. The program by the clock tells the result in one notification, problems by name. Its Settings get "Add new files in
+    the vault folder to the vault by themselves", ticked at first.
+X10. A file that replaces a checked-out one stays checked out. One that replaces a checked-in one is handled as before.
+
+### As built in `auto-add`
+46. X5: "unread": true (left out when false) on a file, a version and a card. POST /files/{name}/add-dropped takes one line
+    {"checksum": "...", "folder": "..."}, a line break and the bytes; a route of its own so that an older server, which
+    wouldn't mark the file, refuses. Needs the edit right. Only parts, assemblies and drawings are marked. The helper's
+    setting is "add_new_files" (setup takes it, settings answers it).
+47. X5: only a check-in that states references clears the mark, so `pdm check-in` without --uses keeps it. The references
+    of an unread version are still an empty list, and programs have to look at "unread". Renaming or deleting a part can't
+    see that an unread assembly uses it.
+48. X2: a remembered file is known by its place and by its size and time written, so it stays remembered when renamed or
+    moved. Switching off forgets all of it, so switching on again leaves alone what is there then.
+49. X3: empty files, .tmp* (PDMLite's own downloads) and hidden folders are left too. Nothing is added until no new file
+    has appeared for 10 seconds. X4's ~$ rule is for parts, assemblies and drawings.
+50. X8, X9: beside the settings file, pdm-explorer writes NAME.tell.json {"text"} and NAME.ask.json {"id", "text",
+    "files"}; the program by the clock removes the first once shown and answers the second in NAME.answer.json
+    {"id", "yes"}. Cancel leaves those files out for good.
+51. X6, X7: a file at the place the vault has that name, or a read-only copy, is a copy of the vault's file and nothing is
+    said. An upload that got no answer is looked up and, if not stored, sent again after 30 seconds; a refused one after 5
+    minutes, or when the file changes.

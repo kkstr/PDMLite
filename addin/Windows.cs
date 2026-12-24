@@ -299,6 +299,7 @@ namespace PdmLite
 
         public void EditSettings(Helper helper)
         {
+            bool addNew = true;
             string server = "http://127.0.0.1:7300";
             string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "PDMLite");
                         try
@@ -306,6 +307,7 @@ namespace PdmLite
                 Answer current = helper.Run("settings");
                 server = current.Text("server");
                 folder = current.Text("folder");
+                addNew = !current.Has("add_new_files") || current.Is("add_new_files");
             }
             catch (VaultException) { } // Not set up yet, so offer the defaults.
 
@@ -333,6 +335,8 @@ namespace PdmLite
                 add("Vault &folder on this computer, shown in File Explorer", place);
                 CheckBox sameVault = new ThemedCheckBox(form.Theme, "The folder already &holds this vault's files, so use it as it is") { AutoSize = true };
                 add(null, sameVault);
+                CheckBox addFiles = new ThemedCheckBox(form.Theme, "Add new files in the vault folder to the vault by &themselves") { AutoSize = true, Checked = addNew };
+                add(null, addFiles);
                 {
                     Label note = new Label { Text = "You sign in from the PDMLite icon by the clock. A new server address signs you out.", AutoSize = true, ForeColor = form.Theme.Faint };
                     notes.Add(note);
@@ -355,7 +359,7 @@ namespace PdmLite
                 {
                     Size most = new Size(Math.Max(200, form.ClientSize.Width - form.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth), 0);
                     foreach (Label label in notes) label.MaximumSize = most;
-                    byKey.MaximumSize = sameVault.MaximumSize = most;
+                    byKey.MaximumSize = sameVault.MaximumSize = addFiles.MaximumSize = most;
                 };
                 form.Sizes.Add(delegate { wrap(); });
                 // A scroll bar only when the screen is too low for all of it.
@@ -387,6 +391,7 @@ namespace PdmLite
                     {
                         Dictionary<string, object> request = new Dictionary<string, object>();
                         request["same_vault"] = sameVault.Checked;
+                        request["add_new_files"] = addFiles.Checked;
                         request["server"] = address.Text.Trim();
                         request["folder"] = place.Text.Trim();
                         if (byKey.Checked) request["key"] = key.Text.Trim();
