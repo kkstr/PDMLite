@@ -30,6 +30,14 @@ async fn main() -> Result<()> {
         eprintln!("could not remove old temporary files: {e}");
     }
     drop(vault);
+    let root = cli.vault.clone();
+    tokio::spawn(async move {
+        loop {
+            let root = root.clone();
+            let _ = tokio::task::spawn_blocking(move || clean_overwritten(&root)).await;
+            tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+        }
+    });
     let listener = TcpListener::bind(cli.listen)
         .await
         .with_context(|| format!("listening on {}", cli.listen))?;
@@ -42,6 +50,16 @@ async fn main() -> Result<()> {
         .with_graceful_shutdown(stop_requested())
         .await?;
     Ok(())
+}
+
+/// Removes content that check-ins replaced more than a day ago, which leaves a backup that is being
+/// made the time to copy it. Also housekeeping.
+fn clean_overwritten(root: &std::path::Path) {
+    let removed = vault::Vault::open(root)
+        .and_then(|vault| vault.clean_overwritten(Duration::from_secs(24 * 60 * 60)));
+    if let Err(e) = removed {
+        eprintln!("could not remove content that was replaced: {e}");
+    }
 }
 
 /// Ctrl+C, or a stop from the Linux service manager. Requests in progress are finished first.

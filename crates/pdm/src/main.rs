@@ -57,6 +57,10 @@ enum Command {
     /// Store an edited file as the next version and let go of it
     Checkin {
         file: PathBuf,
+        /// Replace the latest version instead of adding one. Refused if anything rests on it, such
+        /// as a release or an assembly that uses it
+        #[arg(long)]
+        replace: bool,
         #[command(flatten)]
         details: Details,
     },
@@ -333,9 +337,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let version = vault.add(&actor()?, file_name(&file)?, open(&file)?, &details)?;
             finish_check_in(&file, &version)?;
         }
-        Command::Checkin { file, details } => {
+        Command::Checkin {
+            file,
+            replace,
+            details,
+        } => {
             let details = check_in_details(&vault, &file, details)?;
-            let version = vault.check_in(&actor()?, file_name(&file)?, open(&file)?, &details)?;
+            let (actor, name) = (actor()?, file_name(&file)?);
+            let version = if replace {
+                let latest = vault.file(name)?.latest_version;
+                vault.overwrite(&actor, name, latest, open(&file)?, &details)?
+            } else {
+                vault.check_in(&actor, name, open(&file)?, &details)?
+            };
             finish_check_in(&file, &version)?;
         }
         Command::Checkout { name, to } => {
@@ -514,6 +528,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     "v{}  {}  {} on {}  {} bytes  {}",
                     v.number, v.at, v.user, v.computer, v.size, v.comment
                 );
+                for o in &v.overwritten {
+                    println!(
+                        "    replaced {}  {} on {}  {} bytes  {}",
+                        o.at, o.user, o.computer, o.size, o.comment
+                    );
+                }
             }
         }
         Command::Uses { name, version } => {
@@ -720,7 +740,7 @@ fn check_in_details(vault: &Vault, file: &Path, details: Details) -> Result<Chec
         if reference.version.is_none() && beside.try_exists()? {
             let Some(version) = working::matching_version(vault, &reference.name, &beside)? else {
                 bail!(
-                    "{} has changes that are not in the vault. Check it in first, or give the \
+                    "{} holds something that is not in the vault. Check it in or get it again first, or give the \
                      version that was used, as \"{}:VERSION\"",
                     beside.display(),
                     reference.name

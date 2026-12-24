@@ -499,7 +499,7 @@ namespace PdmLite
             if (_card.Items.Count == 0) _card.Items.Add(new ListViewItem(new[] { "Nothing filled in", "" }) { ForeColor = _theme.Faint });
             foreach (Answer version in details.List("versions"))
                 _history.Items.Add(new ListViewItem(new[] { version.Text("number"), Local(version.Text("at")), version.Text("user"),
-                    version.Text("comment").Replace("\r", "").Replace('\n', ' ') }));
+                    (version.Text("comment").Replace("\r", "").Replace('\n', ' ') + Replaced(version)).Trim() }));
             foreach (Answer use in details.List("where_used"))
                 _uses.Items.Add(new ListViewItem(new[] { use.Text("name"), use.Text("version"), use.Text("quantity") })
                     { ImageKey = _icons.For(FileStatus.KindOf(use.Text("name")), "") });
@@ -509,6 +509,14 @@ namespace PdmLite
                     Local(export.Text("at")) }) { Tag = export });
             if (_exports.Items.Count == 0) _exports.Items.Add(new ListViewItem(new[] { "Nothing made from this file", "", "", "" }) { ForeColor = _theme.Faint });
             foreach (ListView list in new[] { _card, _history, _uses, _exports }) Ui.FitColumns(list, _scale);
+        }
+
+        /// <summary>Which content a version took the place of, or an empty text.</summary>
+        static string Replaced(Answer version)
+        {
+            List<Answer> before = version.List("overwritten");
+            if (before.Count == 0) return "";
+            return " (replaced " + (before.Count == 1 ? "the one" : before.Count + " others, the last") + " from " + Local(before[0].Text("at")) + " by " + before[0].Text("user") + ")";
         }
 
         Answer ChosenExport()

@@ -157,11 +157,13 @@ async function showFile(name, wanted) {
   button.onclick = () => download(version + "/content", file.name, button);
   const used = (list, empty) => table(["Name", "Version", "Quantity"],
     list.map((item) => row(fileLink(item.name, item.version), fixed("v" + item.version), fixed(String(item.quantity)))), empty);
+  const replaced = ({ overwritten: before = [] }) => before.length === 0 ? "" : "(replaced "
+    + (before.length === 1 ? "the one" : before.length + " others, the last") + ` from ${time(before[0].at)} by ${before[0].user})`;
   const history = versions.map((item) => {
     const release = revisions.find((revision) => revision.version === item.number);
     const line = row(fixed(link("v" + item.number, "file", file.name, item.number)),
       fixed(release ? "rev " + release.revision : ""), fixed(time(item.at)), `${item.user} on ${item.computer}`,
-      fixed(size(item.size)), item.comment);
+      fixed(size(item.size)), [item.comment, replaced(item)].filter(Boolean).join(" "));
     if (item.number === number) line.className = "current";
     return line;
   });

@@ -39,6 +39,8 @@ const ROUTES: &[(&str, &str, Needs)] = &[
     ("POST", "/files/{name}/add", R(Edit)),
     ("POST", "/files/{name}/check-out", R(Edit)),
     ("POST", "/files/{name}/check-in", R(Edit)),
+    ("GET", "/files/{name}/overwrite", R(View)),
+    ("POST", "/files/{name}/overwrite", R(Edit)),
     ("POST", "/files/{name}/add-dropped", R(Edit)),
     ("POST", "/files/{name}/undo-check-out", R(Edit)),
     ("POST", "/files/{name}/delete", R(Delete)),

@@ -65,7 +65,7 @@ The add-in works like the one from SOLIDWORKS PDM. The same actions are in three
 
 The panel lists the open file and everything it uses:
 
-- **Version** shows yours and the latest, so `2/3` means there is a newer one, and `edited/3` that yours has changes.
+- **Version** shows yours and the latest, so `2/3` means there is a newer one, `edited/3` that yours has changes, and `3 old/3` that version 3 was replaced since you got it.
 - A pencil means checked out by you, a red padlock by someone else, a blue padlock that it is waiting to be approved or released, a green tick released, and a plus not in the vault yet.
 - Select one or more files, then use a button or right-click. With nothing selected, the open file is used.
 - Below the list are the data card, history, where used and exports of the selected file. Double-click an export to
@@ -85,6 +85,10 @@ The panel lists the open file and everything it uses:
 | Change state | Offers the changes the [workflow](../docs/spec.md#workflow-and-revisions) allows, by its own names, such as Check, Approve, Release or Send back. One that asks for values, such as initials and a date, shows them beside the files, which all move together or not at all |
 
 - **Keep checked out** in the check-in window stores a version and lets you carry on.
+- **Replace the latest version** in the check-in window stores the file in place of its latest version, so that small
+  corrections don't pile up. What that version held can't be fetched again. It isn't possible once the version was checked,
+  approved or released, or once an assembly or drawing in the vault uses it, and the window says so. With several files, the
+  list shows which are replaced and which get a new version.
 - **Get latest version** also works on files that are open. SOLIDWORKS reloads them. If it has changes in them that aren't
   saved, such as edits to a file you never checked out, you are asked first, because reloading throws them away. **Check out**
   does the same when there is a newer version. To keep the edits, cancel and save a copy under another name.
@@ -102,8 +106,8 @@ The panel lists the open file and everything it uses:
 - The data card is filled from the file's properties with the same names, such as `Description` and `Material`. A
   configuration's own value wins, and Material falls back to the material applied to the part.
 - At check-in the add-in writes `Revision` and `Part Number` into the file, for use in title blocks. A new part or
-  assembly only gets its number when it is added, so the add-in then checks it in a second time, with the comment
-  "Part number added". The number is in version 2, and version 1 stays without it. If that second step fails, you are
+  assembly only gets its number when it is added, so the add-in then checks it in a second time, in place of
+  version 1. An older server gets a version 2 instead, with the comment "Part number added". If that second step fails, you are
   told that version 1 is stored and whether the file is left checked out.
 - If the network goes quiet for a minute, the action gives up, so that SOLIDWORKS doesn't hang. After a check-in or
   another change it then says that it may have been stored: refresh and look before trying again.

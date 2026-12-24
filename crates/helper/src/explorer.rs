@@ -29,7 +29,7 @@ use cloud_filter::utility::WriteAt;
 use serde::{Deserialize, Serialize};
 use vault::{Actor, Checksum, FileInfo, State, StateKind, Version};
 use windows_registry::LOCAL_MACHINE;
-use working::Source;
+use working::{Source, Standing};
 
 use crate::client::Client;
 use crate::dropped::{Adder, Listing};
@@ -102,7 +102,7 @@ impl Provider {
         let (checksum, size) = Checksum::of(&mut content)?;
         ensure!(
             checksum == identity.checksum && size == request.file_size(),
-            "{} arrived damaged",
+            "{} arrived damaged, or was replaced in the vault just now. Try again in a minute",
             identity.name
         );
         content.rewind()?;
@@ -433,7 +433,14 @@ fn mend(path: &Path, versions: &[Version]) -> Result<()> {
     let as_listed = identity.is_some_and(|i| {
         versions
             .iter()
-            .any(|v| (v.number, v.checksum, v.size) == (i.version, i.checksum, size))
+            .filter(|v| v.number == i.version)
+            // Also as it was before it was replaced: there is nothing in the file to lose.
+            .any(|v| {
+                (v.checksum, v.size) == (i.checksum, size)
+                    || v.overwritten
+                        .iter()
+                        .any(|o| (o.checksum, o.size) == (i.checksum, size))
+            })
     });
     ensure!(
         empty && as_listed,
@@ -449,9 +456,11 @@ pub(crate) fn ordinary(path: &Path) -> bool {
     matches!(state, Ok(Ok(None)))
 }
 
-/// Which version a local file is, if Windows keeps track of it. Reads no content, so it is quick.
-pub fn tracked_version(path: &Path) -> Option<u32> {
-    Some(local(path).ok()?.identity?.version)
+/// What a local file holds, if Windows keeps track of it. Reads no content, so it is quick: the
+/// number of the version it came from and what that held, which may have been replaced since.
+pub fn tracked(path: &Path) -> Option<(u32, Checksum)> {
+    let identity = local(path).ok()?.identity?;
+    Some((identity.version, identity.checksum))
 }
 
 /// Whether a file is only listed, with its content still on the server.
@@ -461,7 +470,8 @@ pub fn is_online_only(path: &Path) -> bool {
 
 /// Everything about a file that decides what the folder shows.
 struct Known {
-    latest: u32,
+    /// The number of the latest version, and what it held, which a check-in can replace.
+    latest: (u32, Option<Checksum>),
     versions: Vec<Version>,
 }
 
@@ -829,9 +839,9 @@ impl Folder {
     }
 
     fn sync_file(&mut self, file: &FileInfo, here: Vec<PathBuf>, me: &Actor) -> Result<()> {
-        if self.known.get(&file.uid).map(|known| known.latest) != Some(file.latest_version) {
+        let latest = (file.latest_version, file.latest_checksum);
+        if self.known.get(&file.uid).map(|known| known.latest) != Some(latest) {
             let versions = self.client.history(&file.name)?;
-            let latest = file.latest_version;
             self.known
                 .insert(file.uid.clone(), Known { latest, versions });
         }
@@ -861,7 +871,7 @@ impl Folder {
             }
             // It was moved or renamed in the vault, or put here before it had a folder there.
             (None, Some(old)) => {
-                if held || !protected(&old) || self.version_of(&old, file)?.is_none() {
+                if held || !protected(&old) || self.version_of(&old, file)? == Standing::Changed {
                     old
                 } else {
                     self.make_folders(&folder)?;
@@ -895,7 +905,7 @@ impl Folder {
             if now
                 .identity
                 .as_ref()
-                .is_none_or(|i| i.version != latest.number)
+                .is_none_or(|i| (i.version, i.checksum) != (latest.number, latest.checksum))
             {
                 // Refused by Windows if the file has changes, whatever was found above.
                 open_details(&path, WRITE_DAC)?.update(
@@ -914,23 +924,24 @@ impl Folder {
         }
         let mut version = self.version_of(&path, file)?;
         // Left writable, such as when the answer to a check-in was lost.
-        if let Some(found) = &version
+        if version != Standing::Changed
             && !here_checked_out
             && !now.online_only
             && !protected(&path)
             && self.still_so(file)?
         {
-            self.protect(&path, found)?;
+            self.protect(&path, file)?;
         }
-        if let Some(found) = &version
+        if let Standing::Version(number) = version
+            && let Some(found) = self.known[&file.uid].versions.iter().find(|v| v.number == number).cloned()
             && !here_checked_out
             && now.identity.is_none()
             && !now.online_only
             && protected(&path)
             // Shows it as up to date in Explorer, and lets its space be freed later.
-            && !self.adopt(&path, &file.name, found)?
+            && !self.adopt(&path, &file.name, &found)?
         {
-            version = None;
+            version = Standing::Changed;
         }
         match now.pin {
             PinState::Pinned if now.online_only => {
@@ -939,7 +950,8 @@ impl Folder {
             PinState::Unpinned
                 if !now.online_only
                     && !here_checked_out
-                    && version.is_some()
+                    // Not for what was replaced, which couldn't be downloaded again.
+                    && matches!(version, Standing::Version(_))
                     && protected(&path) =>
             {
                 let options = UpdateOptions::default().update_if_in_sync().dehydrate();
@@ -947,7 +959,7 @@ impl Folder {
             }
             _ => {}
         }
-        self.show(&path, status(file, held, version.map(|v| v.number)))
+        self.show(&path, status(file, held, version))
     }
 
     /// Whether a file is checked out, or not, as it was when the list was fetched. Asked before its
@@ -961,12 +973,13 @@ impl Folder {
         Ok(now.is_some_and(|now| now.uid == file.uid && who(&now) == who(file)))
     }
 
-    /// Makes a file read-only that is exactly this version. One that is in use, or was just written,
+    /// Makes a file read-only if the vault has, or had, exactly this. One that is in use, or was just written,
     /// is looked at again next time.
-    fn protect(&mut self, path: &Path, version: &Version) -> Result<()> {
+    fn protect(&mut self, path: &Path, file: &FileInfo) -> Result<()> {
         let seen = |about: fs::Metadata| Ok::<_, io::Error>((about.len(), about.modified()?));
         let before = seen(fs::metadata(path)?)?;
-        if working::checksum(path)? != version.checksum {
+        let versions = &self.known[&file.uid].versions;
+        if Standing::of(&working::checksum(path)?, versions) == Standing::Changed {
             self.sums.remove(path);
             return Ok(());
         }
@@ -980,13 +993,13 @@ impl Folder {
         Ok(())
     }
 
-    /// Which version a local file is. `None` means it has changes that aren't in the vault.
-    fn version_of(&mut self, path: &Path, file: &FileInfo) -> Result<Option<Version>> {
+    /// Which version a local file is.
+    fn version_of(&mut self, path: &Path, file: &FileInfo) -> Result<Standing> {
         let versions = &self.known[&file.uid].versions;
         if let Some(identity) = local(path)?.identity {
             let known = versions.iter().find(|v| v.number == identity.version);
-            if known.is_some_and(|v| v.checksum == identity.checksum) {
-                return Ok(known.cloned());
+            if let Some(known) = known.filter(|v| v.checksum == identity.checksum) {
+                return Ok(Standing::Version(known.number));
             }
         }
         let about = fs::metadata(path)?;
@@ -999,7 +1012,7 @@ impl Folder {
                 checksum
             }
         };
-        Ok(versions.iter().find(|v| v.checksum == checksum).cloned())
+        Ok(Standing::of(&checksum, versions))
     }
 
     /// Lets Windows keep track of a file that was put here by the helper or by hand. `false` means
@@ -1251,7 +1264,7 @@ fn list(folder: &Path, name: &str, version: &Version, writable: bool) -> Result<
     Ok(())
 }
 
-fn status(file: &FileInfo, held: bool, local: Option<u32>) -> Vec<ItemProperty> {
+fn status(file: &FileInfo, held: bool, local: Standing) -> Vec<ItemProperty> {
     let item = |id, value: String, icon| ItemProperty {
         id,
         value,
@@ -1279,8 +1292,15 @@ fn status(file: &FileInfo, held: bool, local: Option<u32>) -> Vec<ItemProperty> 
         None => {}
     }
     match local {
-        None => all.push(item(3, "Has changes that aren't in the vault".into(), 278)),
-        Some(number) if number != file.latest_version => all.push(item(
+        Standing::Replaced(number) if !held => all.push(item(
+            3,
+            format!("Version {number} as it was before it was replaced"),
+            79,
+        )),
+        Standing::Replaced(_) | Standing::Changed => {
+            all.push(item(3, "Has changes that aren't in the vault".into(), 278));
+        }
+        Standing::Version(number) if number != file.latest_version => all.push(item(
             3,
             format!(
                 "Version {number}, and the latest is {}",
@@ -1288,7 +1308,7 @@ fn status(file: &FileInfo, held: bool, local: Option<u32>) -> Vec<ItemProperty> 
             ),
             79,
         )),
-        Some(_) => {}
+        Standing::Version(_) => {}
     }
     all
 }

@@ -16,10 +16,10 @@ use serde_json::{Value, json};
 use vault::{
     ActionKind, FileInfo, Job, JobState, Move, Relocation, State, StateKind, Update, Version,
 };
-use working::Source;
+use working::{Source, Standing};
 
 use pdm_helper::api::{self, Refused};
-use pdm_helper::client::{Client, UploadHeader, unsure};
+use pdm_helper::client::{Client, TOO_OLD_TO_REPLACE, UploadHeader, unsure};
 use pdm_helper::settings::{self, Clearing, Settings};
 
 #[derive(Parser)]
@@ -83,6 +83,11 @@ enum Command {
     PrepareRelocation,
     /// Rename and move, with those changed copies, given as JSON on standard input
     Relocate,
+    /// Like check-in, but replaces the latest version. "version" says which that is. A command of its
+    /// own, because an older pdm-helper would not notice another field and add a version.
+    Overwrite,
+    /// Whether a check-in may replace the latest version. A list of paths on standard input.
+    Overwritable,
     /// Change the state of files. {transition, files, values?, comment?, latest?} on standard input.
     Transition,
     /// Fresh copies of the files about to be released. {files} on standard input.
@@ -260,6 +265,8 @@ struct CheckInRequest {
     /// This is the second version of a file added from there a moment ago.
     #[serde(default)]
     just_added: bool,
+    /// The version to replace. Only for "overwrite", which needs it.
+    version: Option<u32>,
     /// {configuration: {variable: value}}, as SOLIDWORKS has them.
     configurations: Option<Value>,
     active_configuration: Option<String>,
@@ -353,7 +360,16 @@ fn run(cli: Cli) -> Result<Value> {
             }
             check_out(&client, &file)
         }
-        Command::CheckIn => check_in(&client, &settings, &from_input()?),
+        Command::CheckIn => {
+            let request: CheckInRequest = from_input()?;
+            // Better refused than taken for one that adds a version.
+            if request.version.is_some() {
+                bail!("a check-in adds a version; replacing one is asked for with \"overwrite\"");
+            }
+            check_in(&client, &settings, &request)
+        }
+        Command::Overwrite => overwrite(&client, &settings, &from_input()?),
+        Command::Overwritable => overwritable(&client, &from_input::<Vec<PathBuf>>()?),
         Command::UndoCheckOut { file } => {
             in_its_place(&client, &settings, &file)?;
             undo_check_out(&client, &file)
@@ -777,9 +793,12 @@ fn belongs(
     #[cfg(windows)]
     if pdm_helper::explorer::is_online_only(path) {
         let size = fs::metadata(path)?.len();
-        return Ok(client.history(&file.name)?.iter().any(|v| v.size == size));
+        let versions = client.history(&file.name)?;
+        return Ok(versions
+            .iter()
+            .any(|v| v.size == size || v.overwritten.iter().any(|o| o.size == size)));
     }
-    Ok(working::matching_version(client, &file.name, path)?.is_some())
+    Ok(working::standing(client, &file.name, path)? != Standing::Changed)
 }
 
 fn input() -> Result<String> {
@@ -827,7 +846,8 @@ fn status(client: &Client, settings: &Settings, path: &Path) -> Result<Value> {
     let Some(file) = client.file(name)? else {
         return Ok(json!({ "in_vault": false, "working_revision": 0 }));
     };
-    let local = working::matching_version(client, name, path)?.map(|version| version.number);
+    let held_here = held_here(client, &file)?;
+    let (local, replaced) = numbered(working::standing(client, name, path)?, held_here);
     // The revision the content on screen belongs to, or will get when it is released.
     let working_revision = match (file.state_kind, file.next_revision, file.revision) {
         (StateKind::Released | StateKind::Obsolete, _, revision) => revision.unwrap_or(0),
@@ -838,9 +858,11 @@ fn status(client: &Client, settings: &Settings, path: &Path) -> Result<Value> {
     };
     Ok(json!({
         "in_vault": true,
-        "held_here": held_here(client, &file)?,
+        "held_here": held_here,
         // Which version the local file is. Null means it has changes that aren't in the vault.
         "local_version": local,
+        // Whether that version holds something else now, so that the local file is an old copy.
+        "replaced": replaced,
         "working_revision": working_revision,
         "card": client.card(name, file.latest_version)?,
         // Where the vault's copy belongs, if that is not this one.
@@ -911,10 +933,10 @@ fn overview(client: &Client, settings: &Settings, paths: &[PathBuf]) -> Result<V
             rows.push(json!({ "in_vault": false, "missing": missing }));
             continue;
         };
-        let local = if missing {
-            None
+        let (local, replaced) = if missing {
+            (None, false)
         } else {
-            local_version(client, &file.name, path)?
+            numbered(local_copy(client, file, path)?, mine(file, &me))
         };
         let transitions = if !workflow || file.checkout.is_some() || file.deleted {
             None
@@ -932,6 +954,7 @@ fn overview(client: &Client, settings: &Settings, paths: &[PathBuf]) -> Result<V
             "missing": missing,
             "held_here": mine(file, &me),
             "local_version": local,
+            "replaced": replaced,
             "expected": elsewhere(settings, file, path),
             "file": file,
         }));
@@ -939,12 +962,40 @@ fn overview(client: &Client, settings: &Settings, paths: &[PathBuf]) -> Result<V
     Ok(json!(rows))
 }
 
-fn local_version(client: &Client, name: &str, path: &Path) -> Result<Option<u32>> {
-    #[cfg(windows)]
-    if let Some(version) = pdm_helper::explorer::tracked_version(path) {
-        return Ok(Some(version));
+/// Which version a local file is, and whether that version holds something else now. No version
+/// means that it has changes that aren't in the vault. That is also said of a file that is checked
+/// out here and holds what was replaced, because the vault couldn't give that back.
+fn numbered(copy: Standing, held_here: bool) -> (Option<u32>, bool) {
+    match copy {
+        Standing::Version(number) => (Some(number), false),
+        Standing::Replaced(number) if !held_here => (Some(number), true),
+        Standing::Replaced(_) | Standing::Changed => (None, false),
     }
-    Ok(working::matching_version(client, name, path)?.map(|version| version.number))
+}
+
+fn local_copy(client: &Client, file: &FileInfo, path: &Path) -> Result<Standing> {
+    // Known without reading the file, which would also download one that is only listed.
+    #[cfg(windows)]
+    if let Some((number, checksum)) = pdm_helper::explorer::tracked(path) {
+        // The usual case, for which hundreds of files need no request each. A server that doesn't
+        // say what the latest version holds can't replace versions either.
+        if file
+            .latest_checksum
+            .is_none_or(|latest| (number, checksum) == (file.latest_version, latest))
+        {
+            return Ok(Standing::Version(number));
+        }
+        let copy = Standing::of(&checksum, &client.history(&file.name)?);
+        if copy != Standing::Changed {
+            return Ok(copy);
+        }
+    }
+    working::standing(client, &file.name, path)
+}
+
+/// Whether a local file holds what the latest version holds now.
+fn is_latest(client: &Client, file: &FileInfo, path: &Path) -> Result<bool> {
+    Ok(local_copy(client, file, path)? == Standing::Version(file.latest_version))
 }
 
 fn details(client: &Client, name: &str) -> Result<Value> {
@@ -1014,14 +1065,63 @@ fn change_check_out(client: &Client, name: &str, action: &str) -> Result<()> {
     }
 }
 
+/// For each path, the latest version of that file and why a check-in can't replace it, if it can't.
+/// A file that isn't in the vault has neither.
+fn overwritable(client: &Client, paths: &[PathBuf]) -> Result<Value> {
+    let mut rows = Vec::new();
+    for path in paths {
+        let name = file_name(path)?;
+        rows.push(match client.file(name)? {
+            None => json!({ "version": null, "reason": null }),
+            Some(file) => match client.overwritable(&file.name)? {
+                None => json!({ "version": file.latest_version, "reason": TOO_OLD_TO_REPLACE }),
+                Some(it) => json!({ "version": it.version, "reason": it.reason }),
+            },
+        });
+    }
+    Ok(json!(rows))
+}
+
+/// A check-in that replaces the latest version instead of adding one.
+fn overwrite(client: &Client, settings: &Settings, request: &CheckInRequest) -> Result<Value> {
+    let name = file_name(&request.file)?;
+    let version = request.version.context("say which version to replace")?;
+    if client.file(name)?.is_none() {
+        bail!("{name} is not in the vault, so there is no version of it to replace");
+    }
+    // Asked first, because an older server would hang up on the upload without a word.
+    let answer = client.overwritable(name)?.context(TOO_OLD_TO_REPLACE)?;
+    if let Some(reason) = answer.reason {
+        bail!(
+            "version {} of {name} can't be replaced, because {reason}. Check it in as a new version",
+            answer.version
+        );
+    }
+    store(client, settings, request, Some(version))
+}
+
 fn check_in(client: &Client, settings: &Settings, request: &CheckInRequest) -> Result<Value> {
+    store(client, settings, request, None)
+}
+
+/// Stores a file as the next version, or in place of one that is given.
+fn store(
+    client: &Client,
+    settings: &Settings,
+    request: &CheckInRequest,
+    replaces: Option<u32>,
+) -> Result<Value> {
     let name = file_name(&request.file)?;
     let is_new = client.file(name)?.is_none();
     // A new file may come from anywhere.
     if !is_new && !request.just_added {
         in_its_place(client, settings, &request.file)?;
     }
-    let action = if is_new { "add" } else { "check-in" };
+    let action = match replaces {
+        Some(_) => "overwrite",
+        None if is_new => "add",
+        None => "check-in",
+    };
 
     let mut references = Vec::new();
     let mut problems = Vec::new();
@@ -1032,18 +1132,29 @@ fn check_in(client: &Client, settings: &Settings, request: &CheckInRequest) -> R
             problems.push(format!("{used_name} is not in the vault"));
         } else if !used.file.try_exists()? {
             problems.push(format!("{} is missing", used.file.display()));
-        } else if let Some(version) = working::matching_version(client, used_name, &used.file)? {
+        } else {
+            let version = match working::standing(client, used_name, &used.file)? {
+                Standing::Version(number) => number,
+                Standing::Replaced(number) => {
+                    problems.push(format!(
+                        "{used_name} is an old copy: version {number} was replaced since. Get the latest version"
+                    ));
+                    continue;
+                }
+                Standing::Changed => {
+                    problems.push(format!("{used_name} has changes that are not checked in"));
+                    continue;
+                }
+            };
             let mut reference = json!({
                 "name": used_name,
-                "version": version.number,
+                "version": version,
                 "quantity": used.quantity,
             });
             if let Some(configuration) = &used.configuration {
                 reference["configuration"] = json!(configuration);
             }
             references.push(reference);
-        } else {
-            problems.push(format!("{used_name} has changes that are not checked in"));
         }
     }
     if !problems.is_empty() {
@@ -1058,6 +1169,7 @@ fn check_in(client: &Client, settings: &Settings, request: &CheckInRequest) -> R
         card: &request.card,
         configurations: request.configurations.as_ref(),
         active_configuration: request.active_configuration.as_deref(),
+        version: replaces,
     };
     let version = client.upload(name, action, &header, &request.file)?;
     // Stored safely by now, so trouble with anything else is not a failure.
@@ -1091,7 +1203,10 @@ fn transition(client: &Client, settings: &Settings, request: TransitionRequest) 
         // One that isn't on this computer can't differ from what is looked at.
         if request.latest
             && path.try_exists()?
-            && local_version(client, name, path)? != Some(latest(client, name)?.number)
+            && let file = client
+                .file(name)?
+                .with_context(|| format!("{name} is not in the vault"))?
+            && !is_latest(client, &file, path)?
         {
             bail!("this copy of {name} is not the latest version in the vault");
         }
@@ -1126,7 +1241,7 @@ fn prepare_release(
             .with_context(|| format!("{name} is not in the vault"))?;
         let version = latest(client, name)?;
         // What is looked at is what gets approved.
-        if path.try_exists()? && local_version(client, name, path)? != Some(version.number) {
+        if path.try_exists()? && !is_latest(client, &file, path)? {
             bail!("this copy of {name} is not the latest version in the vault");
         }
         let folder = staging.path().join(place.to_string());
@@ -1490,7 +1605,7 @@ fn prepare_relocation(
                 "{} is checked out by {} on {}",
                 file.name, held.user, held.computer
             ));
-        } else if path.try_exists()? && local_version(client, &file.name, &path)?.is_none() {
+        } else if path.try_exists()? && local_copy(client, file, &path)? == Standing::Changed {
             problems.push(format!(
                 "{} has changes that are not in the vault",
                 file.name

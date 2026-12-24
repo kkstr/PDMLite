@@ -74,6 +74,7 @@ fn upload(client: &Client, megabytes: usize) -> anyhow::Result<Version> {
     let header = UploadHeader {
         configurations: None,
         active_configuration: None,
+        version: None,
         checksum: "0".repeat(64),
         comment: "",
         references: Vec::new(),
