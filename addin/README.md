@@ -46,7 +46,8 @@ asks for a password: when you are signed out, it offers to open the same sign-in
 with administrator rights on the PC, can still read the files that stay on it, and copy them.
 
 **PDM Admin** is in the same icon's menu, for administrators: users, groups, variables, workflow and history. Closing or
-minimising its window puts it away; **Exit** in the icon's menu ends the program.
+minimising its window puts it away; **Exit** in the icon's menu ends the program. **PDM Admin** in the Start menu brings it
+back: administrators get the window, others the vault folder, or the sign-in window when signed out.
 
 **Pick an empty vault folder, or the one this PC already used with the same vault.** A folder is refused if it holds files
 that the vault doesn't have at those places with that content, unless they are checked out to this PC. The message names

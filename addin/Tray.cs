@@ -77,11 +77,16 @@ namespace PdmLite
                 {
                     if (what == "exit") Leave();
                     else if (what == "sign-in-by-itself") { if (_ownAccord.May(DateTime.UtcNow)) SignIn(); }
-                    else if (what == "sign-in" || !_session.SignedIn) SignIn();
+                    else if (what == "sign-in") SignIn();
                     // Starting it for the first time only asks for a sign-in that is missing.
-                    else if (what == "start") return;
-                    else if (_session.Admin) Administer();
-                    else OpenVault();
+                    else if (what == "start") { if (!_session.SignedIn) SignIn(); }
+                    // From the Start menu, or a second start. Who is signed in may not be known yet.
+                    else Look(delegate
+                    {
+                        if (!_session.SignedIn) SignIn();
+                        else if (_session.Admin) Administer();
+                        else OpenVault();
+                    });
                 });
             });
         }
@@ -298,7 +303,8 @@ namespace PdmLite
                     string name = ask.Key;
                     ThreadPool.RegisterWaitForSingleObject(ask.Value, delegate { tray.Asked(name); }, null, -1, false);
                 }
-                if (what != "background") tray.Asked(what.StartsWith("sign-in") ? what : "start");
+                // --open is the Start menu's: the window also when the program wasn't running.
+                if (what != "background") tray.Asked(what.StartsWith("sign-in") ? what : what == "open" ? "show" : "start");
                 Application.Run(tray);
                 return 0;
             }
