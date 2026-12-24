@@ -481,7 +481,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 );
             }
         }
-        Command::Uses { name, version } => print_used(vault.references(&name, version)?),
+        Command::Uses { name, version } => {
+            print_used(vault.references(&name, version)?);
+            if vault.card(&name, version)?.unread {
+                println!("{UNREAD}");
+            }
+        }
         Command::WhereUsed { name, version } => print_used(vault.where_used(&name, version)?),
         Command::Log => {
             for entry in vault.log(0)? {
@@ -745,6 +750,9 @@ fn print_card(card: &Card, variables: &[Variable]) {
         card.part_number.as_deref().unwrap_or_default(),
     );
     line("State", &card.state_name);
+    if card.unread {
+        println!("{UNREAD}");
+    }
     line(
         "Revision",
         &released.map_or(String::new(), |r| r.revision.to_string()),
@@ -758,6 +766,10 @@ fn print_card(card: &Card, variables: &[Variable]) {
         }
     }
 }
+
+/// Said where an empty list of references would look like there are none.
+const UNREAD: &str =
+    "Not read: added from File Explorer. Open it in SOLIDWORKS and check it in once";
 
 fn print_used(used: Vec<UsedVersion>) {
     for u in used {

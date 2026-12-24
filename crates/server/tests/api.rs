@@ -843,3 +843,50 @@ fn a_job_is_taken_done_and_fetched_over_the_network() {
     let (status, content) = s.send(&s.key, "GET", &path, b"");
     assert_eq!((status, content.as_slice()), (200, &b"solid"[..]));
 }
+
+#[test]
+fn a_file_put_in_from_file_explorer_is_marked_as_unread() {
+    let server = start();
+    let content = b"dropped";
+    let header = json!({"checksum": sum(content), "folder": "Projects"});
+    let (status, version) = server.json(
+        "POST",
+        "/files/A.SLDPRT/add-dropped",
+        &upload(header, content),
+    );
+    assert_eq!(status, 200, "{version}");
+    assert_eq!(version["unread"], true);
+    for path in ["/files/A.SLDPRT", "/files/A.SLDPRT/versions/1/card"] {
+        assert_eq!(server.json("GET", path, b"").1["unread"], true, "{path}");
+    }
+
+    let header = json!({"checksum": sum(content), "folder": "Other"});
+    let (status, said) = server.json(
+        "POST",
+        "/files/a.sldprt/add-dropped",
+        &upload(header, content),
+    );
+    assert_eq!(status, 409);
+    assert!(said["error"].as_str().unwrap().contains("in Projects"));
+
+    let (_, usable) = server.json("GET", "/files/A.SLDPRT/transitions", b"");
+    let listed = usable
+        .as_array()
+        .or(usable["transitions"].as_array())
+        .unwrap();
+    let check = listed.iter().find(|t| t["key"] == "check").unwrap();
+    let body = json!({"transition": check["id"], "values": signed("Checked")}).to_string();
+    let (status, said) = server.json("POST", "/files/A.SLDPRT/transition", body.as_bytes());
+    assert_eq!(status, 409, "{said}");
+    assert!(said["error"].as_str().unwrap().contains("check it in once"));
+
+    // A half upload stores nothing.
+    let header = json!({"checksum": sum(content)});
+    let (status, _) = server.json(
+        "POST",
+        "/files/B.SLDPRT/add-dropped",
+        &upload(header, b"drop"),
+    );
+    assert_ne!(status, 200);
+    assert_eq!(server.json("GET", "/files/B.SLDPRT", b"").0, 404);
+}

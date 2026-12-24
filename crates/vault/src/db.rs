@@ -40,6 +40,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema_12.sql"),
     include_str!("schema_13.sql"),
     include_str!("schema_14.sql"),
+    include_str!("schema_15.sql"),
 ];
 
 /// The migration after which the owner of older vaults becomes a user.
@@ -203,7 +204,8 @@ impl Db {
 pub(crate) struct Tx<'a>(Transaction<'a>, Option<i64>);
 
 const VERSION: &str =
-    "v.id, v.number, v.checksum, v.size, v.comment, v.created_at, v.user, v.computer";
+    "v.id, v.number, v.checksum, v.size, v.comment, v.created_at, v.user, v.computer,
+    EXISTS (SELECT 1 FROM unread_versions u WHERE u.version_id = v.id)";
 
 const FILES: &str = "
     SELECT f.uid, f.name, (SELECT max(number) FROM versions WHERE file_id = f.id),
@@ -212,7 +214,10 @@ const FILES: &str = "
            f.part_number, f.folder,
            (SELECT group_concat(n.name, '/') FROM former_names n
             WHERE n.file_id = f.id AND n.name_key <> f.name_key),
-           s.name, s.kind
+           s.name, s.kind,
+           EXISTS (SELECT 1 FROM versions v JOIN unread_versions u ON u.version_id = v.id
+            WHERE v.file_id = f.id
+                AND v.number = (SELECT max(number) FROM versions WHERE file_id = f.id))
     FROM files f JOIN states s ON s.key = f.state
     LEFT JOIN checkouts c ON c.file_id = f.id";
 
@@ -487,6 +492,33 @@ impl Tx<'_> {
             ],
         )?;
         Ok(self.0.last_insert_rowid())
+    }
+
+    /// Records that nobody has read the properties and references of this version.
+    pub fn mark_unread(&self, version: i64) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO unread_versions (version_id) VALUES (?1)",
+            [version],
+        )?;
+        Ok(())
+    }
+
+    /// A version made of another one without reading it is as unread as that one.
+    pub fn carry_unread(&self, from: i64, to: i64) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO unread_versions (version_id)
+             SELECT ?2 FROM unread_versions WHERE version_id = ?1",
+            [from, to],
+        )?;
+        Ok(())
+    }
+
+    pub fn is_unread(&self, version: i64) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS (SELECT 1 FROM unread_versions WHERE version_id = ?1)",
+            [version],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn insert_written_from(&self, version: i64, from: i64) -> Result<()> {
@@ -922,6 +954,7 @@ fn file_info(row: &Row, workflow: &Workflow) -> rusqlite::Result<FileInfo> {
         latest_version: row.get(2)?,
         deleted: row.get(3)?,
         state: crate::workflow::nearest(workflow, &state_key, state_kind),
+        unread: row.get(15)?,
         next_revision: Some(crate::workflow::next_revision(
             workflow, &state_key, revision,
         )),
@@ -960,6 +993,7 @@ fn version(row: &Row) -> rusqlite::Result<(i64, Version)> {
             at: row.get(5)?,
             user: row.get(6)?,
             computer: row.get(7)?,
+            unread: row.get(8)?,
         },
     ))
 }

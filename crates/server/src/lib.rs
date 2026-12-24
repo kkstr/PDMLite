@@ -131,6 +131,7 @@ fn table(guessing: Arc<Mutex<Guessing>>) -> Vec<Route> {
         post("/files/{name}/add", edit, add),
         post("/files/{name}/check-out", edit, check_out),
         post("/files/{name}/check-in", edit, check_in),
+        post("/files/{name}/add-dropped", edit, add_dropped),
         post("/files/{name}/undo-check-out", edit, undo_check_out),
         post("/files/{name}/delete", remove, delete_file),
         post("/files/{name}/recover", remove, recover),
@@ -264,6 +265,7 @@ impl From<Error> for Failure {
             | Error::NotAllowed { .. }
             | Error::NotReady { .. }
             | Error::EverReleased(_)
+            | Error::Unread(_)
             | Error::HandMadeKey(_)
             | Error::StillUsed { .. }
             | Error::MixedVersions { .. }
@@ -867,6 +869,30 @@ async fn add(
 ) -> Reply<Version> {
     upload(root, body, move |vault, content, details: UploadHeader| {
         vault.add(&actor, &name, content, &details.into())
+    })
+    .await
+}
+
+/// The first line of a file put into the vault folder in File Explorer.
+#[derive(Deserialize)]
+struct DroppedHeader {
+    checksum: Checksum,
+    /// The vault folder it lies in. Empty is the top one.
+    #[serde(default)]
+    folder: String,
+}
+
+/// A route of its own, so that a program that asks for this can tell a server that would add the
+/// file without marking it: that one has no such route.
+async fn add_dropped(
+    Caller(actor): Caller,
+    State(root): State<Root>,
+    Path(name): Path<String>,
+    body: Body,
+) -> Reply<Version> {
+    upload(root, body, move |vault, content, details: DroppedHeader| {
+        let expected = Some(&details.checksum);
+        vault.add_dropped(&actor, &name, &details.folder, content, expected)
     })
     .await
 }

@@ -133,6 +133,10 @@ async function download(path, name, button) {
   }
 }
 
+// An empty list of references must not look as if there are none.
+const unread = "Added from File Explorer, so its properties and references haven't been read. "
+  + "Open it in SOLIDWORKS and check it in once.";
+
 async function showFile(name, wanted) {
   const file = await load(filePath(name));
   const number = Number(wanted) || file.latest_version;
@@ -172,12 +176,13 @@ async function showFile(name, wanted) {
     el("h1", {}, file.name),
     el("p", {}, file.deleted ? "Deleted" : stateText(file), file.checkout ? ", checked out by " : null,
       file.checkout ? heldBy(file) : null),
+    card.unread ? el("p", {}, unread) : null,
     el("p", {}, button, number === file.latest_version ? null
       : el("span", { className: "quiet" }, `  Older version. The latest is v${file.latest_version}.`)),
     el("div", { className: "columns" },
       el("section", {}, el("h2", {}, `Data card, v${number}`), el("table", { className: "card" }, el("tbody", {},
         ...cardRows.map(([field, value]) => el("tr", {}, el("th", { scope: "row" }, field), el("td", {}, String(value ?? ""))))))),
-      el("section", {}, el("h2", {}, `v${number} uses`), used(uses, "Nothing recorded."),
+      el("section", {}, el("h2", {}, `v${number} uses`), used(uses, card.unread ? "Not read." : "Nothing recorded."),
         el("h2", {}, `Where v${number} is used`), used(usedBy, "Nothing uses this version."))),
     el("h2", {}, "History"),
     table(["Version", "Revision", "When", "Who", "Size", "Comment"], history),
