@@ -292,10 +292,7 @@ namespace PdmLite
         object WriteApproval(Step step, Answer file, Dictionary<string, object> values, List<Answer> variables)
         {
             string name = file.Text("name"), copy = file.Text("copy"), kind = FileStatus.KindOf(name);
-            List<string> missing = CadFile.StoredPaths(_sw, copy).Where(used => !File.Exists(used)).Select(used => Path.GetFileName(used)).ToList();
-            // Saving without them could damage it.
-            if (missing.Count > 0)
-                throw new VaultException(name + " uses files that aren't on this computer: " + string.Join(", ", missing) + ". Get the latest version first.");
+            RequireHere(name, CadFile.StoredPaths(_sw, copy));
 
             Dictionary<string, string> written = new Dictionary<string, string>(), properties = new Dictionary<string, string>();
             foreach (string property in Names.Approval)
@@ -321,26 +318,46 @@ namespace PdmLite
                 properties[Names.ProjectPath] = written["Project Path"] = file.Text("folder");
             }
 
-            int type = (int)(kind == "part" ? swDocumentTypes_e.swDocPART : kind == "assembly" ? swDocumentTypes_e.swDocASSEMBLY : swDocumentTypes_e.swDocDRAWING);
-            _sw.DocumentVisible(false, type);
-            IModelDoc2 doc = null;
-            try
+            WithHidden(_sw, OpenDocument, copy, delegate(IModelDoc2 doc)
             {
-                IModelDoc2 opened = OpenDocument(copy);
-                // Another file of that name is the user's, and stays open.
-                if (!string.Equals(opened.GetPathName(), copy, StringComparison.OrdinalIgnoreCase))
-                    throw new VaultException("SOLIDWORKS opened another file called " + name + " instead of the vault's copy. Close it first.");
-                doc = opened;
+                RequireHere(name, CadFile.InVirtual(_sw, copy));
                 CadFile open = new CadFile(_sw, doc);
                 foreach (KeyValuePair<string, string> property in properties) open.WriteForFile(property.Key, property.Value);
                 open.Save();
+                return true;
+            });
+            return new { name = name, version = file.Number("version"), copy = copy, written = written };
+        }
+
+        /// <summary>Saving a file without what it uses could damage it.</summary>
+        static void RequireHere(string name, IEnumerable<string> uses)
+        {
+            List<string> missing = uses.Where(used => !File.Exists(used)).Select(used => Path.GetFileName(used)).ToList();
+            if (missing.Count > 0)
+                throw new VaultException(name + " uses files that aren't on this computer: " + string.Join(", ", missing) + ". Get the latest version first.");
+        }
+
+        /// <summary>Opens one of PDMLite's own copies without showing it, and closes it again.</summary>
+        internal static T WithHidden<T>(ISldWorks sw, Func<string, IModelDoc2> open, string copy, Func<IModelDoc2, T> work)
+        {
+            string kind = FileStatus.KindOf(copy);
+            int type = (int)(kind == "part" ? swDocumentTypes_e.swDocPART : kind == "assembly" ? swDocumentTypes_e.swDocASSEMBLY : swDocumentTypes_e.swDocDRAWING);
+            sw.DocumentVisible(false, type);
+            IModelDoc2 doc = null;
+            try
+            {
+                IModelDoc2 opened = open(copy);
+                // Another file of that name is the user's, and stays open.
+                if (!string.Equals(opened.GetPathName(), copy, StringComparison.OrdinalIgnoreCase))
+                    throw new VaultException("SOLIDWORKS opened another file called " + Path.GetFileName(copy) + " instead of the vault's copy. Close it first.");
+                doc = opened;
+                return work(doc);
             }
             finally
             {
-                if (doc != null) _sw.CloseDoc(doc.GetTitle());
-                _sw.DocumentVisible(true, type);
+                if (doc != null) sw.CloseDoc(doc.GetTitle());
+                sw.DocumentVisible(true, type);
             }
-            return new { name = name, version = file.Number("version"), copy = copy, written = written };
         }
 
         /// <summary>Returns something the user should know, or null.</summary>

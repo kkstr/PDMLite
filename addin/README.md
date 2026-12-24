@@ -111,7 +111,12 @@ The panel lists the open file and everything it uses:
   told that version 1 is stored and whether the file is left checked out.
 - If the network goes quiet for a minute, the action gives up, so that SOLIDWORKS doesn't hang. After a check-in or
   another change it then says that it may have been stored: refresh and look before trying again.
-- Toolbox parts count as parts the assembly uses, so they have to be in the vault too.
+- Toolbox parts count as parts the assembly uses, so they have to be in the vault too. **Checking in an assembly changes a
+  new part wherever it lies**, also in the Toolbox folder: it gets a number and becomes read-only.
+- A virtual component is stored inside its assembly, and is no file in the vault. The files used by a virtual
+  subassembly are, and are offered at check-in like the others.
+- If a part is missing on this computer, at any level, SOLIDWORKS leaves it out of the mass. The weight then stays as it was, and you
+  are told which parts to get.
 - Folders are the same here and in the vault, empty ones too: one made here is added, and one made in PDM Admin appears.
   Deleting or renaming an empty folder does the same in the vault. A folder that holds files of the vault can't be renamed,
   moved or deleted: use **Rename or move** on the files. Hidden folders and temporary ones are never sent.
@@ -185,6 +190,8 @@ the parts an assembly uses. Shift+F10 on a selected file goes straight to that l
   - `-Suite basic` is the everyday round. `-Suite edges` is `test/Edges.cs`: the unusual cases, with the real windows opened
     off the screen and answered by a program. It walks a part, an assembly and a drawing through every step of the workflow,
     and tries odd names, property types, configurations, two computers, an unreachable server and more.
+    `test/Nested.cs` adds assemblies in assemblies, virtual, mirrored and Toolbox parts, and files outside the vault folder:
+    `-Suite nested` runs those alone.
   - Any other word runs the cases whose name has it, such as `-Suite "get latest"`. Commas separate several.
   - A window that SOLIDWORKS or PDMLite leaves open is reported and closed, so a run doesn't hang.
   - After finding a bug, add a case for it first and see it fail.

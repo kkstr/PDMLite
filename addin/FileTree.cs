@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using SolidWorks.Interop.sldworks;
 
 namespace PdmLite
@@ -64,11 +65,21 @@ namespace PdmLite
         List<string> Uses(string path)
         {
             if (_sw == null || !VaultActions.IsCadFile(path) || !File.Exists(path)) return new List<string>();
+            // A component that was just put in, or a view, isn't in the saved file yet.
+            IModelDoc2 doc = _sw.GetOpenDocumentByName(path) as IModelDoc2;
+            if (doc is IAssemblyDoc && doc.GetSaveFlag()) return CadFile.InMemory(doc);
+            if (doc is IDrawingDoc && doc.GetSaveFlag()) return Saved(path).Union(CadFile.InMemory(doc), StringComparer.OrdinalIgnoreCase).ToList();
+            return Saved(path);
+        }
+
+        List<string> Saved(string path)
+        {
             DateTime saved = File.GetLastWriteTimeUtc(path);
             KeyValuePair<DateTime, List<string>> known;
             if (_known.TryGetValue(path, out known) && known.Key == saved) return known.Value;
             List<string> used = CadFile.Dependencies(_sw, path);
-            _known[path] = new KeyValuePair<DateTime, List<string>>(saved, used);
+            // What is in a virtual assembly is only known while it is open.
+            if (!CadFile.HasVirtualAssembly(_sw, path)) _known[path] = new KeyValuePair<DateTime, List<string>>(saved, used);
             return used;
         }
     }

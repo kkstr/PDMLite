@@ -1128,13 +1128,27 @@ fn store(
     for used in &request.references {
         let used_name = file_name(&used.file)?;
         // The version that is really used is the one on disk, which need not be the latest.
-        if client.file(used_name)?.is_none() {
+        let stored = client.file(used_name)?;
+        let in_vault = stored.is_some();
+        let other = stored
+            .filter(|file| file.name.to_lowercase() == used_name.to_lowercase())
+            .and_then(|file| elsewhere(settings, &file, &used.file));
+        if !in_vault {
             problems.push(format!("{used_name} is not in the vault"));
         } else if !used.file.try_exists()? {
             problems.push(format!("{} is missing", used.file.display()));
         } else {
             let version = match working::standing(client, used_name, &used.file)? {
                 Standing::Version(number) => number,
+                // Checking it in, or getting the latest version, would do nothing for this one.
+                _ if other.is_some() => {
+                    problems.push(format!(
+                        "{} is not the vault's copy of {used_name}, which belongs at {}. Use that one, or give this one another name",
+                        used.file.display(),
+                        other.unwrap_or_default().display()
+                    ));
+                    continue;
+                }
                 Standing::Replaced(number) => {
                     problems.push(format!(
                         "{used_name} is an old copy: version {number} was replaced since. Get the latest version"
