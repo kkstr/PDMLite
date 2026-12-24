@@ -34,15 +34,19 @@ const HIDDEN: u32 = 0x2;
 const SYSTEM: u32 = 0x4;
 const SHARE_ONLY_READING: u32 = 0x1;
 
+/// Size and time written, which a rename or a move keeps.
+type Mark = (u64, u64);
+
 /// What has to outlast the program.
 #[derive(Default, Serialize, Deserialize)]
 struct State {
-    /// The vault folder all of this is about.
+    /// The vault folder and the server all of this is about. What was to go to one vault must not
+    /// reach another, so it starts over when either differs.
     folder: PathBuf,
-    /// What is left alone, by its place in the folder in lower case.
-    left: BTreeSet<String>,
-    /// The same files by size and time written, which a rename or a move keeps.
-    marks: BTreeSet<(u64, u64)>,
+    server: String,
+    /// What is left alone, by its place in the folder in lower case, with what the file there was
+    /// like, so that it is known again where it is moved to.
+    left: BTreeMap<String, Mark>,
     /// The names the vault had when it was last heard from, in lower case.
     known: BTreeSet<String>,
     /// Uploads that were begun and not yet seen through, with the checksum of what was sent.
@@ -59,7 +63,7 @@ struct State {
 struct Question {
     id: u64,
     text: String,
-    files: BTreeSet<String>,
+    files: BTreeMap<String, Mark>,
 }
 
 #[derive(Deserialize)]
@@ -82,6 +86,12 @@ struct Found {
     written: u64,
 }
 
+impl Found {
+    fn mark(&self) -> Mark {
+        (self.size, self.written)
+    }
+}
+
 /// The files of the vault, as the last look at it found them.
 pub struct Listing<'a> {
     pub client: &'a Client,
@@ -97,6 +107,8 @@ pub struct Adder {
     seen: HashMap<String, (u64, u64, Instant)>,
     /// When a new file last appeared.
     newest: Instant,
+    /// Places that are left alone and have had no file, and since when.
+    gone: HashMap<String, Instant>,
     /// Files that didn't go, as they were then, and when they are next tried.
     refused: HashMap<String, (u64, u64, Instant)>,
     added: Vec<String>,
@@ -113,6 +125,7 @@ impl Adder {
             state: None,
             seen: HashMap::new(),
             newest: Instant::now(),
+            gone: HashMap::new(),
             refused: HashMap::new(),
             added: Vec::new(),
             problems: Vec::new(),
@@ -148,12 +161,15 @@ impl Adder {
             return Ok(Vec::new());
         }
         let found = walk(root)?;
-        let mut state = match self.state.take() {
-            Some(state) if state.folder == *root => state,
-            _ => match self.load(root) {
-                Some(state) => state,
-                None => first(root, &found),
-            },
+        let server = settings.server.trim_end_matches('/');
+        let ours = |state: &State| state.folder == *root && state.server == server;
+        let kept = self.state.take().or_else(|| self.load());
+        let mut state = match kept {
+            Some(state) if ours(&state) => state,
+            _ => {
+                self.start_over();
+                first(root, server, &found)
+            }
         };
         if let Some(vault) = &vault {
             state.known = vault
@@ -171,10 +187,86 @@ impl Adder {
         done
     }
 
-    fn load(&self, root: &Path) -> Option<State> {
+    fn load(&self) -> Option<State> {
         let text = fs::read(self.beside("added.json")).ok()?;
-        let state: State = serde_json::from_slice(&text).ok()?;
-        (state.folder == *root).then_some(state)
+        serde_json::from_slice(&text).ok()
+    }
+
+    /// Forgets what was under way, which was about another folder or another vault.
+    fn start_over(&mut self) {
+        self.seen.clear();
+        self.gone.clear();
+        self.refused.clear();
+        self.added.clear();
+        self.problems.clear();
+        self.reporting_since = None;
+        self.told_waiting = false;
+        for what in ["ask.json", "answer.json"] {
+            let _ = fs::remove_file(self.beside(what));
+        }
+    }
+
+    /// Moves what is remembered about a place along with its file, and forgets a place that has
+    /// been empty for a while. SOLIDWORKS takes a file away for a moment when it saves.
+    fn follow_left(&mut self, root: &Path, state: &mut State, files: &[Found]) {
+        let gone = self.follow(root, &mut state.left, files);
+        self.gone.retain(|key, _| gone.contains(key));
+        for key in gone {
+            let since = *self.gone.entry(key.clone()).or_insert_with(Instant::now);
+            if since.elapsed() >= self.settle {
+                state.left.remove(&key);
+                self.gone.remove(&key);
+            }
+        }
+        // What is being asked about stays held where it is moved to.
+        if let Some(question) = &mut state.asked {
+            self.follow(root, &mut question.files, files);
+        }
+    }
+
+    /// A file that left its place for one that hasn't been seen before was renamed or moved. A
+    /// copy made while it was there is a file of its own. Gives the places that are left empty.
+    fn follow(
+        &self,
+        root: &Path,
+        places: &mut BTreeMap<String, Mark>,
+        files: &[Found],
+    ) -> HashSet<String> {
+        let mut gone = HashSet::new();
+        let mut empty = Vec::new();
+        for (key, mark) in places.iter_mut() {
+            match fs::symlink_metadata(root.join(key)) {
+                // As it is now, so that it is known again after it has been worked on.
+                Ok(about) if about.is_file() => *mark = mark_of(&about),
+                _ => empty.push((key.clone(), *mark)),
+            }
+        }
+        for (key, mark) in empty {
+            let name = name_of(Path::new(&key));
+            let mut there = files.iter().filter(|f| {
+                f.mark() == mark
+                    && !places.contains_key(&f.key)
+                    && !self.seen.contains_key(&f.key)
+                    && ordinary(&f.path)
+            });
+            // Of several alike, the one with the same name, as when a whole folder is renamed.
+            let first = there.next();
+            let same_name = |f: &&Found| name_of(Path::new(&f.key)) == name;
+            let found = match first {
+                Some(f) if !same_name(&f) => there.find(same_name).or(first),
+                other => other,
+            };
+            match found {
+                Some(found) => {
+                    places.remove(&key);
+                    places.insert(found.key.clone(), mark);
+                }
+                None => {
+                    gone.insert(key);
+                }
+            }
+        }
+        gone
     }
 
     fn look(
@@ -195,6 +287,7 @@ impl Adder {
         self.seen.retain(|key, _| present.contains(key));
         self.refused.retain(|key, _| present.contains(key));
 
+        self.follow_left(&settings.folder, state, &found.files);
         // Before the files are gone through, so that the answer counts for this look.
         if vault.is_some() {
             self.answer(state)?;
@@ -202,7 +295,7 @@ impl Adder {
         let mut new = Vec::new();
         let mut clashes = Vec::new();
         for file in found.files {
-            if state.left.contains(&file.key) || state.marks.contains(&(file.size, file.written)) {
+            if state.left.contains_key(&file.key) {
                 continue;
             }
             // Vault files and their copies are placeholders or are where the vault has them.
@@ -213,7 +306,7 @@ impl Adder {
             let name = name_of(&file.path);
             if FileKind::of(&name) != FileKind::Other && found.locks.contains(&lock_of(&file.path))
             {
-                state.left.insert(file.key.clone());
+                state.left.insert(file.key.clone(), file.mark());
                 continue;
             }
             if state.known.contains(&name.to_lowercase()) {
@@ -254,7 +347,7 @@ impl Adder {
 
         let quiet = self.newest.elapsed() >= self.settle;
         let held: BTreeSet<String> = match &state.asked {
-            Some(question) => question.files.clone(),
+            Some(question) => question.files.keys().cloned().collect(),
             None => BTreeSet::new(),
         };
         let open: Vec<&Found> = new
@@ -271,7 +364,7 @@ impl Adder {
                     count(open.len(), "file"),
                     size_said(bytes)
                 ),
-                files: open.iter().map(|f| f.key.clone()).collect(),
+                files: open.iter().map(|f| (f.key.clone(), f.mark())).collect(),
             };
             save(&self.beside("ask.json"), &question)?;
             state.asked = Some(question);
@@ -282,7 +375,7 @@ impl Adder {
             let asked = state
                 .asked
                 .as_ref()
-                .is_some_and(|q| q.files.contains(&file.key));
+                .is_some_and(|q| q.files.contains_key(&file.key));
             // While there is much, nothing goes before the question about it.
             if asked || (many && !state.approved.contains(&file.key)) || !quiet {
                 waiting |= !asked;
@@ -397,9 +490,9 @@ impl Adder {
         match answer {
             Some(answer) if answer.id == question.id => {
                 if answer.yes {
-                    state.approved.extend(question.files.iter().cloned());
+                    state.approved.extend(question.files.keys().cloned());
                 } else {
-                    state.left.extend(question.files.iter().cloned());
+                    state.left.extend(question.files.clone());
                 }
                 state.asked = None;
                 let _ = fs::remove_file(&path);
@@ -528,14 +621,14 @@ impl Adder {
 }
 
 /// What lies in the folder when this is switched on is left alone.
-fn first(root: &Path, found: &Walked) -> State {
+fn first(root: &Path, server: &str, found: &Walked) -> State {
     let mut state = State {
         folder: root.to_owned(),
+        server: server.to_owned(),
         ..State::default()
     };
     for file in found.files.iter().filter(|f| ordinary(&f.path)) {
-        state.left.insert(file.key.clone());
-        state.marks.insert((file.size, file.written));
+        state.left.insert(file.key.clone(), file.mark());
     }
     state
 }
@@ -572,13 +665,12 @@ fn walk(root: &Path) -> Result<Walked> {
             if about.is_dir() {
                 folders.push(path);
             } else if about.is_file() && !passing(&name) {
-                let written = about.modified().ok();
-                let written = written.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+                let (size, written) = mark_of(&about);
                 let key = path.strip_prefix(root)?.to_string_lossy().to_lowercase();
                 walked.files.push(Found {
                     key,
-                    size: about.len(),
-                    written: written.map_or(0, |at| at.as_nanos() as u64),
+                    size,
+                    written,
                     path,
                 });
             }
@@ -586,6 +678,12 @@ fn walk(root: &Path) -> Result<Walked> {
     }
     walked.files.sort_by(|a, b| a.key.cmp(&b.key));
     Ok(walked)
+}
+
+fn mark_of(about: &fs::Metadata) -> Mark {
+    let written = about.modified().ok();
+    let written = written.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+    (about.len(), written.map_or(0, |at| at.as_nanos() as u64))
 }
 
 /// Names of files that come and go, or are Windows' own. `name` is in lower case.

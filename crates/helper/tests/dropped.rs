@@ -441,9 +441,14 @@ fn much_at_once_is_asked_about_first() {
     assert!(text.starts_with("101 files"), "{text}");
     s.a_while();
     assert!(!s.in_vault("no0.txt"));
+    // Renamed while the question is open, and after it: still the same file, and still left.
+    fs::rename(s.path("no/no1.txt"), s.path("no/renamed1.txt")).unwrap();
+    s.a_while();
     answer(false);
+    fs::rename(s.path("no/no2.txt"), s.path("renamed2.txt")).unwrap();
     s.a_while();
     assert!(!s.in_vault("no0.txt") && question().is_none());
+    assert!(!s.in_vault("renamed1.txt") && !s.in_vault("renamed2.txt"));
 
     many("yes");
     s.wait("the next question", || question().is_some());
@@ -476,4 +481,90 @@ fn switched_off_nothing_is_added_and_what_came_meanwhile_is_left() {
     s.put("after.txt", b"after");
     s.wait_added("after.txt", b"after");
     assert!(!s.in_vault("while off.txt"));
+}
+
+#[test]
+fn another_server_gets_nothing_that_was_meant_for_the_first() {
+    let s = Setup::new("first-server");
+    let other = Setup::new("second-server");
+    let read = |dir: &Path| -> Value {
+        serde_json::from_slice(&fs::read(dir.join("helper.json")).unwrap()).unwrap()
+    };
+    s.start();
+    s.away(true);
+    s.put("for the first.txt", b"waiting");
+    s.wait_said("will be added to the vault later");
+
+    let mut settings = read(&s.dir);
+    for field in ["server", "key"] {
+        settings[field] = read(&other.dir)[field].clone();
+    }
+    settings.as_object_mut().unwrap().remove("sealed");
+    s.stop();
+    fs::write(s.dir.join("helper.json"), settings.to_string()).unwrap();
+    s.start();
+    s.wait("starting over", || {
+        let state = fs::read_to_string(s.dir.join("helper.added.json")).unwrap_or_default();
+        state.contains(settings["server"].as_str().unwrap())
+    });
+    s.put("for the second.txt", b"new");
+    s.wait("adding to the second", || {
+        other.in_vault("for the second.txt")
+    });
+    assert!(!other.in_vault("for the first.txt"));
+
+    // What was written before the server was kept counts as another one's.
+    s.stop();
+    let path = s.dir.join("helper.added.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    state.as_object_mut().unwrap().remove("server");
+    fs::write(&path, state.to_string()).unwrap();
+    s.put("meanwhile.txt", b"meanwhile");
+    s.start();
+    s.a_while();
+    assert!(!other.in_vault("meanwhile.txt"));
+}
+
+#[test]
+fn a_place_is_forgotten_once_its_file_is_gone_but_not_while_it_is_replaced() {
+    let s = Setup::new("forget");
+    s.put("saved.txt", b"was here");
+    s.put("deleted.txt", b"was here as well");
+    s.start();
+
+    // As a program does that saves by taking the file away and writing it again.
+    fs::remove_file(s.path("saved.txt")).unwrap();
+    s.put("saved.txt", b"saved again");
+    fs::remove_file(s.path("deleted.txt")).unwrap();
+    s.a_while();
+    assert!(!s.in_vault("saved.txt"));
+    s.put("deleted.txt", b"a new file in the old place");
+    s.wait_added("deleted.txt", b"a new file in the old place");
+    assert!(!s.in_vault("saved.txt"));
+}
+
+#[test]
+fn a_copy_of_a_left_file_is_added_and_the_file_itself_is_not_when_moved() {
+    let s = Setup::new("copy");
+    s.put("old.txt", b"was here");
+    s.start();
+    s.put("~$open.SLDPRT", b"lock");
+    s.put("open.SLDPRT", b"being worked on");
+    s.a_while();
+    fs::remove_file(s.path("~$open.SLDPRT")).unwrap();
+
+    // Copying keeps the size and the time written.
+    fs::create_dir_all(s.path("Copies")).unwrap();
+    fs::copy(s.path("old.txt"), s.path("Copies/copy.txt")).unwrap();
+    s.wait_added("Copies/copy.txt", b"was here");
+    assert!(!s.in_vault("old.txt"));
+
+    // Moved, what SOLIDWORKS had and what was there are still left, also with a folder.
+    fs::create_dir_all(s.path("Moved")).unwrap();
+    fs::rename(s.path("open.SLDPRT"), s.path("Moved/open.SLDPRT")).unwrap();
+    fs::rename(s.path("old.txt"), s.path("Moved/older.txt")).unwrap();
+    s.a_while();
+    fs::rename(s.path("Moved"), s.path("Moved again")).unwrap();
+    s.a_while();
+    assert!(!s.in_vault("open.SLDPRT") && !s.in_vault("older.txt"));
 }
