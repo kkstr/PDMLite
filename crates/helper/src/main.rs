@@ -768,6 +768,8 @@ fn in_its_place(client: &Client, settings: &Settings, path: &Path) -> Result<()>
 /// One row for each path, in the same order.
 fn overview(client: &Client, settings: &Settings, paths: &[PathBuf]) -> Result<Value> {
     let me = client.me()?;
+    // An older server's files look the same, so the add-in has to be told which it is dealing with.
+    let workflow = api::knows_users(&client.request("GET", "/me", None)?.1);
     // One request for all, because an assembly can use hundreds of files.
     let files: HashMap<String, FileInfo> = client
         .files()?
@@ -794,7 +796,7 @@ fn overview(client: &Client, settings: &Settings, paths: &[PathBuf]) -> Result<V
         } else {
             local_version(client, &file.name, path)?
         };
-        let transitions = if file.checkout.is_some() || file.deleted {
+        let transitions = if !workflow || file.checkout.is_some() || file.deleted {
             None
         } else if let Some(known) = ways.get(&file.state_key) {
             known.clone()
@@ -805,6 +807,7 @@ fn overview(client: &Client, settings: &Settings, paths: &[PathBuf]) -> Result<V
         };
         rows.push(json!({
             "transitions": transitions,
+            "workflow": workflow,
             "in_vault": true,
             "missing": missing,
             "held_here": mine(file, &me),

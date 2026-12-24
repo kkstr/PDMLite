@@ -66,7 +66,7 @@ fn allowed(method: &str, path: &str) -> bool {
 }
 
 /// Whether the server says that it knows about users and groups.
-fn knows_users(me: &Value) -> bool {
+pub fn knows_users(me: &Value) -> bool {
     me.get("api")
         .and_then(Value::as_u64)
         .is_some_and(|api| api >= 2)

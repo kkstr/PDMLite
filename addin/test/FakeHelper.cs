@@ -34,7 +34,7 @@ static class FakeHelper
                     int i = kind;
                     rows.Add(kind == 4 ? (object)new { in_vault = false } : new
                     {
-                        in_vault = true, missing = false, held_here = kind == 0, local_version = kind == 2 ? 1 : 3,
+                        in_vault = true, workflow = true, missing = false, held_here = kind == 0, local_version = kind == 2 ? 1 : 3,
                         file = File(name, kind == 3 ? "released" : "in_work", 3, "Projects/Bracket", "P-0000" + (i + 1),
                             kind == 0 ? mine : kind == 1 ? other : null),
                     });
