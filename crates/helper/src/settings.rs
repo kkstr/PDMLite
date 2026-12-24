@@ -21,6 +21,8 @@ pub struct Settings {
     pub keep: bool,
     /// Whether signing out turns unchanged copies back into files that are only listed.
     pub clear_copies: bool,
+    /// Whether a new file in the vault folder is added to the vault by itself.
+    pub add_new_files: bool,
 }
 
 impl Default for Settings {
@@ -32,6 +34,7 @@ impl Default for Settings {
             computer: None,
             keep: true,
             clear_copies: true,
+            add_new_files: true,
         }
     }
 }
@@ -60,6 +63,9 @@ struct Stored {
     only_session: String,
     #[serde(default = "yes")]
     clear_copies: bool,
+    /// Only written when switched off, so that an earlier version can still read the rest.
+    #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+    add_new_files: bool,
 }
 
 /// Reads a folder without doubled or trailing slashes. With those, File Explorer can't open the
@@ -101,6 +107,7 @@ impl Settings {
             computer: stored.computer,
             keep,
             clear_copies: stored.clear_copies,
+            add_new_files: stored.add_new_files,
         };
         // A plain key is taken over without asking for the password again. If it can't be written
         // now, it is tried again next time.
@@ -133,6 +140,7 @@ impl Settings {
                 secret::session()?
             },
             clear_copies: self.clear_copies,
+            add_new_files: self.add_new_files,
         };
         fs::create_dir_all(folder)
             .and_then(|()| fs::write(&partial, serde_json::to_vec_pretty(&stored)?))

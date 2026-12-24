@@ -22,6 +22,7 @@ mod background {
 
     use anyhow::{Context, Result};
     use clap::Parser;
+    use pdm_helper::dropped::Adder;
     use pdm_helper::explorer::{self, Folder};
     use pdm_helper::settings::Settings;
     use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
@@ -41,6 +42,9 @@ mod background {
         /// Milliseconds between looks at the vault
         #[arg(long, default_value_t = 5000)]
         every: u64,
+        /// Milliseconds a new file has to stay as it is before it is added. For tests
+        #[arg(long, default_value_t = 10_000)]
+        settle: u64,
     }
 
     /// Only the latest run, and only changes, so it stays small.
@@ -90,8 +94,9 @@ mod background {
             last: String::new(),
         };
         let mut current: Option<(Settings, Folder)> = None;
+        let mut adder = Adder::new(&path, Duration::from_millis(cli.settle));
         loop {
-            match turn(&path, &mut current, cli.folder_only) {
+            match turn(&path, &mut current, &mut adder, cli.folder_only) {
                 Ok(problems) if problems.is_empty() => log.say("up to date".into()),
                 Ok(problems) => log.say(problems.join("; ")),
                 Err(e) => log.say(format!("{e:#}")),
@@ -103,6 +108,7 @@ mod background {
     fn turn(
         path: &Path,
         current: &mut Option<(Settings, Folder)>,
+        adder: &mut Adder,
         folder_only: bool,
     ) -> Result<Vec<String>> {
         let settings = Settings::load(path)?;
@@ -123,10 +129,27 @@ mod background {
             *current = Some((settings, folder));
         }
         let (settings, folder) = current.as_mut().context("no folder")?;
+        folder.pass_on(adder)?;
         if settings.key.is_empty() {
-            return clear(path, settings);
+            let mut problems = clear(path, settings)?;
+            if settings.add_new_files {
+                let why = "you are signed out of the vault";
+                problems.extend(folder.add_dropped(adder, Some(why))?);
+            } else {
+                adder.off();
+            }
+            return Ok(problems);
         }
-        folder.sync()
+        let synced = folder.sync();
+        if !settings.add_new_files {
+            adder.off();
+            return synced;
+        }
+        let trouble = synced.as_ref().err().map(|e| format!("{e:#}"));
+        let added = folder.add_dropped(adder, trouble.as_deref());
+        let mut problems = synced?;
+        problems.extend(added?);
+        Ok(problems)
     }
 
     /// After signing out: takes the unchanged copies off the disk, as `pdm-helper sign-out` asked.

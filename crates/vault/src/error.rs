@@ -61,6 +61,10 @@ pub enum Error {
     },
     #[error("\"{name}\" can't be released until these are sorted out: {}", problems.join("; "))]
     NotReady { name: String, problems: Vec<String> },
+    #[error(
+        "\"{0}\" was added from File Explorer, so nobody has read its properties and references. Open it in SOLIDWORKS and check it in once"
+    )]
+    Unread(String),
     #[error("\"{0}\" has been released, so it can't be deleted; retire it instead")]
     EverReleased(String),
 

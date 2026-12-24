@@ -99,6 +99,8 @@ k asked on 2026-12-23 for the vault in File Explorer, the way SOLIDWORKS PDM doe
 - The Status column shows the state, who has the file checked out, and whether the local copy is old or changed.
 - The right-click menu has the same actions as the add-in, plus getting the latest version.
 - A local copy with changes that aren't in the vault is never replaced, moved or removed.
+- A new file put into the vault folder is added to the vault and checked in by itself (k, 2026-12-24). The rules are
+  Claude's proposal, in the [shared contract](admin-api.md#new-files-dropped-in-from-file-explorer).
 
 ## Architecture
 

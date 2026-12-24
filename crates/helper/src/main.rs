@@ -127,6 +127,8 @@ struct SetupRequest {
     /// Saves the server and folder without signing in, if there is no sign-in to keep.
     #[serde(default)]
     later: bool,
+    /// Left out, it stays as it was.
+    add_new_files: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -331,7 +333,11 @@ fn run(cli: Cli) -> Result<Value> {
             api::api(&client, &request)
         }
         // Never the key: nothing needs it back.
-        Command::Settings => Ok(json!({ "server": settings.server, "folder": settings.folder })),
+        Command::Settings => Ok(json!({
+            "server": settings.server,
+            "folder": settings.folder,
+            "add_new_files": settings.add_new_files,
+        })),
         Command::Status { file } => status(&client, &settings, &file),
         Command::Overview => overview(&client, &settings, &from_input::<Vec<PathBuf>>()?),
         Command::Details { name } => details(&client, &name),
@@ -405,6 +411,9 @@ fn setup(path: &Path) -> Result<Value> {
     let current = Settings::load(path).ok();
     let clear_copies = current.as_ref().is_none_or(|old| old.clear_copies);
     let keep = current.as_ref().is_none_or(|old| old.keep);
+    let add_new_files = request
+        .add_new_files
+        .unwrap_or_else(|| current.as_ref().is_none_or(|old| old.add_new_files));
     let moved = current
         .as_ref()
         .is_some_and(|old| server(&old.server) != server(&request.server));
@@ -431,6 +440,7 @@ fn setup(path: &Path) -> Result<Value> {
         computer: Some(computer),
         keep,
         clear_copies,
+        add_new_files,
     };
     let save = |new: &Settings| {
         fs::create_dir_all(&new.folder)

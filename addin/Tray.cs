@@ -9,6 +9,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Threading;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -29,6 +30,7 @@ namespace PdmLite
         AdminWindow _admin;
         DateTime _written;
         bool _asking, _leaving, _busy;
+        string _answered;
 
         public Tray()
         {
@@ -48,6 +50,7 @@ namespace PdmLite
             {
                 Ui.Guard(delegate
                 {
+                    Notices();
                     DateTime written = File.GetLastWriteTimeUtc(Helper.SettingsFile);
                     if (written != _written || ++ticks >= 15)
                     {
@@ -59,6 +62,47 @@ namespace PdmLite
             };
             _poll.Start();
             Look();
+        }
+
+        /// <summary>
+        /// What File Explorer's program has to say about files that were put into the vault folder, and what it
+        /// asks before adding a lot of them. Both are files beside the settings.
+        /// </summary>
+        void Notices()
+        {
+            string tell = Path.ChangeExtension(Helper.SettingsFile, "tell.json");
+            Answer said = ReadNotice(tell);
+            if (said != null)
+            {
+                File.Delete(tell);
+                string text = said.Text("text");
+                // The most Windows shows.
+                _icon.ShowBalloonTip(15000, "PDMLite", text.Length > 255 ? text.Substring(0, 252) + "..." : text, ToolTipIcon.Info);
+            }
+            if (_asking) return;
+            Answer question = ReadNotice(Path.ChangeExtension(Helper.SettingsFile, "ask.json"));
+            if (question == null || question.Text("id") == _answered) return;
+            string id = question.Text("id");
+            Ask(delegate
+            {
+                bool yes = new Dialogs().Confirm(question.Text("text"));
+                _answered = id;
+                File.WriteAllText(Path.ChangeExtension(Helper.SettingsFile, "answer.json"),
+                    "{\"id\":" + long.Parse(id) + ",\"yes\":" + (yes ? "true" : "false") + "}");
+            });
+        }
+
+        /// <summary>Nothing if there is no such file, or it can't be read just now.</summary>
+        static Answer ReadNotice(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return null;
+                object read = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.DeserializeObject(File.ReadAllText(path));
+                return read is IDictionary<string, object> ? new Answer(read) : null;
+            }
+            catch (IOException) { return null; }
+            catch (ArgumentException) { return null; }
         }
 
         /// <summary>Starts with Windows from now on.</summary>

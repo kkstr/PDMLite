@@ -108,6 +108,9 @@ The panel lists the open file and everything it uses:
 - If the network goes quiet for a minute, the action gives up, so that SOLIDWORKS doesn't hang. After a check-in or
   another change it then says that it may have been stored: refresh and look before trying again.
 - Toolbox parts count as parts the assembly uses, so they have to be in the vault too.
+- Folders are the same here and in the vault, empty ones too: one made here is added, and one made in PDM Admin appears.
+  Deleting or renaming an empty folder does the same in the vault. A folder that holds files of the vault can't be renamed,
+  moved or deleted: use **Rename or move** on the files. Hidden folders and temporary ones are never sent.
 - New files get the same folder in the vault as they have in the vault folder on this computer.
 - A file that is in the vault can only be checked in, checked out or changed from its own place in the vault folder. Another
   file with the same name, in Downloads for instance, is refused, and the message says where the vault's copy belongs. That
@@ -144,6 +147,12 @@ the parts an assembly uses. Shift+F10 on a selected file goes straight to that l
   parts. Use **PDMLite > Rename or move** instead.
 - A downloaded file stays at its version until you check it out or get the latest, as in SOLIDWORKS PDM.
 - Copies with changes that aren't in the vault are never replaced, moved or removed.
+- A new file you put in the folder, or in a folder inside it, is added to the vault and becomes read-only, about ten
+  seconds after it is finished. The icon by the clock says what was added. It is left out if the vault already has the
+  name, if SOLIDWORKS has it open, or if it was in the folder before this was switched on. More than 100 files or 1 GB is
+  asked about first. Untick **Add new files in the vault folder to the vault by themselves** in Settings to stop it.
+- A SOLIDWORKS file added that way can't be checked, approved or released until you open it in SOLIDWORKS and check it
+  in once, because its properties and parts haven't been read.
 - `pdm-explorer.exe` keeps the folder up to date, starting when you sign in. While it isn't running, or the server isn't, only
   downloaded files open. Its last messages are in `%APPDATA%\PDMLite\helper.log`.
 - The vault folder can't be inside OneDrive or a Temp folder, and needs an NTFS drive.

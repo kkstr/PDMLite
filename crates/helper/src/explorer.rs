@@ -8,10 +8,10 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, Write};
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, ensure};
@@ -32,6 +32,7 @@ use windows_registry::LOCAL_MACHINE;
 use working::Source;
 
 use crate::client::Client;
+use crate::dropped::{Adder, Listing};
 use crate::settings::Settings;
 
 const READ_ONLY: u32 = 0x1;
@@ -58,6 +59,8 @@ struct Identity {
 
 /// Answers Windows when a file is opened, renamed or deleted, or its space is wanted back.
 struct Provider {
+    root: PathBuf,
+    said: Arc<Mutex<Vec<String>>>,
     client: Client,
     signed_out: bool,
 }
@@ -166,15 +169,36 @@ impl SyncFilter for Provider {
         })
     }
 
-    fn delete(&self, request: Request, ticket: ticket::Delete, _: info::Delete) -> CResult<()> {
-        if protected(&request.path()) {
+    fn delete(&self, request: Request, ticket: ticket::Delete, about: info::Delete) -> CResult<()> {
+        if protected(&request.path())
+            // One that isn't empty is not going anywhere, whatever Windows asks first.
+            || about.is_directory()
+                && fs::read_dir(request.path()).is_ok_and(|mut inside| inside.next().is_none())
+                && !self.remove_from_vault(&request.path())
+        {
             return Err(CloudErrorKind::AccessDenied);
         }
         ticket.pass().map_err(|_| CloudErrorKind::Unsuccessful)
     }
 
-    fn rename(&self, request: Request, ticket: ticket::Rename, _: info::Rename) -> CResult<()> {
-        if protected(&request.path()) {
+    fn rename(&self, request: Request, ticket: ticket::Rename, about: info::Rename) -> CResult<()> {
+        let path = request.path();
+        // Out of the vault folder, the Recycle Bin included, is a removal. Inside it, an empty
+        // folder's new name is noticed at the next look at it.
+        let refused = if !about.is_directory() {
+            false
+        } else if !about.target_in_scope() {
+            !self.remove_from_vault(&path)
+        } else if self.holds_vault_files(&path) {
+            self.say(format!(
+                "{} holds files of the vault, so it stays where it is. Use Rename or move on the files.",
+                path.display()
+            ));
+            true
+        } else {
+            false
+        };
+        if protected(&path) || refused {
             return Err(CloudErrorKind::AccessDenied);
         }
         ticket.pass().map_err(|_| CloudErrorKind::Unsuccessful)
@@ -197,6 +221,123 @@ impl SyncFilter for Provider {
         }
         ticket.pass().map_err(|_| CloudErrorKind::Unsuccessful)
     }
+}
+
+impl Provider {
+    fn say(&self, message: String) {
+        eprintln!("{message}");
+        if let Ok(mut said) = self.said.lock() {
+            said.push(message);
+        }
+    }
+
+    /// The folder was removed here. False if the vault still has something in it. Without a server
+    /// it goes from here all the same, and comes back at the next look at the vault.
+    fn remove_from_vault(&self, folder: &Path) -> bool {
+        let Some(inside) = vault_path(&self.root, folder).filter(|_| !self.signed_out) else {
+            return true;
+        };
+        let body = serde_json::json!({ "path": inside });
+        !matches!(
+            self.client.request("POST", "/folders/delete", Some(&body)),
+            Ok((409, _))
+        )
+    }
+
+    fn holds_vault_files(&self, folder: &Path) -> bool {
+        let Some(inside) = vault_path(&self.root, folder) else {
+            return false;
+        };
+        let inside = inside.to_lowercase();
+        let below = format!("{inside}/");
+        match self.client.files() {
+            Ok(files) => files.iter().any(|file| {
+                let at = file.folder.to_lowercase();
+                !file.deleted && (at == inside || at.starts_with(&below))
+            }),
+            // Without the vault's word, any file is taken to be one of its own.
+            Err(_) => {
+                let mut found = HashMap::new();
+                walk(folder, &mut found, &mut Vec::new()).is_err() || !found.is_empty()
+            }
+        }
+    }
+}
+
+/// The folder as the vault writes it, if it lies below the vault folder.
+fn vault_path(root: &Path, folder: &Path) -> Option<String> {
+    let mut outer = folder.components();
+    for part in root.components() {
+        let other = outer.next()?;
+        let same = |p: std::path::Component| p.as_os_str().to_string_lossy().to_lowercase();
+        // The callbacks write the drive as the settings do, but maybe not in the same capitals.
+        if same(part) != same(other) {
+            return None;
+        }
+    }
+    let parts: Vec<_> = outer.map(|p| p.as_os_str().to_string_lossy()).collect();
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// Folders that are never sent to the vault: hidden and temporary ones, and what is in them.
+fn passed_over(root: &Path, folder: &Path) -> bool {
+    const HIDDEN_OR_SYSTEM: u32 = 0x2 | 0x4;
+    let mut path = folder;
+    while path != root {
+        let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase());
+        let temporary = name.is_some_and(|n| {
+            n.starts_with("~$")
+                || n.starts_with(".tmp")
+                || n.ends_with(".tmp")
+                || n.ends_with(".temp")
+        });
+        let hidden = fs::metadata(path).is_ok_and(|m| m.file_attributes() & HIDDEN_OR_SYSTEM != 0);
+        if temporary || hidden {
+            return true;
+        }
+        match path.parent() {
+            Some(parent) => path = parent,
+            None => break,
+        }
+    }
+    false
+}
+
+/// What the mark on a folder says.
+#[derive(PartialEq)]
+enum Mark {
+    /// Made or met by this program. The vault path it had then, in lower case.
+    At(String),
+    /// Made by an earlier version, which didn't write the path down.
+    Ours,
+    /// Made by the user, and not yet met.
+    None,
+}
+
+fn mark_of(folder: &Path) -> Mark {
+    let info = open_details(folder, 0).map(|details| details.info());
+    let Ok(Ok(Some(info))) = info else {
+        return Mark::None;
+    };
+    match info.blob().strip_prefix(FOLDER_MARK) {
+        Some([]) => Mark::Ours,
+        Some([b':', path @ ..]) => Mark::At(String::from_utf8_lossy(path).into_owned()),
+        _ => Mark::None,
+    }
+}
+
+fn set_mark(folder: &Path, inside: &str) -> Result<()> {
+    let mut blob = FOLDER_MARK.to_vec();
+    blob.push(b':');
+    blob.extend(inside.to_lowercase().into_bytes());
+    let mut details = open_details(folder, WRITE_DAC)?;
+    if details.state()?.is_none() {
+        let options = ConvertOptions::default().blob(blob).mark_in_sync();
+        details.convert_to_placeholder(options, None)?;
+    } else {
+        details.update(UpdateOptions::default().blob(&blob).mark_in_sync(), None)?;
+    }
+    Ok(())
 }
 
 /// What Windows knows about a local file.
@@ -280,6 +421,12 @@ fn mend(path: &Path, versions: &[Version]) -> Result<()> {
     );
     details.mark_in_sync(true, None)?;
     Ok(())
+}
+
+/// Whether a file is one like any other, which Windows keeps no track of.
+pub(crate) fn ordinary(path: &Path) -> bool {
+    let state = open_details(path, 0).map(|details| details.state());
+    matches!(state, Ok(Ok(None)))
 }
 
 /// Which version a local file is, if Windows keeps track of it. Reads no content, so it is quick.
@@ -367,6 +514,10 @@ pub struct Folder {
     /// Checksums of local files, kept while the size and time stay the same.
     sums: HashMap<PathBuf, (u64, SystemTime, Checksum)>,
     shown: HashMap<PathBuf, Vec<ItemProperty>>,
+    /// The files of the vault at the last look at it.
+    listed: Vec<FileInfo>,
+    /// What the callbacks have to tell the user.
+    said: Arc<Mutex<Vec<String>>>,
 }
 
 fn root_id(folder: &Path) -> Result<SyncRootId> {
@@ -480,7 +631,10 @@ impl Folder {
             .register(info)
             .with_context(|| format!("adding {} to File Explorer", root.display()))?;
         drop(one_at_a_time);
+        let said = Arc::new(Mutex::new(Vec::new()));
         let provider = Provider {
+            root: root.clone(),
+            said: said.clone(),
             client: Client::new(&settings.server, &settings.key),
             signed_out: settings.key.is_empty(),
         };
@@ -494,6 +648,8 @@ impl Folder {
             known: HashMap::new(),
             sums: HashMap::new(),
             shown: HashMap::new(),
+            listed: Vec::new(),
+            said,
         })
     }
 
@@ -530,16 +686,126 @@ impl Folder {
                 }
             }
         }
+        match self.client.request("GET", "/folders", None)? {
+            (200, list) => {
+                let list = serde_json::from_value(list).context("the list of folders")?;
+                problems.extend(self.sync_folders(list)?);
+            }
+            // A server from before folders: only those of files are kept.
+            _ => {
+                for folder in folders.iter().rev() {
+                    let wanted = files
+                        .iter()
+                        .any(|file| self.settings.place_for(&file.folder).starts_with(folder));
+                    if !wanted && is_ours(folder) {
+                        let _ = fs::remove_dir(folder);
+                    }
+                }
+            }
+        }
+        self.listed = files;
+        Ok(problems)
+    }
+
+    /// Makes the folders here and in the vault the same. Only empty folders are ever removed, on
+    /// either side.
+    fn sync_folders(&self, vault: Vec<String>) -> Result<Vec<String>> {
+        let root = self.settings.folder.clone();
+        let mut there: HashSet<String> = vault.iter().map(|path| path.to_lowercase()).collect();
+        let mut here = Vec::new();
+        walk(&root, &mut HashMap::new(), &mut here)?;
+        let mut problems = Vec::new();
+        // Old names of folders that were renamed here.
+        let mut left = Vec::new();
+        for folder in &here {
+            let Some(inside) = vault_path(&root, folder) else {
+                continue;
+            };
+            if passed_over(&root, folder) {
+                continue;
+            }
+            let low = inside.to_lowercase();
+            let mark = mark_of(folder);
+            if let Mark::At(old) = &mark
+                && *old != low
+                && !root.join(old).exists()
+            {
+                left.push(old.clone());
+            }
+            let gone = mark == Mark::Ours || mark == Mark::At(low.clone());
+            if !there.contains(&low) {
+                // Removed in the vault, which is seen to below.
+                if gone {
+                    continue;
+                }
+                let body = serde_json::json!({ "path": inside });
+                match self.client.request("POST", "/folders", Some(&body))? {
+                    (200, _) => {
+                        there.insert(low.clone());
+                    }
+                    (_, answer) => {
+                        let why = answer["error"].as_str().unwrap_or("the server said no");
+                        problems.push(format!("the folder {inside} is not in the vault: {why}"));
+                        continue;
+                    }
+                }
+            }
+            if mark != Mark::At(low)
+                && let Err(e) = set_mark(folder, &inside)
+            {
+                problems.push(format!("{}: {e:#}", folder.display()));
+            }
+        }
         // Deepest first. Windows refuses to remove a folder that still has something in it.
-        for folder in folders.iter().rev() {
-            let wanted = files
-                .iter()
-                .any(|file| self.settings.place_for(&file.folder).starts_with(folder));
-            if !wanted && is_ours(folder) {
+        for folder in here.iter().rev() {
+            let Some(low) = vault_path(&root, folder).map(|p| p.to_lowercase()) else {
+                continue;
+            };
+            let mark = mark_of(folder);
+            if !there.contains(&low) && (mark == Mark::Ours || mark == Mark::At(low)) {
                 let _ = fs::remove_dir(folder);
             }
         }
+        left.sort_by_key(|path| std::cmp::Reverse(path.len()));
+        for old in &left {
+            // One that still holds files stays, and is made here again.
+            let body = serde_json::json!({ "path": old });
+            if let (200, _) = self
+                .client
+                .request("POST", "/folders/delete", Some(&body))?
+            {
+                there.remove(old);
+            }
+        }
+        for inside in vault {
+            let folder = self.settings.place_for(&inside);
+            if there.contains(&inside.to_lowercase())
+                && !folder.exists()
+                && let Err(e) = self.make_folders(&folder)
+            {
+                problems.push(format!("{}: {e:#}", folder.display()));
+            }
+        }
         Ok(problems)
+    }
+
+    /// Has the program by the clock show what the callbacks had to say since the last time.
+    pub fn pass_on(&self, adder: &Adder) -> Result<()> {
+        let said = self.said.lock().map(|mut said| said.split_off(0));
+        match said {
+            Ok(said) if !said.is_empty() => adder.tell(&said.join("\n")),
+            _ => Ok(()),
+        }
+    }
+
+    /// Adds what has been put into the folder. `trouble` is why the vault couldn't be looked at
+    /// just now, if it couldn't.
+    pub fn add_dropped(&self, adder: &mut Adder, trouble: Option<&str>) -> Result<Vec<String>> {
+        let listing = trouble.is_none().then(|| Listing {
+            client: &self.client,
+            files: &self.listed,
+        });
+        adder.pass(&self.settings, listing, trouble.unwrap_or_default())
     }
 
     fn sync_file(&mut self, file: &FileInfo, here: Vec<PathBuf>, me: &Actor) -> Result<()> {
@@ -709,10 +975,9 @@ impl Folder {
             path.push(part);
             if !path.try_exists()? {
                 fs::create_dir(&path)?;
-                let options = ConvertOptions::default()
-                    .blob(FOLDER_MARK.to_vec())
-                    .mark_in_sync();
-                open_details(&path, WRITE_DAC)?.convert_to_placeholder(options, None)?;
+                let inside =
+                    vault_path(&self.settings.folder, &path).context("outside the folder")?;
+                set_mark(&path, &inside)?;
             }
         }
         Ok(())
@@ -756,7 +1021,7 @@ fn remove_notices(root: &Path) -> Result<()> {
 
 fn is_ours(folder: &Path) -> bool {
     let info = open_details(folder, 0).map(|details| details.info());
-    matches!(info, Ok(Ok(Some(info))) if info.blob() == FOLDER_MARK)
+    matches!(info, Ok(Ok(Some(info))) if info.blob().starts_with(FOLDER_MARK))
 }
 
 /// Takes unchanged copies off the disk, which leaves them listed. Says how many, and which could

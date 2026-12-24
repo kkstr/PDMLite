@@ -106,6 +106,7 @@ impl Vault {
                         tx.insert_version(file.id, file.number + 1, content, &comment, actor)?;
                     let update = file.update.map(|at| &change.updates[at]);
                     copy_to(tx, file.version, id, update, &replaced)?;
+                    tx.carry_unread(file.version, id)?;
                     tx.insert_written_from(id, file.version)?;
                     let action = match update {
                         Some(_) => "write_approval",
@@ -171,6 +172,8 @@ fn plan(tx: &Tx, key: &KeyInfo, change: &ContentRelease) -> Result<Vec<Moving>> 
             return Err(Error::Invalid(format!("{name} is named twice")));
         }
         let (version, latest): (i64, Version) = find_version(tx, id, &name, None)?;
+        // Refused before anything is written into a file, not only when it is moved on.
+        crate::vault::require_read(tx, &name, version)?;
         let uses = tx.reference_rows(version)?;
         files.push(Moving {
             id,

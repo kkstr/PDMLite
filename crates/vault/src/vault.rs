@@ -23,6 +23,9 @@ const DATABASE: &str = "vault.db";
 /// Named differently so that a backup can't be opened, and changed, as if it were the vault.
 const BACKUP_DATABASE: &str = "backup.db";
 
+/// The comment on a version that was added from File Explorer.
+const DROPPED_COMMENT: &str = "Added from File Explorer";
+
 pub struct Vault {
     pub(crate) db: Db,
     pub(crate) store: Store,
@@ -111,6 +114,50 @@ impl Vault {
         })
     }
 
+    /// Adds a file that was put into the vault folder in File Explorer, into the folder it lies
+    /// in. Nobody has read it, so a SOLIDWORKS file is marked as such.
+    pub fn add_dropped(
+        &self,
+        actor: &Actor,
+        name: &str,
+        folder: &str,
+        content: impl Read,
+        expected: Option<&Checksum>,
+    ) -> Result<Version> {
+        name::check(name)?;
+        let key = name::key(name);
+        let allowed = |tx: &Tx| {
+            require_unused_anywhere(tx, name)?;
+            let folder = folder_as_stored(tx, folder)?;
+            if folder.split('/').any(|part| part.starts_with("~$")) {
+                return Err(Error::Invalid("a folder name can't start with ~$".into()));
+            }
+            Ok(folder)
+        };
+
+        // Checked twice for the same reason as in `add`.
+        self.db.read(allowed)?;
+        let stored = self.store.insert(content, expected)?;
+        self.db.write(|tx| {
+            let folder = allowed(tx)?;
+            let workflow = tx.workflow()?;
+            let uid = uuid::Uuid::new_v4().to_string();
+            let file = tx.insert_file(&uid, name, &key, &workflow::start(&workflow)?.key)?;
+            if card::is_numbered(&key) {
+                tx.number_part(file)?;
+            }
+            if !folder.is_empty() {
+                tx.keep_folder(&folder)?;
+                tx.set_folder(file, &folder)?;
+            }
+            let id = tx.insert_version(file, 1, stored, DROPPED_COMMENT, actor)?;
+            if FileKind::of(name) != FileKind::Other {
+                tx.mark_unread(id)?;
+            }
+            record(tx, actor, "add", file, id, &[], &BTreeMap::new())
+        })
+    }
+
     /// Reserves a file for the actor's computer and returns the version to work from.
     pub fn check_out(&self, actor: &Actor, name: &str) -> Result<Version> {
         self.db.write(|tx| {
@@ -152,17 +199,28 @@ impl Vault {
                 &details.configurations,
                 &tx.variable_names()?,
             )?;
-            Ok((file, latest.number, references, card, configurations))
+            Ok((
+                file,
+                latest_id,
+                latest.number,
+                references,
+                card,
+                configurations,
+            ))
         };
 
         // Checked twice for the same reason as in `add`.
         self.db.read(allowed)?;
         let stored = self.store.insert(content, details.expected.as_ref())?;
         self.db.write(|tx| {
-            let (file, latest, references, card, configurations) = allowed(tx)?;
+            let (file, previous, latest, references, card, configurations) = allowed(tx)?;
             tx.delete_checkout(file)?;
             let id = tx.insert_version(file, latest + 1, stored, &details.comment, actor)?;
             tx.insert_configurations(id, &configurations)?;
+            // Only SOLIDWORKS says what a file uses. A check-in that doesn't has read nothing.
+            if details.references.is_none() {
+                tx.carry_unread(previous, id)?;
+            }
             record(tx, actor, "check_in", file, id, &references, &card)
         })
     }
@@ -316,6 +374,7 @@ impl Vault {
                 configurations: configurations.values,
                 active_configuration: configurations.active,
                 version: version.number,
+                unread: version.unread,
                 state: file_info.state,
                 state_key: file_info.state_key,
                 state_name: file_info.state_name,
@@ -458,6 +517,7 @@ impl Vault {
             for (update, stored) in plan.updates.iter().zip(stored) {
                 let number = update.number + 1;
                 let id = tx.insert_version(update.file, number, stored, &comment, actor)?;
+                tx.carry_unread(update.version, id)?;
                 replaced.insert(update.version, id);
             }
             let not_stated = Configurations::default();
@@ -784,6 +844,28 @@ fn require_unused(tx: &Tx, name: &str) -> Result<()> {
     }
 }
 
+/// Like `require_unused`, and says where the file with the name is.
+fn require_unused_anywhere(tx: &Tx, name: &str) -> Result<()> {
+    let has = |file: &str| -> Result<Error> {
+        let file = info(tx, file)?;
+        let place = match file.folder.as_str() {
+            "" => "at the top of the vault".to_owned(),
+            folder => format!("in {folder}"),
+        };
+        let deleted = if file.deleted { ", deleted" } else { "" };
+        Ok(Error::Conflict(format!(
+            "the vault already has that name: \"{}\"{deleted}, {place}",
+            file.name
+        )))
+    };
+    match find_present(tx, name) {
+        Err(Error::NoSuchFile(_)) => Ok(()),
+        Err(Error::Renamed { current, .. }) => Err(has(&current)?),
+        Err(e) => Err(e),
+        Ok((_, taken)) => Err(has(&taken)?),
+    }
+}
+
 pub(crate) fn info(tx: &Tx, name: &str) -> Result<FileInfo> {
     tx.file(&name::key(name))?
         .map(|(_, info)| info)
@@ -981,6 +1063,10 @@ pub(crate) fn transition(
         });
     }
     let (version, _) = find_version(tx, file, &name, None)?;
+    // A file nobody has read can be changed or retired, but not checked, approved or released.
+    if wanted.effect != Effect::None || matches!(to.kind, StateKind::Locked | StateKind::Released) {
+        require_read(tx, &name, version)?;
+    }
     // A move that releases nothing may only lead back to Released for the version that was
     // released, whatever way the file took to get here.
     if wanted.effect == Effect::None && to.kind == StateKind::Released {
@@ -1108,6 +1194,13 @@ fn asked(
         changes.insert(ask.variable_id, value);
     }
     Ok(changes)
+}
+
+pub(crate) fn require_read(tx: &Tx, name: &str, version: i64) -> Result<()> {
+    if tx.is_unread(version)? {
+        return Err(Error::Unread(name.to_owned()));
+    }
+    Ok(())
 }
 
 fn require_another_than_checker(tx: &Tx, actor: &Actor, file: i64) -> Result<()> {

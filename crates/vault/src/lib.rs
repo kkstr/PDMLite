@@ -97,6 +97,10 @@ pub struct Version {
     pub at: String,
     pub user: String,
     pub computer: String,
+    /// Added from File Explorer, so nobody has read its properties and references. An empty list of
+    /// references then says nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +134,8 @@ pub struct FileInfo {
     pub checkout: Option<Checkout>,
     /// Names it had before, which no other file can get.
     pub former_names: Vec<String>,
+    /// Whether the latest version is one that nobody has read. See `Version::unread`.
+    pub unread: bool,
 }
 
 /// The state of a file as answers carry it. "state" is always one of the first four, which is all
@@ -180,6 +186,8 @@ struct FileAnswer {
     checkout: Option<Checkout>,
     #[serde(default)]
     former_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unread: bool,
 }
 
 impl From<FileAnswer> for FileInfo {
@@ -200,6 +208,7 @@ impl From<FileAnswer> for FileInfo {
             folder: f.folder,
             checkout: f.checkout,
             former_names: f.former_names,
+            unread: f.unread,
         }
     }
 }
@@ -218,6 +227,7 @@ impl From<FileInfo> for FileAnswer {
             folder: f.folder,
             checkout: f.checkout,
             former_names: f.former_names,
+            unread: f.unread,
         }
     }
 }
@@ -327,6 +337,8 @@ pub struct Card {
     /// Empty if none were recorded.
     pub configurations: ConfigurationValues,
     pub active_configuration: Option<String>,
+    /// Whether this version is one that nobody has read. See `Version::unread`.
+    pub unread: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -344,6 +356,8 @@ struct CardAnswer {
     configurations: ConfigurationValues,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     active_configuration: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unread: bool,
 }
 
 impl From<CardAnswer> for Card {
@@ -362,6 +376,7 @@ impl From<CardAnswer> for Card {
             worked_out: c.worked_out,
             configurations: c.configurations,
             active_configuration: c.active_configuration,
+            unread: c.unread,
         }
     }
 }
@@ -378,6 +393,7 @@ impl From<Card> for CardAnswer {
             worked_out: c.worked_out,
             configurations: c.configurations,
             active_configuration: c.active_configuration,
+            unread: c.unread,
         }
     }
 }

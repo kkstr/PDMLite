@@ -15,6 +15,8 @@ use vault::{Actor, Card, Export, FileInfo, Job, Relocation, UsedVersion, Version
 use working::Source;
 
 const TOO_OLD_TO_SIGN_IN: &str = "the vault server is too old to sign in with a password; upgrade it, or use a key from pdm key-add";
+const TOO_OLD_TO_ADD: &str =
+    "the vault server is too old to add files from File Explorer; upgrade it first";
 const TOO_OLD: &str = "the vault server is too old to rename or move files; upgrade it first";
 /// Said when a change was sent but no proper answer came back.
 const UNSURE: &str = "the change may have been stored; refresh and look before trying again";
@@ -402,6 +404,32 @@ impl Client {
             .with_context(|| format!("{name} v{version} is not in the vault"))?;
         io::copy(&mut body.into_reader(), to).with_context(|| format!("downloading {name}"))?;
         Ok(())
+    }
+
+    /// Adds a file that was put into the vault folder, into the vault folder it lies in.
+    pub fn add_dropped(
+        &self,
+        name: &str,
+        folder: &str,
+        checksum: vault::Checksum,
+        content: &Path,
+    ) -> Result<Version> {
+        let header = serde_json::json!({ "checksum": checksum, "folder": folder });
+        let mut line = serde_json::to_vec(&header)?;
+        line.push(b'\n');
+        let file = File::open(content).with_context(|| format!("opening {}", content.display()))?;
+        let answer = self.patience.for_upload(file.metadata()?.len());
+        let mut body = line.chain(file);
+        let reply = self
+            .agent
+            .post(self.url(&format!("/files/{}/add-dropped", encode(name))))
+            .config()
+            .timeout_per_read(Some(answer))
+            .build()
+            .header("Authorization", self.auth())
+            .header("Content-Type", "application/octet-stream")
+            .send(SendBody::from_reader(&mut body));
+        parse(self.check_change(reply)?.context(TOO_OLD_TO_ADD)?).context(UNSURE)
     }
 
     /// Empty from a server that knows of no jobs.

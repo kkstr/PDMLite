@@ -46,6 +46,7 @@ treated as agreed.
 | 2026-12-23 | SOLIDWORKS can change the path of a part inside a closed assembly, even before the part is at its new place. | A rename can be prepared in copies and stored all at once. Tried on two small assemblies only. |
 | 2026-12-23 | Renaming and moving passed in a hidden SOLIDWORKS: a part and its drawing, used twice and mated in a released assembly inside another one, with everything open. | Mates, quantities, the drawing view, the state and the revision survive. Several configurations, virtual components and Toolbox parts were not part of it. |
 | 2026-12-23 | Ubuntu Server 26.04.1 is installed on the Dell. | PDMLite wasn't installed on it then. It has been since 2026-12-24. |
+| 2026-12-24 | "Files that are put in the vault from file explore should be automatically uploaded and checked in to the vault." | `pdm-explorer` adds a new file that appears in the vault folder, into the folder it lies in, and leaves it checked in and read-only. The details are Claude's, below. |
 
 ## Open: waiting on k
 
@@ -54,6 +55,12 @@ Nothing at the moment.
 ## Proposed, not yet confirmed
 
 These come from the draft [spec](spec.md) and stand as working assumptions until k reviews it:
+
+- How files put into the vault folder are added (Claude's proposal, 2026-12-24), written out in the
+  [shared contract](admin-api.md). In short: only what appears after this is switched on, and only when it is finished;
+  what SOLIDWORKS has open is left to the add-in; a SOLIDWORKS file added this way is marked as unread and can't be
+  checked, approved or released until it has been checked in from SOLIDWORKS; a name the vault has is left where it is;
+  more than 100 files or 1 GB is asked about first; a tick box in Settings, ticked at first, switches it off.
 
 - How users, groups, variables, the workflow and folders work (Claude's proposal, 2026-12-24), written out in the
   [shared contract](admin-api.md). In short: rights are the union of a user's groups; there is always an administrator who
