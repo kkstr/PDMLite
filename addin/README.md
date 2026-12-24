@@ -34,6 +34,8 @@ asks for a password: when you are signed out, it offers to open the same sign-in
 
 - **Keep me signed in** is off to begin with. Without it you are signed out when you sign out of Windows or restart.
 - The key is stored encrypted for your Windows account, in `%APPDATA%\PDMLite\helper.json`.
+- Opening a file that isn't on the PC, signed out, brings up the sign-in window. So may a virus scanner or the search
+  index, so after **Cancel** it doesn't come back by itself for 10 minutes. The icon and the menus always open it.
 - Signing out lists what is checked out to you first, and asks.
 - Signed out, nothing is downloaded, and the right-click menu only offers **Sign in**.
 - With **Clear copies from this PC when signing out** ticked, unchanged and closed copies become listed-only again.

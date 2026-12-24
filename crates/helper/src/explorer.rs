@@ -74,7 +74,9 @@ fn ask_to_sign_in() {
     }
     if let Ok(me) = std::env::current_exe() {
         let window = me.with_file_name("PdmLite.Admin.exe");
-        if window.is_file() && Command::new(window).arg("--sign-in").spawn().is_ok() {
+        // Said to be nobody's wish, so that the window stays away for a while after Cancel.
+        let by_itself = "--sign-in-by-itself";
+        if window.is_file() && Command::new(window).arg(by_itself).spawn().is_ok() {
             *asked = Some(Instant::now());
         }
     }
@@ -423,9 +425,29 @@ pub fn registered_name(folder: &Path) -> Result<String> {
         .into_owned())
 }
 
+/// Held while folders are added to or taken out of File Explorer, by every PDMLite program of this
+/// user. Windows' calls for it are not safe side by side: one of two made at the same moment can
+/// fail with "No more data is available" (0x80070103).
+pub fn registration_lock() -> Result<fs::File> {
+    let place = std::env::var_os("LOCALAPPDATA").context("LOCALAPPDATA is not set")?;
+    let folder = PathBuf::from(place).join("PDMLite");
+    fs::create_dir_all(&folder).with_context(|| format!("creating {}", folder.display()))?;
+    let path = folder.join("sync-roots.lock");
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    file.lock()
+        .with_context(|| format!("locking {}", path.display()))?;
+    Ok(file)
+}
+
 /// Makes the folder ordinary again. Files that were only listed disappear from it.
 pub fn disconnect(folder: &Path) -> Result<()> {
     let context = || format!("disconnecting {}", folder.display());
+    let _one_at_a_time = registration_lock()?;
     let others = unregister_other_names(folder).with_context(context)?;
     match root_id(folder)?.unregister() {
         // There was only an earlier name, which is now gone.
@@ -451,11 +473,13 @@ impl Folder {
             .with_item_property_definition(2, "Checked out")?
             .with_item_property_definition(3, "This copy")?
             .with_path(root)?;
+        let one_at_a_time = registration_lock()?;
         unregister_other_names(root)
             .with_context(|| format!("replacing what {} was added as", root.display()))?;
         root_id(root)?
             .register(info)
             .with_context(|| format!("adding {} to File Explorer", root.display()))?;
+        drop(one_at_a_time);
         let provider = Provider {
             client: Client::new(&settings.server, &settings.key),
             signed_out: settings.key.is_empty(),

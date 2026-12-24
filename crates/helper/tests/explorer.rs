@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 
 use cloud_filter::placeholder::{OpenOptions, UpdateOptions};
 use cloud_filter::root::{SecurityId, SyncRootIdBuilder, SyncRootInfo};
-use pdm_helper::explorer::{FORMER_NOTICE, registered_name, retire, tracked_version};
+use pdm_helper::explorer::{
+    FORMER_NOTICE, registered_name, registration_lock, retire, tracked_version,
+};
 use pdm_helper::shell::Entries;
 use serde_json::{Value, json};
 use vault::{Action, Actor, CheckIn, NewUser, Reference, Vault};
@@ -92,6 +94,7 @@ fn clear_earlier_runs() {
 
 /// By its registered name, which works when the folder is long gone.
 fn unregister(account: &str, folder: &Path) -> bool {
+    let _one_at_a_time = registration_lock().unwrap();
     let done = SecurityId::current_user().and_then(|user| {
         SyncRootIdBuilder::new("PDMLite")
             .user_security_id(user)
@@ -215,7 +218,9 @@ impl Setup {
         while !done() {
             if Instant::now() > end {
                 let log = fs::read_to_string(self.dir.join("helper.log")).unwrap_or_default();
-                panic!("{what} didn't happen. Log:\n{log}");
+                let program = self.program.as_ref().map(Child::id);
+                let alive = program.is_some_and(|id| running(&id.to_string()));
+                panic!("{what} didn't happen. Program {program:?} running: {alive}. Log:\n{log}");
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -323,12 +328,14 @@ fn a_folder_registered_under_an_earlier_name_is_taken_over() {
         .with_icon("%SystemRoot%\\system32\\imageres.dll,187")
         .with_path(&folder)
         .unwrap();
+    let one_at_a_time = registration_lock().unwrap();
     SyncRootIdBuilder::new("PDMLite")
         .user_security_id(SecurityId::current_user().unwrap())
         .account_name(&earlier)
         .build()
         .register(info)
         .unwrap();
+    drop(one_at_a_time);
     let names = || {
         let mine = registered_test_folders().into_iter();
         let here = mine.filter(|(_, f)| *f == folder).map(|(name, _)| name);
