@@ -479,7 +479,10 @@ namespace PdmLite
             Answer card = details.Part("card"), fields = card.Part("fields"), released = card.Part("released");
             Action<string, string> line = delegate(string field, string value) { if (value != "") _card.Items.Add(new ListViewItem(new[] { field, value })); };
             line("Part Number", card.Text("part_number"));
+            if (card.Is("unread")) line("Not read yet", "Open it in SOLIDWORKS and check it in once");
             foreach (string field in fields.Names()) line(field, fields.Text(field));
+            Answer worked = card.Part("worked_out");
+            foreach (string field in worked.Names()) line(field, worked.Text(field));
             if (card.Has("released"))
             {
                 line("Revision", released.Text("revision"));

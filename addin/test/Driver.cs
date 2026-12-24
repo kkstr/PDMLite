@@ -167,7 +167,11 @@ namespace PdmLite.Test
             List<Answer> versions = helper.Run("details", "Test part.SLDPRT").List("versions");
             Equal("Version 2 says why it is there", "Part number added", versions[0].Text("comment"));
             Equal("Version 1 keeps the comment", "From the test: Ø10 ±0.05", versions[1].Text("comment"));
-            Check("Adding needs no note", user.Told.Count == 0, string.Join("; ", user.Told));
+            // The block has no material, so the one thing to say is that it has no weight.
+            Check("No material, no weight, and it says why", user.Told.Count == 1 && user.Told[0].Contains("no material"), string.Join("; ", user.Told));
+            Equal("No weight on the card", "", status.Part("card").Part("fields").Text("Weight"));
+            Equal("The number is in PartNo too", "P-00001", Property(part, "PartNo"));
+            Check("Who drew it and when are filled in", Property(part, "DrawnBy") != "" && Property(part, "DateOfDrawing") != "", "");
             Equal("The card is read from the part", "Bracket Ø10", status.Part("card").Part("fields").Text("Description"));
             Equal("The local copy matches", 2, status.Number("local_version"));
             Check("SOLIDWORKS now has it read-only", part.IsOpenedReadOnly(), "");
@@ -213,6 +217,8 @@ namespace PdmLite.Test
             Check("The drawing uses the part", used.Count == 1 && used.ContainsKey(partPath), string.Join(", ", used));
             actions.Do("check-in", null);
             Equal("The drawing shows the part's number", "P-00001", helper.Run("status", drawingPath).Part("card").Text("part_number"));
+            Equal("The drawing took PartNo from the part", "P-00001", Property(drawing, "PartNo"));
+            Equal("The drawing is marked", "NOT RELEASED", Property(drawing, "Watermark"));
 
             foreach (string path in new[] { partPath, assemblyPath, drawingPath })
             {
@@ -386,7 +392,7 @@ namespace PdmLite.Test
             user.Told.Clear();
             actions.Do("check-in", new[] { outside });
             Equal("Added from outside: stored with its number", 2, helper.Run("status", outside).Part("file").Number("latest_version"));
-            Check("Added from outside: nothing to complain about", user.Told.Count == 0, string.Join("; ", user.Told));
+            Check("Added from outside: nothing to complain about but weights", user.Told.TrueForAll(t => t.Contains("no material")), string.Join("; ", user.Told));
             _sw.CloseAllDocuments(true);
         }
 
@@ -588,6 +594,7 @@ namespace PdmLite.Test
             menu.Run("check-out", path);
             Check("Explorer: checked out", helper.Run("status", path).Is("held_here") && !new FileInfo(path).IsReadOnly, "");
             menu.Run("undo-check-out", path);
+            user.Told.Clear();
             foreach (string step in new[] { "Check", "Approve", "Release" })
             {
                 user.Step = step;

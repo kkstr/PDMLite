@@ -3,10 +3,39 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace PdmLite
 {
     /// <summary>The dialogs.</summary>
+    /// <summary>The last ten comments typed on this PC, to use again.</summary>
+    static class Comments
+    {
+        const string Value = "Comments";
+
+        public static List<string> Earlier()
+        {
+            List<string> found = new List<string>();
+            if (Ui.Store == null) return found;
+            using (RegistryKey key = Registry.CurrentUser.OpenSubKey(Ui.Store))
+            {
+                string[] kept = key == null ? null : key.GetValue(Value) as string[];
+                if (kept != null) found.AddRange(kept);
+            }
+            return found;
+        }
+
+        public static void Used(string comment)
+        {
+            if (comment == "" || Ui.Store == null) return;
+            List<string> kept = Earlier();
+            kept.Remove(comment);
+            kept.Insert(0, comment);
+            using (RegistryKey key = Registry.CurrentUser.CreateSubKey(Ui.Store))
+                key.SetValue(Value, kept.GetRange(0, Math.Min(10, kept.Count)).ToArray(), RegistryValueKind.MultiString);
+        }
+    }
+
     public class Dialogs : IUser
     {
         const string Title = "PDMLite";
@@ -93,7 +122,18 @@ namespace PdmLite
                 {
                     below = new Panel { Dock = DockStyle.Bottom };
                     below.Controls.Add(comment);
-                    below.Controls.Add(new Label { Text = "&Comment (can be left blank)", Dock = DockStyle.Top, AutoSize = true });
+                    below.Controls.Add(new Label { Text = question.CommentRequired ? "&Comment (say why)" : "&Comment (can be left blank)", Dock = DockStyle.Top, AutoSize = true });
+                    List<string> earlier = Comments.Earlier();
+                    if (earlier.Count > 0)
+                    {
+                        ComboBox again = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList };
+                        again.Items.Add("Use an earlier comment...");
+                        foreach (string text in earlier) again.Items.Add(text.Replace("\r", "").Replace('\n', ' '));
+                        again.SelectedIndex = 0;
+                        form.Theme.Apply(again);
+                        again.SelectedIndexChanged += delegate { Ui.Guard(delegate { if (again.SelectedIndex > 0) comment.Text = earlier[again.SelectedIndex - 1]; }); };
+                        below.Controls.Add(again);
+                    }
                     if (question.AsksKeep) below.Controls.Add(keep);
                     form.Controls.Add(below);
                     form.Shown += delegate { Ui.Guard(delegate { comment.Focus(); }); };
@@ -168,7 +208,7 @@ namespace PdmLite
                     wrap();
                     if (hint != null) hint.Padding = new Padding(0, 0, 0, Ui.Px(s, 8));
                     foreach (TextBox box in boxes) box.Width = Ui.Px(s, 160);
-                    if (below != null) { below.Height = Ui.Px(s, 155 + 34 * boxes.Count); below.Padding = new Padding(0, Ui.Px(s, 8), 0, 0); }
+                    if (below != null) { below.Height = Ui.Px(s, 185 + 34 * boxes.Count); below.Padding = new Padding(0, Ui.Px(s, 8), 0, 0); }
                     icons.Give(list, Ui.Px(s, 20));
                     list.StateImageList = Icons.CheckBoxes(Ui.Px(s, 18), form.Theme);
                     bool[] ticks = new bool[question.Files.Count];
@@ -193,6 +233,7 @@ namespace PdmLite
                 read();
                 for (int i = 0; i < question.Files.Count; i++) question.Files[i].Ticked = list.Items[i].Checked;
                 question.Comment = comment.Text.Trim();
+                Comments.Used(question.Comment);
                 question.KeepCheckedOut = keep.Checked;
                 return true;
             }

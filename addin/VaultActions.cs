@@ -308,14 +308,18 @@ namespace PdmLite
             {
                 WithDocument(path, delegate(CadFile file)
                 {
+                    // The vault's variables say what the data card holds. A server from before them has a fixed card.
+                    List<Answer> variables = _helper.ServerList("/variables");
                     // Written before saving, so that a title block shows what the release will make true.
-                    file.WriteProperty("Revision", status.Text("working_revision"));
+                    Answer about = status.Part("file");
+                    file.WriteProperty(Names.Revision, about.Has("next_revision") ? about.Text("next_revision") : status.Text("working_revision"));
                     string number = status.Part("card").Text("part_number");
-                    if (number != "") file.WriteProperty("Part Number", number);
-                    Answer stored = Store(file, path, comment, false, notes);
+                    if (number != "") file.WriteProperty(Names.PartNumber, number);
+                    Measured measured = variables == null ? null : TitleBlock(file, path, status, number, added, notes);
+                    Answer stored = Store(file, path, comment, false, variables, measured, notes);
                     // A new part or assembly is only given its number as it is added, so it isn't in the file yet.
                     string given = stored.Text("part_number");
-                    if (added && given != "") AddPartNumber(file, path, given, keep, notes);
+                    if (added && given != "") AddPartNumber(file, path, given, keep, variables, measured, notes);
                     else Hold(file, path, stored.Number("version"), keep, added, notes);
                     return stored;
                 });
@@ -330,15 +334,80 @@ namespace PdmLite
             return notes.Count == 0 ? null : string.Join("\n\n", notes);
         }
 
+        /// <summary>What was measured of a model before it was saved.</summary>
+        class Measured { public string Weight; }
+
+        /// <summary>Writes into the file what its title block, or that of its drawing, is to show.</summary>
+        Measured TitleBlock(CadFile file, string path, Answer status, string number, bool added, List<string> notes)
+        {
+            string kind = FileStatus.KindOf(path);
+            Dictionary<string, string> present = file.Effective();
+            if (number != "") file.WriteProperty(Names.PartNo, number);
+            if (added)
+            {
+                string by;
+                if (!present.TryGetValue(Names.DrawnBy, out by) || by == "")
+                {
+                    Answer me = _helper.Run("session");
+                    string name = me.Text("full_name") != "" ? me.Text("full_name") : me.Text("user");
+                    if (name != "") file.WriteProperty(Names.DrawnBy, name);
+                }
+                if (!present.TryGetValue(Names.DateDrawn, out by) || by == "") file.WriteProperty(Names.DateDrawn, DateTime.Today.ToString("d"));
+            }
+            Measured measured = new Measured();
+            if (kind == "drawing")
+            {
+                file.CopyFromModel(notes);
+                string folder = status.Part("file").Has("folder") ? status.Part("file").Text("folder") : FolderInVault(path);
+                file.WriteProperty(Names.ProjectPath, folder);
+                file.WriteProperty(Names.Watermark, Names.NotReleased);
+                if (!file.WeighsInKilograms)
+                    notes.Add(Path.GetFileName(path) + " works in another unit of mass than kg, so a weight in its title block would be wrong. " +
+                        "Change it under Tools > Options > Document Properties > Units.");
+                return measured;
+            }
+            measured.Weight = file.Weight(notes);
+            if (measured.Weight != null && (measured.Weight != "" || present.ContainsKey(Names.Weight))) file.WriteWhereRead(Names.Weight, measured.Weight);
+            string applied = file.AppliedMaterial(file.ActiveConfiguration), typed;
+            if (applied != "" && (!present.TryGetValue(Names.Material, out typed) || typed == "")) file.WriteWhereRead(Names.Material, applied);
+            return measured;
+        }
+
+        /// <summary>Where a file that is new to the vault lies under the vault folder. Empty at the top, or outside it.</summary>
+        string FolderInVault(string path)
+        {
+            string root = _helper.Run("settings").Text("folder").TrimEnd('\\') + "\\", folder = Path.GetDirectoryName(path) + "\\";
+            if (!folder.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return "";
+            return folder.Substring(root.Length).TrimEnd('\\').Replace('\\', '/');
+        }
+
         /// <summary>Saves an open file and stores it as a new version.</summary>
-        Answer Store(CadFile file, string path, string comment, bool justAdded, List<string> notes)
+        Answer Store(CadFile file, string path, string comment, bool justAdded, List<Answer> variables, Measured measured, List<string> notes)
         {
             file.Save();
+            Dictionary<string, object> request = new Dictionary<string, object>
+                { { "file", path }, { "comment", comment }, { "just_added", justAdded } };
             List<object> references = new List<object>();
-            foreach (KeyValuePair<string, int> used in file.ReadReferences())
-                references.Add(new { file = used.Key, quantity = used.Value });
-            Answer stored = _helper.Send(new { file = path, comment = comment, card = file.ReadCard(), references = references,
-                just_added = justAdded }, "check-in");
+            if (variables == null)
+            {
+                foreach (KeyValuePair<string, int> used in file.ReadReferences())
+                    references.Add(new { file = used.Key, quantity = used.Value });
+                request["card"] = file.ReadCard();
+            }
+            else
+            {
+                foreach (Use used in file.ReadUses())
+                    references.Add(new { file = used.Path, quantity = used.Quantity, configuration = used.Configuration });
+                string kind = FileStatus.KindOf(path);
+                request["card"] = file.ReadCard(variables, kind, measured.Weight, notes);
+                if (kind == "part" || kind == "assembly")
+                {
+                    request["configurations"] = file.ReadConfigurations(variables, kind, measured.Weight);
+                    request["active_configuration"] = file.ActiveConfiguration;
+                }
+            }
+            request["references"] = references;
+            Answer stored = _helper.Send(request, "check-in");
             Note(notes, path, stored);
             return stored;
         }
@@ -393,15 +462,16 @@ namespace PdmLite
         /// Stores a second version with the part number in the file, so that no version that can be released has a
         /// blank title block. The first version is safe by now, so a failure here is only worth a note.
         /// </summary>
-        void AddPartNumber(CadFile file, string path, string number, bool keep, List<string> notes)
+        void AddPartNumber(CadFile file, string path, string number, bool keep, List<Answer> variables, Measured measured, List<string> notes)
         {
             bool stored = false;
             try
             {
                 HoldInVault(path, true);
                 file.SetReadOnly(false);
-                file.WriteProperty("Part Number", number);
-                Answer second = Store(file, path, "Part number added", true, notes);
+                file.WriteProperty(Names.PartNumber, number);
+                if (variables != null) file.WriteProperty(Names.PartNo, number);
+                Answer second = Store(file, path, "Part number added", true, variables, measured, notes);
                 stored = true;
                 Hold(file, path, second.Number("version"), keep, true, notes);
             }

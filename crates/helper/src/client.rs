@@ -68,8 +68,14 @@ pub struct Client {
 pub struct UploadHeader<'a> {
     pub checksum: String,
     pub comment: &'a str,
-    pub references: Vec<UsedVersion>,
+    /// {name, version, quantity, configuration?} for each.
+    pub references: Vec<Value>,
     pub card: &'a std::collections::BTreeMap<String, String>,
+    /// What each configuration holds. Only for a server that knows of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub configurations: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_configuration: Option<&'a str>,
 }
 
 impl Client {

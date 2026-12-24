@@ -14,6 +14,8 @@ namespace PdmLite
         public VaultException(string message) : base(message) { }
         /// <summary>Nothing was done because nobody is signed in.</summary>
         public bool SignedOut;
+        /// <summary>The server is from before what was asked of it.</summary>
+        public bool Older;
     }
 
     /// <summary>One JSON object from the helper.</summary>
@@ -101,6 +103,20 @@ namespace PdmLite
             return rows;
         }
 
+        /// <summary>A list from the server, such as its variables. Null from a server without it.</summary>
+        public List<Answer> ServerList(string path)
+        {
+            string request = new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "method", "GET" }, { "path", path } });
+            try
+            {
+                List<Answer> items = new List<Answer>();
+                IEnumerable values = Ask(request, "api") as IEnumerable;
+                if (values != null) foreach (object value in values) items.Add(new Answer(value));
+                return items;
+            }
+            catch (VaultException ex) { if (ex.Older) return null; throw; }
+        }
+
         public List<Answer> Search(string text)
         {
             List<Answer> files = new List<Answer>();
@@ -148,7 +164,7 @@ namespace PdmLite
             catch (ArgumentException) { }
             if (answer == null) throw new VaultException("The PDMLite helper stopped without an answer.");
             if (answer.ContainsKey("error"))
-                throw new VaultException(Convert.ToString(answer["error"])) { SignedOut = answer.ContainsKey("signed_out") };
+                throw new VaultException(Convert.ToString(answer["error"])) { SignedOut = answer.ContainsKey("signed_out"), Older = answer.ContainsKey("older") };
             return answer["ok"];
         }
     }

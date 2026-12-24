@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use vault::{FileInfo, Move, Relocation, State, Update, UsedVersion, Version};
+use vault::{FileInfo, Move, Relocation, State, Update, Version};
 use working::Source;
 
 use pdm_helper::api::{self, Refused};
@@ -171,6 +171,9 @@ struct CheckInRequest {
     /// This is the second version of a file added from there a moment ago.
     #[serde(default)]
     just_added: bool,
+    /// {configuration: {variable: value}}, as SOLIDWORKS has them.
+    configurations: Option<Value>,
+    active_configuration: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -178,6 +181,8 @@ struct CheckInRequest {
 struct LocalReference {
     file: PathBuf,
     quantity: u32,
+    /// Which of its configurations is used.
+    configuration: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -871,11 +876,15 @@ fn check_in(client: &Client, settings: &Settings, request: &CheckInRequest) -> R
         } else if !used.file.try_exists()? {
             problems.push(format!("{} is missing", used.file.display()));
         } else if let Some(version) = working::matching_version(client, used_name, &used.file)? {
-            references.push(UsedVersion {
-                name: used_name.to_owned(),
-                version: version.number,
-                quantity: used.quantity,
+            let mut reference = json!({
+                "name": used_name,
+                "version": version.number,
+                "quantity": used.quantity,
             });
+            if let Some(configuration) = &used.configuration {
+                reference["configuration"] = json!(configuration);
+            }
+            references.push(reference);
         } else {
             problems.push(format!("{used_name} has changes that are not checked in"));
         }
@@ -890,6 +899,8 @@ fn check_in(client: &Client, settings: &Settings, request: &CheckInRequest) -> R
         comment: &request.comment,
         references,
         card: &request.card,
+        configurations: request.configurations.as_ref(),
+        active_configuration: request.active_configuration.as_deref(),
     };
     let version = client.upload(name, action, &header, &request.file)?;
     // Stored safely by now, so trouble with anything else is not a failure.

@@ -85,6 +85,13 @@ assembly, its new and changed parts are ticked too, and a release includes the p
 - **Get latest version** also works on files that are open. SOLIDWORKS reloads them. If it has changes in them that aren't
   saved, such as edits to a file you never checked out, you are asked first, because reloading throws them away. **Check out**
   does the same when there is a newer version. To keep the edits, cancel and save a copy under another name.
+- At check-in the add-in writes what title blocks read into the file: `PartNo`, `Revision`, `Weight` and `Material`
+  in models; in drawings `PartNo`, `PartName`, `CadNum` and `Number` from the model shown (a value typed over one is
+  kept, with a note), `ProjectPath` and the watermark `NOT RELEASED`. `DrawnBy` and `DateOfDrawing` are filled in when a
+  file is first added, if empty.
+- The weight is SOLIDWORKS' mass of the active configuration in kg. A part without a material gets none, unless its mass
+  is overridden, and you are told. The other configurations keep their own properties and materials, but no weight,
+  because reading it would mean switching configuration.
 - The data card is filled from the file's properties with the same names, such as `Description` and `Material`. A
   configuration's own value wins, and Material falls back to the material applied to the part.
 - At check-in the add-in writes `Revision` and `Part Number` into the file, for use in title blocks. A new part or

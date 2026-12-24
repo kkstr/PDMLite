@@ -151,6 +151,8 @@ namespace PdmLite
             {
                 if (Missing) return "The file is missing on this computer";
                 if (!InVault) return "Not in the vault yet";
+                // Added from File Explorer, so nothing has read its properties and references.
+                if (_file.Is("unread")) return "Open it in SOLIDWORKS and check it in once";
                 if (NewName != "") return "Now called " + NewName + " in the vault";
                 if (Expected != "") return "Not the vault's copy, which is at " + Expected;
                 if (HeldElsewhere) return "Checked out by " + CheckedOutBy;
