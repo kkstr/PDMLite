@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ureq::http::Response;
 use ureq::{Agent, Body, SendBody, Timeout};
-use vault::{Actor, Card, FileInfo, Relocation, UsedVersion, Version};
+use vault::{Actor, Card, Export, FileInfo, Job, Relocation, UsedVersion, Version};
 use working::Source;
 
 const TOO_OLD_TO_SIGN_IN: &str = "the vault server is too old to sign in with a password; upgrade it, or use a key from pdm key-add";
@@ -404,6 +404,69 @@ impl Client {
         Ok(())
     }
 
+    /// Empty from a server that knows of no jobs.
+    pub fn jobs(&self) -> Result<Vec<Job>> {
+        Ok(self.get("/jobs")?.unwrap_or_default())
+    }
+
+    /// "take", "renew", "skipped" or "failed".
+    pub fn job(&self, id: i64, what: &str, message: Option<&str>) -> Result<Job> {
+        let request = self
+            .agent
+            .post(self.url(&format!("/jobs/{id}/{what}")))
+            .header("Authorization", self.auth());
+        let reply = match message {
+            Some(message) => request.send_json(serde_json::json!({ "message": message })),
+            None => request.send_empty(),
+        };
+        let reply = self
+            .check_change(reply)?
+            .with_context(|| format!("there is no job {id}"))?;
+        parse(reply)
+    }
+
+    pub fn finish_job(&self, id: i64, name: &str, content: &Path) -> Result<Export> {
+        let file = File::open(content).with_context(|| format!("opening {}", content.display()))?;
+        let (checksum, size) = vault::Checksum::of(&file)?;
+        let mut line =
+            serde_json::to_vec(&serde_json::json!({ "name": name, "checksum": checksum }))?;
+        line.push(b'\n');
+        let file = File::open(content).with_context(|| format!("opening {}", content.display()))?;
+        let mut body = line.chain(file);
+        let reply = self
+            .agent
+            .post(self.url(&format!("/jobs/{id}/done")))
+            .config()
+            .timeout_per_read(Some(self.patience.for_upload(size)))
+            .build()
+            .header("Authorization", self.auth())
+            .header("Content-Type", "application/octet-stream")
+            .send(SendBody::from_reader(&mut body));
+        let reply = self
+            .check_change(reply)?
+            .with_context(|| format!("there is no job {id}"))?;
+        parse(reply).context(UNSURE)
+    }
+
+    /// Newest first. Empty from a server that knows of none.
+    pub fn exports(&self, name: &str) -> Result<Vec<Export>> {
+        let path = format!("/files/{}/exports", encode(name));
+        Ok(self.get(&path)?.unwrap_or_default())
+    }
+
+    pub fn download_export(&self, id: i64, to: &mut dyn Write) -> Result<()> {
+        let reply = self
+            .agent
+            .get(self.url(&format!("/exports/{id}/content")))
+            .header("Authorization", self.auth())
+            .call();
+        let body = self
+            .check(reply)?
+            .with_context(|| format!("there is no export {id}"))?;
+        io::copy(&mut body.into_reader(), to).context("downloading the export")?;
+        Ok(())
+    }
+
     pub fn upload(
         &self,
         name: &str,
@@ -537,6 +600,10 @@ without_paths!(
     Card,
     SignedIn,
     Version,
+    Job,
+    Vec<Job>,
+    Export,
+    Vec<Export>,
     Vec<Version>,
     Vec<UsedVersion>
 );

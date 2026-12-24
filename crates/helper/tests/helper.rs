@@ -1075,3 +1075,69 @@ fn what_is_written_at_release_becomes_the_released_version() {
     assert_eq!(status["ok"]["local_version"], 2, "{status}");
     fs::remove_dir_all(prepared["staging"].as_str().unwrap()).unwrap();
 }
+
+#[test]
+fn a_job_from_a_release_is_taken_done_and_its_export_fetched() {
+    let s = with_a_part();
+    let path = s.folder("PC").join("P.SLDPRT");
+    assert_eq!(s.ask("PC", &["jobs"], "")["ok"], json!([]));
+    // An administrator's doing, which this computer's key is not allowed.
+    let admin = Actor {
+        user: "k".into(),
+        computer: "PC".into(),
+    };
+    let mut workflow = json!(s.vault().workflow().unwrap());
+    for way in workflow["transitions"].as_array_mut().unwrap() {
+        if way["name"] == "Release" {
+            way["actions"] = json!([{"name": "STEP", "kind": "step"}]);
+        }
+    }
+    let workflow = serde_json::from_value(workflow).unwrap();
+    s.vault().set_workflow(&admin, &workflow).unwrap();
+    for (name, by) in [
+        ("Check", "Checked"),
+        ("Approve", "Approved"),
+        ("Release", ""),
+    ] {
+        let input = json!([path]).to_string();
+        let row = s.ask("PC", &["overview"], &input)["ok"][0].clone();
+        let ways = row["transitions"].as_array().unwrap().clone();
+        let id = ways.into_iter().find(|way| way["name"] == name).unwrap()["id"].clone();
+        let values = if by.is_empty() {
+            json!({})
+        } else {
+            json!({format!("{by} By"): "ab", format!("{by} Date"): "2026-01-02"})
+        };
+        let request = json!({"transition": id, "files": [path], "values": values});
+        let reply = s.ask("PC", &["transition"], &request.to_string());
+        assert!(reply["ok"].is_array(), "{reply}");
+    }
+
+    let waiting = s.ask("PC", &["jobs"], "")["ok"].clone();
+    assert_eq!(waiting[0]["names"], json!(["P.SLDPRT"]), "{waiting}");
+    let id = waiting[0]["id"].clone();
+    let taken = s.ask("PC", &["take-job"], &json!({"id": id}).to_string())["ok"].clone();
+    let file = PathBuf::from(taken["file"].as_str().unwrap());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "one", "{taken}");
+    assert!(read_only(&file));
+    let kept = s.ask("PC", &["renew-job"], &json!({"id": id}).to_string());
+    assert_eq!(kept["ok"]["state"], "running", "{kept}");
+    let folder = PathBuf::from(taken["folder"].as_str().unwrap());
+    let made = folder.join("out.step");
+    fs::write(&made, "solid").unwrap();
+    let request = json!({"id": id, "name": "P_R0.step", "path": made});
+    let done = s.ask("PC", &["finish-job"], &request.to_string());
+    assert_eq!(done["ok"]["name"], "P_R0.step", "{done}");
+    assert_eq!(s.ask("PC", &["jobs"], "")["ok"], json!([]));
+
+    let exports = s.ask("PC", &["exports", "P.SLDPRT"], "")["ok"].clone();
+    let request = json!({"file": "P.SLDPRT", "id": exports[0]["id"]});
+    let saved = s.ask("PC", &["save-export"], &request.to_string())["ok"]["path"].clone();
+    let saved = PathBuf::from(saved.as_str().unwrap());
+    assert_eq!(fs::read_to_string(&saved).unwrap(), "solid");
+    fs::remove_dir_all(saved.parent().unwrap()).unwrap();
+    for file in [file, made] {
+        let _ = working::set_writable(&file, true);
+    }
+    fs::remove_dir_all(folder).unwrap();
+}

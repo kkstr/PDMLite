@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use vault::{FileInfo, Move, Relocation, State, Update, Version};
+use vault::{ActionKind, FileInfo, Job, JobState, Move, Relocation, State, Update, Version};
 use working::Source;
 
 use pdm_helper::api::{self, Refused};
@@ -87,6 +87,20 @@ enum Command {
     PrepareRelease,
     /// Release with what was written into those copies. On standard input.
     ReleaseWithContent,
+    /// The waiting jobs, each with the names of the files it needs.
+    Jobs,
+    /// Take a job and get its files. {id} on standard input.
+    TakeJob,
+    /// Keep a job that takes long. {id} on standard input.
+    RenewJob,
+    /// Store what a job made. {id, name, path} on standard input.
+    FinishJob,
+    /// Say why a job made nothing. {id, skipped, message} on standard input.
+    EndJob,
+    /// What has been made from a file, newest first.
+    Exports { name: String },
+    /// Get an export. {file, id, to?} on standard input.
+    SaveExport,
 }
 
 #[derive(Deserialize)]
@@ -191,6 +205,34 @@ struct Written {
     /// {variable: value}, as it was put into the file.
     #[serde(default)]
     written: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct JobRequest {
+    id: i64,
+}
+
+#[derive(Deserialize)]
+struct FinishRequest {
+    id: i64,
+    name: String,
+    path: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct EndRequest {
+    id: i64,
+    /// Nothing to make from this file, as opposed to something going wrong.
+    #[serde(default)]
+    skipped: bool,
+    message: String,
+}
+
+#[derive(Deserialize)]
+struct SaveRequest {
+    file: String,
+    id: i64,
+    to: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -322,6 +364,17 @@ fn run(cli: Cli) -> Result<Value> {
         Command::Transition => transition(&client, &settings, from_input()?),
         Command::PrepareRelease => prepare_release(&client, &settings, &from_input()?),
         Command::ReleaseWithContent => release_with_content(&client, &settings, from_input()?),
+        Command::Jobs => jobs(&client),
+        Command::TakeJob => take_job(&client, from_input::<JobRequest>()?.id),
+        Command::RenewJob => Ok(json!(client.job(
+            from_input::<JobRequest>()?.id,
+            "renew",
+            None
+        )?)),
+        Command::FinishJob => finish_job(&client, from_input()?),
+        Command::EndJob => end_job(&client, from_input()?),
+        Command::Exports { name } => Ok(json!(client.exports(&name)?)),
+        Command::SaveExport => save_export(&client, from_input()?),
         Command::Open { name } => open(&client, &settings, &name),
         Command::Relocation { name } => relocation(&client, &settings, &name),
         Command::PrepareRelocation => prepare_relocation(&client, &settings, &from_input()?),
@@ -1062,6 +1115,148 @@ fn release_with_content(
         }
     }
     Ok(json!({ "problems": problems }))
+}
+
+/// The names a job needs: its file and everything that version uses, at the versions it used
+/// them. A name used at two versions comes once, as the nearer of the two.
+fn job_files(client: &Client, job: &Job) -> Result<Vec<(String, u32)>> {
+    let mut wanted = vec![(job.file.clone(), job.version)];
+    let mut seen = HashSet::from([job.file.to_lowercase()]);
+    let mut next = 0;
+    while next < wanted.len() {
+        let (name, version) = wanted[next].clone();
+        next += 1;
+        // It is joined to a folder, so the server is not taken at its word.
+        vault::check_name(&name)?;
+        for used in client.references(&name, version)? {
+            if seen.insert(used.name.to_lowercase()) {
+                wanted.push((used.name, used.version));
+            }
+        }
+    }
+    Ok(wanted)
+}
+
+/// The jobs that are waiting, oldest first, each with the names it needs, so that one whose names
+/// are open in SOLIDWORKS can be left for later.
+fn jobs(client: &Client) -> Result<Value> {
+    let mut waiting = Vec::new();
+    for job in client.jobs()? {
+        if job.state != JobState::Waiting {
+            continue;
+        }
+        let names: Vec<String> = job_files(client, &job)?.into_iter().map(|f| f.0).collect();
+        let mut row = json!(job);
+        row["names"] = json!(names);
+        waiting.push(row);
+    }
+    Ok(json!(waiting))
+}
+
+/// Takes a job, and puts what it works on into a folder of its own, read-only.
+fn take_job(client: &Client, id: i64) -> Result<Value> {
+    let job = client.job(id, "take", None)?;
+    let prepared = prepare_job(client, &job);
+    if let Err(e) = &prepared {
+        // So that it doesn't stay taken for as long as the lease lasts.
+        let _ = client.job(id, "failed", Some(&format!("{e:#}")));
+    }
+    prepared
+}
+
+fn prepare_job(client: &Client, job: &Job) -> Result<Value> {
+    let staging = tempfile::Builder::new().prefix("pdmlite-job-").tempdir()?;
+    for (name, number) in job_files(client, job)? {
+        let version = version_of(client, &name, number)?;
+        working::place(client, &name, &version, staging.path(), false)?;
+    }
+    let mut answer = json!({
+        "job": job,
+        "file": staging.path().join(&job.file),
+        "part_number": client.card(&job.file, job.version)?.part_number,
+    });
+    let options = &job.action.options;
+    if job.action.kind == ActionKind::Macro {
+        let name = options
+            .get("file")
+            .and_then(Value::as_str)
+            .context("the action names no macro")?;
+        vault::check_name(name)?;
+        let number = options
+            .get("version")
+            .and_then(Value::as_u64)
+            .context("the action names no version")?;
+        let version = version_of(client, name, u32::try_from(number)?)?;
+        // Only the very file that the administrator named is run.
+        if options.get("checksum").and_then(Value::as_str)
+            != Some(version.checksum.to_string().as_str())
+        {
+            bail!("{name} is not the macro that the action was set up with");
+        }
+        // In a folder of its own, so that it can't be taken for something the job made.
+        let folder = staging.path().join("macro");
+        answer["macro"] = json!(working::place(client, name, &version, &folder, false)?);
+    }
+    // The add-in removes it once it is done with it.
+    answer["folder"] = json!(staging.keep());
+    Ok(answer)
+}
+
+fn version_of(client: &Client, name: &str, number: u32) -> Result<Version> {
+    client
+        .history(name)?
+        .into_iter()
+        .find(|version| version.number == number)
+        .with_context(|| format!("{name} has no version {number}"))
+}
+
+fn finish_job(client: &Client, request: FinishRequest) -> Result<Value> {
+    Ok(json!(client.finish_job(
+        request.id,
+        &request.name,
+        &request.path
+    )?))
+}
+
+fn end_job(client: &Client, request: EndRequest) -> Result<Value> {
+    let what = if request.skipped { "skipped" } else { "failed" };
+    Ok(json!(client.job(
+        request.id,
+        what,
+        Some(&request.message)
+    )?))
+}
+
+/// Writes an export where the user wants it, or under its own name in a new folder in Temp.
+fn save_export(client: &Client, request: SaveRequest) -> Result<Value> {
+    let exports = client.exports(&request.file)?;
+    let export = exports
+        .iter()
+        .find(|export| export.id == request.id)
+        .context("there is no such export")?;
+    let to = match request.to {
+        Some(to) => to,
+        None => {
+            vault::check_name(&export.name)?;
+            tempfile::Builder::new()
+                .prefix("pdmlite-export-")
+                .tempdir()?
+                .keep()
+                .join(&export.name)
+        }
+    };
+    let folder = to.parent().context("no folder to save it in")?;
+    let mut temp = tempfile::NamedTempFile::new_in(folder)?;
+    client.download_export(export.id, &mut temp)?;
+    if working::checksum(temp.path())? != export.checksum {
+        bail!(
+            "{} arrived damaged. Nothing was written, so try again",
+            export.name
+        );
+    }
+    temp.persist(&to)
+        .with_context(|| format!("writing {}", to.display()))?;
+    Ok(json!({ "path": to }))
 }
 
 /// Gets the latest version of everything, not the versions once recorded, because this is for
