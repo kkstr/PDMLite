@@ -550,6 +550,7 @@ namespace PdmLite
                 {
                     string record;
                     if (_records.TryGetValue(path, out record)) file.MarkCopied(record);
+                    else file.MarkTouched();
                     // The vault's variables say what the data card holds. A server from before them has a fixed card.
                     List<Answer> variables = _helper.ServerList("/variables");
                     // Written before saving, so that a title block shows what the release will make true.

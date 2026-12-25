@@ -211,11 +211,11 @@ namespace PdmLite
             outsider.Note = "The vault has it in " + where + ", and that one will be used" +
                 (outsider.Unsaved ? ". If you changed the one outside without saving it, save it first" : "");
             Look own = LookAt(outsider.Target);
-            string[] origin = own.Record.Split(new[] { '|' }, 2);
+            string[] origin = own.Record.Split('|');
             // The very same file, or the one that the vault's was copied from. What was added in SOLIDWORKS is only seen in the sizes.
             bool identical = status.HasLocalVersion || origin[0] == Checksum(outsider.Path);
             // Toolbox adds sizes to its own file. That is still the same part.
-            bool grown = outsider.Toolbox && origin.Length == 2 && about.Created != "" && origin[1] == about.Created;
+            bool grown = outsider.Toolbox && origin.Length >= 2 && about.Created != "" && origin[1] == about.Created;
             if (!identical && !grown)
                 throw new VaultException("The vault already has another part called " + name + ", at " + outsider.Target + ". It is not the one at " +
                     outsider.Path + ", or that one was changed since it was copied. Use the vault's one, or save the other one under another name. Nothing was changed.");
@@ -238,6 +238,10 @@ namespace PdmLite
             if (gone.Count > 0)
                 throw new VaultException(lacks + ", and the library's file doesn't have " + Listed(gone) + ", which the vault's has. Add " + sizes +
                     " to the vault's file, or save the library's under another name.");
+            // The library's file would take the place of what was changed since.
+            if (origin.Length < 3 || origin[2] != Names.Untouched)
+                throw new VaultException(lacks + ". It isn't taken from the library, because the vault's one was changed since it was copied, or that isn't known, and those " +
+                    "changes would be lost. Check out " + outsider.Target + ", add " + sizes + " to it in SOLIDWORKS, and check it in. Nothing was changed.");
             string refusal = vault.Refusal("check-out");
             if (refusal != null) throw new VaultException(lacks + ". It can't be added now: " + refusal);
             outsider.How = Taking.Update;

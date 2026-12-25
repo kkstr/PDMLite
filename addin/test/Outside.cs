@@ -25,7 +25,7 @@ namespace PdmLite.Test
                 { "outside a subassembly", OutsideSubassembly }, { "outside in a virtual assembly", OutsideInVirtual },
                 { "outside cancelled or failed", OutsideFails }, { "outside not saved", OutsideUnsaved }, { "outside without a window", OutsideQuiet },
                 { "outside on another computer", OutsideElsewhere },
-                { "outside alone", LibraryAlone }, { "outside beside unsaved work", BesideUnsaved },
+                { "outside alone", LibraryAlone }, { "outside edited in the vault", EditedInVault }, { "outside beside unsaved work", BesideUnsaved },
             };
         }
 
@@ -675,6 +675,53 @@ namespace PdmLite.Test
             Actions(user).Do("check-in", new[] { At("AL top.SLDASM") });
             Sound("with the assembly it goes", Hardware(@"Nuts & Washers\AL nut.SLDPRT"), Now(At("AL top.SLDASM")).State, false);
             Same("and the library is still as it was", before, Print(library));
+        }
+
+        /// <summary>The library's file as the next version would throw away what was changed in the vault's copy.</summary>
+        static void EditedInVault()
+        {
+            string library = Standard("washers", "ED 10.SLDPRT", "M10"), own = Hardware(@"Nuts & Washers\ED 10.SLDPRT");
+            AssemblyOf("ED one.SLDASM", library + "|M10");
+            Person user = new Person();
+            Actions(user).Do("check-in", null);
+            _sw.CloseAllDocuments(true);
+            Actions(user).Do("check-out", new[] { own });
+            new CadFile(_sw, Open(own)).WriteProperty("Description", "Typed in the vault");
+            Actions(user).Do("check-in", new[] { own });
+            _sw.CloseAllDocuments(true);
+            Grow(library, "M12");
+            AssemblyOf("ED two.SLDASM", library + "|M12");
+            string mine = Print(At("ED two.SLDASM")), refused = Try(user, "check-in", "ED two.SLDASM");
+            Say("refused, with the size and what to do", refused.Contains("M12") && refused.Contains("changed") && refused.Contains("Check out " + own), refused);
+            Same("nothing has changed", "2/2 Typed in the vault " + mine, Now(own).Version + " " + Card(own).Text("Description") + " " + Print(At("ED two.SLDASM")));
+            _sw.CloseAllDocuments(true);
+
+            // What the message says to do.
+            Actions(user).Do("check-out", new[] { own });
+            Open(own).AddConfiguration3("M12", "", "", 0);
+            Actions(user).Do("check-in", new[] { own });
+            _sw.CloseAllDocuments(true);
+            Actions(user).Do("check-in", new[] { At("ED two.SLDASM") });
+            Sound("with the size added by hand it goes", At("ED two.SLDASM"), Now(At("ED two.SLDASM")).State, false);
+            Same("and what was typed is still there", "Typed in the vault", Card(own).Text("Description"));
+            _sw.CloseAllDocuments(true);
+
+            // A copy from before PDMLite noted whether it was changed: nobody can tell.
+            library = Standard("washers", "ED old.SLDPRT", "M10");
+            own = Hardware(@"Nuts & Washers\ED old.SLDPRT");
+            AssemblyOf("ED three.SLDASM", library + "|M10");
+            Actions(user).Do("check-in", null);
+            _sw.CloseAllDocuments(true);
+            Actions(user).Do("check-out", new[] { own });
+            CadFile old = new CadFile(_sw, Open(own));
+            old.WriteProperty("PDMLiteLibrary", string.Join("|", Property(Doc(own), "PDMLiteLibrary").Split('|').Take(2)));
+            old.Save();
+            _sw.CloseAllDocuments(true);
+            StoreAsItIs(own);
+            Grow(library, "M12");
+            AssemblyOf("ED four.SLDASM", library + "|M12");
+            refused = Try(user, "check-in", "ED four.SLDASM");
+            Say("one without the note is refused too", refused.Contains("M12") && refused.Contains("Check out " + own), refused);
         }
 
         /// <summary>Taking a part in closes the assembly, and with it every part that is only open in it.</summary>

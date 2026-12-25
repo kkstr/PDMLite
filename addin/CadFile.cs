@@ -19,8 +19,12 @@ namespace PdmLite
         public static readonly string[] FromModel = { PartNo, "PartName", "CadNum", "Number" };
         /// <summary>Where a drawing records what was taken, so that a value typed over it is left alone.</summary>
         public const string Copied = "PDMLiteCopied";
-        /// <summary>In a copy of a library part: the checksum of the file it was copied from, and when that was first made.</summary>
+        /// <summary>
+        /// In a copy of a library part: the checksum of the file it was copied from, when that was first made, and Untouched until
+        /// the copy is checked in again. Those from before that was noted have only the first two.
+        /// </summary>
         public const string Library = "PDMLiteLibrary";
+        public const string Untouched = "untouched";
         public const string NotReleased = "NOT RELEASED";
     }
 
@@ -450,7 +454,15 @@ namespace PdmLite
                 if (_doc.Extension.ToolboxPartType != (int)swToolBoxPartType_e.swNotAToolboxPart)
                     throw new VaultException("SOLIDWORKS could not make the copy of " + Name + " an ordinary part instead of a Toolbox part.");
             }
-            WriteProperty(Names.Library, record);
+            WriteProperty(Names.Library, record + "|" + Names.Untouched);
+        }
+
+        /// <summary>From now on a copy of a library part may have something of its own, which the library's file doesn't.</summary>
+        public void MarkTouched()
+        {
+            string record;
+            if (ReadProperties("").TryGetValue(Names.Library, out record) && record.EndsWith("|" + Names.Untouched, StringComparison.Ordinal))
+                WriteProperty(Names.Library, record.Substring(0, record.Length - Names.Untouched.Length - 1));
         }
 
         /// <summary>

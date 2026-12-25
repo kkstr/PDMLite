@@ -118,7 +118,8 @@ The panel lists the open file and everything it uses:
     and anything else in `Hardware\Misc Hardware`. The list is at the top of `Library.cs`. Other parts go beside the file that uses
     them. Rename or move can put them elsewhere afterwards.
   - If the vault has the same part already, in any folder, that one is used. If a size that you use is missing in it, it gets a
-    new version from the library. That is refused if the vault's one is released or checked out by someone else.
+    new version from the library. That is refused if the vault's one is released or checked out by someone else, and if it was
+    checked in again since it was copied, because the library's file doesn't have your changes. Then add the size to it yourself.
   - A different part with the same name is refused, and the message says where both are. A size that has the same name but other
     dimensions than in the vault isn't noticed.
   - Everything that uses such a part is changed at once. If something that uses it isn't checked out, check that out first.
