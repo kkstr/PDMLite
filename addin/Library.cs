@@ -391,7 +391,6 @@ namespace PdmLite
                     IModelDoc2 doc = Loaded(file);
                     if (doc != null && doc.GetSaveFlag() && !doc.IsOpenedReadOnly()) new CadFile(_sw, doc).Save();
                 }
-                RequireSaved(needed, files);
                 // While they are open, because a size can be there and not on the disk.
                 foreach (Outsider outsider in needed) if (outsider.How != Taking.Use) Stage(outsider, Staged(staging, needed, outsider));
                 HashSet<string> affected = new HashSet<string>(needed.Select(o => o.Path).Concat(needed.Select(o => o.Target)).Concat(users), StringComparer.OrdinalIgnoreCase);

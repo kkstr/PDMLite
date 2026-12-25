@@ -25,6 +25,7 @@ namespace PdmLite.Test
                 { "outside a subassembly", OutsideSubassembly }, { "outside in a virtual assembly", OutsideInVirtual },
                 { "outside cancelled or failed", OutsideFails }, { "outside not saved", OutsideUnsaved }, { "outside without a window", OutsideQuiet },
                 { "outside on another computer", OutsideElsewhere },
+                { "outside beside unsaved work", BesideUnsaved },
             };
         }
 
@@ -653,6 +654,34 @@ namespace PdmLite.Test
                 File.Move(library + ".gone", library);
             }
             Same("the library is as it was", before, Print(library));
+        }
+
+        /// <summary>Taking a part in closes the assembly, and with it every part that is only open in it.</summary>
+        static void BesideUnsaved()
+        {
+            string library = Standard("nuts", "BE nut.SLDPRT", "M8"), plate = At("BE plate.SLDPRT");
+            Part("BE plate.SLDPRT");
+            Actions(new Person()).Do("check-in", null);
+            _sw.CloseAllDocuments(true);
+            AssemblyOf("BE top.SLDASM", plate, library + "|M8");
+            _sw.CloseAllDocuments(true);
+            string mine = Print(At("BE top.SLDASM"));
+            Open(At("BE top.SLDASM"));
+            ChangeInside(plate);
+            Person user = new Person { Yes = false };
+            string refused = Try(user, "check-in", "BE top.SLDASM");
+            Say("a part that isn't checked out is asked about", user.Asked.Exists(a => a.Contains("BE plate.SLDPRT")), string.Join("; ", user.Asked));
+            Say("no leaves everything", refused != "" && !Now(At("BE top.SLDASM")).InVault && Print(At("BE top.SLDASM")) == mine, refused);
+            Same("and the change", "Only in memory", Property(Doc(plate), "Description"));
+            Actions(user).Do("check-out", new[] { plate });
+            user.LeaveOut = "BE plate.SLDPRT";
+            refused = Try(user, "check-in", "BE top.SLDASM");
+            Say("one that can be saved is refused", refused.Contains("Save or close these first") && refused.Contains("BE plate.SLDPRT"), refused);
+            Same("and still has the change", "Only in memory", Property(Doc(plate), "Description"));
+            user.LeaveOut = "";
+            Actions(user).Do("check-in", new[] { At("BE top.SLDASM") });
+            Same("checked in together, the change is in the vault", "Only in memory", Card(plate).Text("Description"));
+            AllInside("together", Doc(At("BE top.SLDASM")));
         }
     }
 }

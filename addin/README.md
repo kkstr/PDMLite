@@ -143,7 +143,9 @@ Choose **Rename or move** in the panel's right-click menu, the PDMLite tab or Fi
 folder, or both. The window lists the assemblies and drawings that use the file.
 
 - Those get a new version with the new path in it. Their state and revision stay the same, also when they are released.
-- It is refused, and nothing changes, while the file or anything that uses it is checked out or has unsaved work.
+- It is refused, and nothing changes, while the file or anything that uses it is checked out or has unsaved work. The same goes
+  for unsaved work in another part that is only open inside such an assembly, because closing the assembly would close it too. If
+  that part is read-only, you are asked whether to discard the changes.
 - The drawing with the same name comes along, unless you untick it.
 - Files that are open are closed and opened again. If SOLIDWORKS isn't running, it is started in the background when needed.
 - The old name stays reserved, so old versions keep working. The file itself can have it back.
