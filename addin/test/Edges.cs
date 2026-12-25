@@ -7,6 +7,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 using Environment = System.Environment;
@@ -247,9 +248,13 @@ namespace PdmLite.Test
                 { "get latest", GetLatest }, { "replace the latest", ReplaceLatest },
             };
             foreach (KeyValuePair<string, Action> one in NestedCases().Concat(OutsideCases())) cases.Add(one.Key, one.Value);
+            // "outside 2/4" is the second quarter of the cases with outside parts, for a SOLIDWORKS of its own.
+            Match share = Regex.Match(only, @"^outside (\d+)/(\d+)$");
+            List<string> outside = cases.Keys.Where(name => name.StartsWith("outside ")).ToList();
             foreach (KeyValuePair<string, Action> one in cases)
             {
-                if (only == "unusual" ? one.Key.StartsWith("nested ") || one.Key.StartsWith("outside ") : !only.Split(',').Any(one.Key.Contains)) continue;
+                if (share.Success ? !outside.Contains(one.Key) || outside.IndexOf(one.Key) * int.Parse(share.Groups[2].Value) / outside.Count != int.Parse(share.Groups[1].Value) - 1
+                    : only == "unusual" ? one.Key.StartsWith("nested ") || one.Key.StartsWith("outside ") : !only.Split(',').Any(one.Key.Contains)) continue;
                 _case = one.Key;
                 // Said first, so that what stops SOLIDWORKS is named.
                 Console.WriteLine("== " + one.Key);

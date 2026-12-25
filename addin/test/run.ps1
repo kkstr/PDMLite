@@ -8,16 +8,18 @@ $ErrorActionPreference = 'Stop'
 # With SOLIDWORKS already open, the test would take over that session and close its files.
 if (Get-Process SLDWORKS -ErrorAction SilentlyContinue) { throw 'Close SOLIDWORKS first.' }
 
-# Each part in a SOLIDWORKS of its own. It keeps about 50 MB for every file that was opened and closed, also without PDMLite,
-# and after 20 minutes it warned that memory was running out.
-if ($Suite -eq 'all') {
+# Each part in a SOLIDWORKS of its own. It keeps memory for every file that was opened and closed, also without PDMLite,
+# and after 20 minutes it warned that memory was running out. The cases with outside parts open the most, and in one session
+# took it past 12 GB, so they are shared out too.
+if ($Suite -eq 'all' -or $Suite -eq 'outside') {
+    $parts = if ($Suite -eq 'all') { 'basic', 'unusual', 'nested', 'outside' } else { 1..4 | ForEach-Object { "outside $_/4" } }
     $failed = 0
-    foreach ($part in 'basic', 'unusual', 'nested', 'outside') {
+    foreach ($part in $parts) {
         Write-Host "== $part"
-        & powershell -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -LimitSeconds $LimitSeconds -Suite $part -MostGB $MostGB -LeastFreeGB $LeastFreeGB
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -LimitSeconds $LimitSeconds -Suite "$part" -MostGB $MostGB -LeastFreeGB $LeastFreeGB
         if ($LASTEXITCODE -ne 0) { $failed++ }
     }
-    Write-Host $(if ($failed) { "$failed OF 4 PARTS FAILED" } else { 'ALL PARTS PASSED' })
+    Write-Host $(if ($failed) { "$failed OF $($parts.Count) PARTS FAILED" } else { 'ALL PARTS PASSED' })
     exit $failed
 }
 
