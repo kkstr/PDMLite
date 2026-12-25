@@ -1,7 +1,7 @@
 # Tests the add-in's code in a hidden SOLIDWORKS, with a temporary vault and new files only.
 # It doesn't install anything. The menu and side panel are not covered.
 # -Suite basic is the everyday round, edges the unusual cases, and any other word only the unusual cases whose name has it.
-param([int]$LimitSeconds = 1500, [string]$Suite = 'all')
+param([int]$LimitSeconds = 2400, [string]$Suite = 'all')
 $ErrorActionPreference = 'Stop'
 # With SOLIDWORKS already open, the test would take over that session and close its files.
 if (Get-Process SLDWORKS -ErrorAction SilentlyContinue) { throw 'Close SOLIDWORKS first.' }
@@ -18,7 +18,7 @@ $references = 'sldworks', 'swconst' | ForEach-Object {
     Copy-Item (Join-Path $interop "SolidWorks.Interop.$_.dll") $temp
     '/reference:' + (Join-Path $temp "SolidWorks.Interop.$_.dll")
 }
-$sources = 'Helper.cs', 'CadFile.cs', 'VaultActions.cs', 'Relocator.cs', 'FileTree.cs', 'FileStatus.cs', 'Icons.cs', 'Theme.cs', 'Ui.cs', 'Windows.cs', 'Menu.cs', 'Exporter.cs', 'test\Driver.cs', 'test\Edges.cs' | ForEach-Object { Join-Path "$root\addin" $_ }
+$sources = 'Helper.cs', 'CadFile.cs', 'VaultActions.cs', 'Relocator.cs', 'FileTree.cs', 'FileStatus.cs', 'Icons.cs', 'Theme.cs', 'Ui.cs', 'Windows.cs', 'Menu.cs', 'Exporter.cs', 'test\Driver.cs', 'test\Edges.cs', 'test\Nested.cs' | ForEach-Object { Join-Path "$root\addin" $_ }
 $driver = Join-Path $temp 'driver.exe'
 & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /main:PdmLite.Test.Driver "/out:$driver" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll $references $sources
 if ($LASTEXITCODE -ne 0) { throw 'The test did not build.' }
@@ -40,6 +40,9 @@ try {
     @{ server = $address; username = 'tester'; password = $password; folder = $work; computer = 'TEST-PC' } |
         ConvertTo-Json -Compress | & "$build\pdm-helper.exe" setup
     if ($LASTEXITCODE -ne 0) { throw 'Signing in failed.' }
+    # For looking at what the vault recorded. It dies with this vault.
+    $env:PDMLITE_TEST_SERVER = $address
+    $env:PDMLITE_TEST_KEY = & "$build\pdm.exe" key-add READER --read-only --user tester | Select-Object -Last 1
     # The same user at a second computer, with a vault folder of its own.
     $settings = $env:PDM_HELPER_SETTINGS
     $env:PDM_HELPER_SETTINGS = $env:PDMLITE_TEST_OTHER = Join-Path $temp 'other.json'

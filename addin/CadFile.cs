@@ -163,8 +163,27 @@ namespace PdmLite
             }
             double value = mass.Mass;
             IAssemblyDoc assembly = _doc as IAssemblyDoc;
+            List<string> missing = assembly == null ? new List<string>() : MissingFrom(assembly);
+            if (missing.Count > 0)
+            {
+                notes.Add("The weight of " + Name + " was left as it was, because these aren't on this computer: " + string.Join(", ", missing) +
+                    ". Get the latest version of " + Name + ", and check it in again.");
+                return null;
+            }
             if (assembly != null) NoteWithoutMaterial(assembly, notes);
             return value.ToString("0.000", CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>
+        /// The components, at any level, whose file isn't there. SOLIDWORKS then suppresses them, and leaves them out of the mass.
+        /// </summary>
+        static List<string> MissingFrom(IAssemblyDoc assembly)
+        {
+            Array components = assembly.GetComponents(false) as Array;
+            if (components == null) return new List<string>();
+            return components.Cast<IComponent2>().Where(c => c.IsSuppressed()).Select(c => c.GetPathName())
+                .Where(path => !IsInside(path) && !File.Exists(path)).Select(path => Path.GetFileName(path))
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
 
         void NoteWithoutMaterial(IAssemblyDoc assembly, List<string> notes)
@@ -298,22 +317,14 @@ namespace PdmLite
             if (drawing == null) return;
             List<Dictionary<string, string>> models = new List<Dictionary<string, string>>();
             HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            Array sheets = drawing.GetViews() as Array;
-            if (sheets != null)
-                foreach (object sheet in sheets)
-                {
-                    Array views = sheet as Array;
-                    if (views == null) continue;
-                    foreach (object item in views)
-                    {
-                        IView view = (IView)item;
-                        IModelDoc2 model = view.ReferencedDocument;
-                        if (model == null) continue;
-                        CadFile shown = new CadFile(_sw, model);
-                        string configuration = view.ReferencedConfiguration ?? "";
-                        if (seen.Add(model.GetPathName() + "|" + configuration)) models.Add(shown.Effective(configuration));
-                    }
-                }
+            foreach (IView view in Views(drawing))
+            {
+                IModelDoc2 model = view.ReferencedDocument;
+                if (model == null) continue;
+                CadFile shown = new CadFile(_sw, model);
+                string configuration = view.ReferencedConfiguration ?? "";
+                if (seen.Add(model.GetPathName() + "|" + configuration)) models.Add(shown.Effective(configuration));
+            }
             if (models.Count == 0) return;
 
             Dictionary<string, string> own = ReadProperties(""), before = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -373,15 +384,11 @@ namespace PdmLite
             Dictionary<string, int> used = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             foreach (string path in Dependencies(_sw, FilePath)) used[path] = 0;
 
-            IAssemblyDoc assembly = _doc as IAssemblyDoc;
-            Array components = assembly == null ? null : assembly.GetComponents(true) as Array;
-            if (components != null)
-                foreach (object item in components)
-                {
-                    IComponent2 component = (IComponent2)item;
-                    string path = component.GetPathName();
-                    if (used.ContainsKey(path) && !component.IsSuppressed()) used[path]++;
-                }
+            foreach (IComponent2 component in Placed(_doc))
+            {
+                string path = component.GetPathName();
+                if (used.ContainsKey(path) && !component.IsSuppressed()) used[path]++;
+            }
             // Drawings, derived parts and files that are only used suppressed still need their reference.
             foreach (string path in new List<string>(used.Keys)) used[path] = Math.Max(1, used[path]);
             return used;
@@ -392,26 +399,101 @@ namespace PdmLite
         {
             Dictionary<string, int> used = ReadReferences();
             List<Use> uses = new List<Use>();
-            IAssemblyDoc assembly = _doc as IAssemblyDoc;
-            Array components = assembly == null ? null : assembly.GetComponents(true) as Array;
-            if (components != null)
-                foreach (object item in components)
-                {
-                    IComponent2 component = (IComponent2)item;
-                    string path = component.GetPathName(), configuration = component.ReferencedConfiguration;
-                    if (!used.ContainsKey(path) || component.IsSuppressed()) continue;
-                    Use same = uses.Find(u => u.Configuration == configuration && string.Equals(u.Path, path, StringComparison.OrdinalIgnoreCase));
-                    if (same != null) same.Quantity++;
-                    else uses.Add(new Use { Path = path, Configuration = configuration, Quantity = 1 });
-                }
+            foreach (IComponent2 component in Placed(_doc))
+            {
+                string path = component.GetPathName(), configuration = component.ReferencedConfiguration;
+                if (!used.ContainsKey(path) || component.IsSuppressed()) continue;
+                Use same = uses.Find(u => u.Configuration == configuration && string.Equals(u.Path, path, StringComparison.OrdinalIgnoreCase));
+                if (same != null) same.Quantity++;
+                else uses.Add(new Use { Path = path, Configuration = configuration, Quantity = 1 });
+            }
             foreach (KeyValuePair<string, int> file in used)
                 if (!uses.Exists(u => string.Equals(u.Path, file.Key, StringComparison.OrdinalIgnoreCase)))
                     uses.Add(new Use { Path = file.Key, Quantity = file.Value });
             return uses;
         }
 
-        /// <summary>The files that a saved file uses directly. It need not be open.</summary>
-        public static List<string> Dependencies(ISldWorks sw, string file) { return Used(sw, file, false, true); }
+        /// <summary>
+        /// The components that this assembly itself places. A virtual one is no file, and what is in it is placed by this
+        /// assembly too, because it is stored nowhere else.
+        /// </summary>
+        static List<IComponent2> Placed(IModelDoc2 doc)
+        {
+            List<IComponent2> placed = new List<IComponent2>();
+            IAssemblyDoc assembly = doc as IAssemblyDoc;
+            if (assembly != null) Place(assembly.GetComponents(true) as Array, placed);
+            return placed;
+        }
+
+        static void Place(Array components, List<IComponent2> placed)
+        {
+            if (components == null) return;
+            foreach (object item in components)
+            {
+                IComponent2 component = (IComponent2)item;
+                if (component.IsVirtual) Place(component.GetChildren() as Array, placed);
+                else placed.Add(component);
+            }
+        }
+
+        /// <summary>What an open file uses as it is in SOLIDWORKS now, which can be more than was saved.</summary>
+        public static List<string> InMemory(IModelDoc2 doc)
+        {
+            IDrawingDoc drawing = doc as IDrawingDoc;
+            IEnumerable<string> used = drawing == null ? Placed(doc).Select(c => c.GetPathName()) : Views(drawing).Select(v => v.GetReferencedModelName());
+            return used.Where(path => !string.IsNullOrEmpty(path) && !IsInside(path)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        static List<IView> Views(IDrawingDoc drawing)
+        {
+            List<IView> all = new List<IView>();
+            Array sheets = drawing.GetViews() as Array;
+            if (sheets != null)
+                foreach (object sheet in sheets)
+                {
+                    Array views = sheet as Array;
+                    // The first is the sheet itself.
+                    if (views != null) all.AddRange(views.Cast<IView>().Skip(1));
+                }
+            return all;
+        }
+
+        /// <summary>The files that a saved file uses directly. It need not be open, but only then is it known what a virtual assembly in it uses.</summary>
+        public static List<string> Dependencies(ISldWorks sw, string file)
+        {
+            List<string> used = Used(sw, file, false, true);
+            foreach (string path in InVirtual(sw, file))
+                if (!used.Contains(path, StringComparer.OrdinalIgnoreCase)) used.Add(path);
+            return used;
+        }
+
+        /// <summary>The files used by the virtual assemblies in an open assembly.</summary>
+        public static List<string> InVirtual(ISldWorks sw, string file)
+        {
+            List<IComponent2> inside = new List<IComponent2>();
+            IAssemblyDoc assembly = HasVirtualAssembly(sw, file) ? sw.GetOpenDocumentByName(file) as IAssemblyDoc : null;
+            Array components = assembly == null ? null : assembly.GetComponents(true) as Array;
+            if (components == null) return new List<string>();
+            List<IComponent2> holders = components.Cast<IComponent2>().Where(c => c.IsVirtual).ToList();
+            Place(holders.ToArray(), inside);
+            // A suppressed one shows nothing of what is in it, but SOLIDWORKS has unpacked it.
+            IEnumerable<string> hidden = holders.Where(c => c.IsSuppressed()).SelectMany(c => Unpacked(sw, c.GetPathName()));
+            return inside.Select(c => c.GetPathName()).Union(hidden, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        /// <summary>What a virtual assembly uses, by the file that SOLIDWORKS unpacked it to, and those in it by theirs.</summary>
+        static IEnumerable<string> Unpacked(ISldWorks sw, string file)
+        {
+            foreach (string path in Listed(sw, file, false, true))
+                if (!IsInside(path)) yield return path;
+                else if (FileStatus.KindOf(path) == "assembly")
+                    foreach (string deeper in Unpacked(sw, path)) yield return deeper;
+        }
+
+        public static bool HasVirtualAssembly(ISldWorks sw, string file)
+        {
+            return FileStatus.KindOf(file) == "assembly" && Listed(sw, file, false, false).Any(path => IsInside(path) && FileStatus.KindOf(path) == "assembly");
+        }
 
         /// <summary>The same, at every level.</summary>
         public static List<string> AllDependencies(ISldWorks sw, string file) { return Used(sw, file, true, true); }
@@ -419,15 +501,33 @@ namespace PdmLite
         /// <summary>The paths written in the file itself, whether or not there is anything at them.</summary>
         public static List<string> StoredPaths(ISldWorks sw, string file) { return Used(sw, file, false, false); }
 
+        /// <summary>The same, with the assembly that a part was made in, if it follows that.</summary>
+        public static List<string> StoredPathsAndContext(ISldWorks sw, string file)
+        {
+            return Listed(sw, file, false, false).Where(path => !IsInside(path)).ToList();
+        }
+
         static List<string> Used(ISldWorks sw, string file, bool allLevels, bool search)
         {
-            List<string> used = new List<string>();
+            // A part that was made in an assembly, or mirrored there, points back at that assembly. It is a part of it and
+            // doesn't use it, and neither could be in the vault first.
+            bool part = FileStatus.KindOf(file) == "part";
+            return Listed(sw, file, allLevels, search).Where(path => !IsInside(path) && !(part && FileStatus.KindOf(path) == "assembly")).ToList();
+        }
+
+        static List<string> Listed(ISldWorks sw, string file, bool allLevels, bool search)
+        {
             // SOLIDWORKS returns name, path, name, path, and so on.
-            List<string> pairs = Strings(sw.GetDocumentDependencies2(file, allLevels, search, false));
-            for (int i = 1; i < pairs.Count; i += 2)
-                // A caret marks a virtual component, which is stored inside the assembly itself.
-                if (!Path.GetFileName(pairs[i]).Contains("^")) used.Add(pairs[i]);
-            return used;
+            return Strings(sw.GetDocumentDependencies2(file, allLevels, search, false)).Where((text, i) => i % 2 == 1).ToList();
+        }
+
+        /// <summary>
+        /// Whether this is a virtual component, which is stored inside the assembly itself. It is called Name^Assembly, and
+        /// SOLIDWORKS unpacks it in a temporary folder VC~~. The name alone says little, because any file may have a caret in it.
+        /// </summary>
+        static bool IsInside(string path)
+        {
+            return Path.GetFileName(path).Contains("^") && path.IndexOf("\\VC~~\\", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         /// <summary>SOLIDWORKS returns lists as string[], object[] or null, depending on the call.</summary>

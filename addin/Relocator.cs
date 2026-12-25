@@ -140,17 +140,35 @@ namespace PdmLite
         void Repoint(string file, List<Step> steps)
         {
             string name = Path.GetFileName(file);
-            foreach (string used in CadFile.StoredPaths(_sw, file))
+            RequireOutside(file, steps);
+            foreach (string used in CadFile.StoredPathsAndContext(_sw, file))
             {
                 Step step = StepFor(used, steps);
                 if (step != null && !Same(used, step.To)) _sw.ReplaceReferencedDocument(file, used, step.To);
             }
-            foreach (string used in CadFile.StoredPaths(_sw, file))
+            foreach (string used in CadFile.StoredPathsAndContext(_sw, file))
             {
                 Step step = StepFor(used, steps);
                 if (step != null && !Same(used, step.To))
                     throw new VaultException("SOLIDWORKS could not change the path of " + Path.GetFileName(used) + " in " + name + ".");
             }
+        }
+
+        /// <summary>
+        /// SOLIDWORKS can't change the paths in a virtual assembly while the assembly that holds it is closed, and doesn't
+        /// list them either. So it is opened to look.
+        /// </summary>
+        void RequireOutside(string file, List<Step> steps)
+        {
+            if (!CadFile.HasVirtualAssembly(_sw, file)) return;
+            // One that is open is the user's, and stays open.
+            List<string> inside = _sw.GetOpenDocumentByName(file) != null ? CadFile.InVirtual(_sw, file)
+                : VaultActions.WithHidden(_sw, _open, file, delegate { return CadFile.InVirtual(_sw, file); });
+            string used = inside.Find(path => StepFor(path, steps) != null && !Same(path, StepFor(path, steps).To));
+            if (used != null)
+                throw new VaultException(Path.GetFileName(used) + " is used by a virtual component of " + Path.GetFileName(file) +
+                    ", and SOLIDWORKS can't change its path in there. Check out " + Path.GetFileName(file) +
+                    ", save that component as a file of its own (right-click it), check it in, and try again.");
         }
 
         /// <summary>By name alone, because names are unique in the vault and the file may have been stored elsewhere once.</summary>

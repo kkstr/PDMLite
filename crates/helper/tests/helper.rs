@@ -880,6 +880,27 @@ fn a_file_moved_in_the_vault_says_where_it_belongs_now() {
     assert_eq!(reply["ok"]["version"], 2, "{reply}");
 }
 
+/// An assembly that uses a stranger with the name of a vault file. Checking that in can't help.
+#[test]
+fn an_assembly_that_uses_another_file_of_that_name_is_told_so() {
+    let s = with_a_part();
+    let downloads = s.dir.path().join("downloads");
+    fs::create_dir(&downloads).unwrap();
+    let other = downloads.join("P.SLDPRT");
+    fs::write(&other, "another part").unwrap();
+    s.write("PC", "A.SLDASM", "assembly");
+    let request = json!({"file": s.folder("PC").join("A.SLDASM"), "comment": "", "card": {},
+        "references": [{"file": other, "quantity": 1}]});
+    let reply = s.ask("PC", &["check-in"], &request.to_string());
+    refused(&reply, "is not the vault's copy of P.SLDPRT");
+    refused(&reply, s.folder("PC").join("P.SLDPRT").to_str().unwrap());
+
+    // The same content is the same part, wherever it lies.
+    fs::write(&other, "one").unwrap();
+    let reply = s.ask("PC", &["check-in"], &request.to_string());
+    assert_eq!(reply["ok"]["version"], 1, "{reply}");
+}
+
 /// The add-in stores a new part twice, to get its number into the file.
 #[test]
 fn a_file_added_from_elsewhere_gets_its_second_version() {

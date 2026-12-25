@@ -19,7 +19,10 @@ Each recorded reference also stores the name the part had at that time, so an ol
 Known limits:
 
 - An assembly that isn't in the vault, and isn't open, isn't updated.
-- A file used only inside a virtual component isn't seen, because the vault doesn't record that use either.
+- A file that is used inside a virtual subassembly can't be renamed or moved. SOLIDWORKS doesn't change the paths in there, so it
+  is refused, and the message says to save that component as a file of its own first. An assembly whose last check-in was
+  before 2026-12-25 may use such a file without the vault knowing. Checking it in again records it.
+- A part that was made in an assembly stops following it when that assembly is renamed. The part keeps its shape.
 
 ## Server (before the web page, build step 4)
 
@@ -44,7 +47,8 @@ This is the suggested order, not k's decision.
 2. Keep the add-in and the server on the Dell at the same commit, with a vault folder of its own on the PC. The server
    steps are in [VaultServer](https://github.com/kkstr/VaultServer), and faults in the installer are fixed here.
 3. Later, when k wants it: connect the nightly backup, and pick a provider for the encrypted cloud copy.
-4. Try the add-in on nested assemblies, several configurations, virtual components and Toolbox parts.
+4. Sort out the questions that testing nested assemblies, virtual components and Toolbox parts left, listed in
+   [decisions.md](decisions.md#questions-from-testing). The tests are in `addin/test/Nested.cs`.
 5. Give AI agents a read-only way in, through the API. Start with what the API already offers.
 
 ## Known faults

@@ -242,6 +242,7 @@ namespace PdmLite.Test
                 { "saved as another", SavedAs },
                 { "get latest", GetLatest }, { "replace the latest", ReplaceLatest },
             };
+            foreach (KeyValuePair<string, Action> one in NestedCases()) cases.Add(one.Key, one.Value);
             foreach (KeyValuePair<string, Action> one in cases)
             {
                 if (!only.Split(',').Any(one.Key.Contains)) continue;

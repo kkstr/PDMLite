@@ -52,11 +52,25 @@ treated as agreed.
 | 2026-12-23 | Ubuntu Server 26.04.1 is installed on the Dell. | PDMLite wasn't installed on it then. It has been since 2026-12-24. |
 | 2026-12-25 | SOLIDWORKS 2026 crashes when it reloads an outdated file that is open only because an assembly or drawing uses it. | Get latest did that. It opens such a file in a window of its own first, and closes that again. |
 | 2026-12-25 | A part's configuration can have its own part number, revision and approval, and drawings show those first. | They are written into every configuration that has them, not only into the file. |
+| 2026-12-25 | A part made or mirrored in its assembly lists that assembly as a file it uses. | Neither could be checked in first. The add-in no longer counts it as used. |
+| 2026-12-25 | SOLIDWORKS only lists what a virtual subassembly uses while the assembly is open. | The add-in reads it from the open assembly at check-in. Before, the vault didn't record those parts, and another computer didn't get them. |
+| 2026-12-25 | A component whose file is missing is left out of the mass without an error, at any level. | The add-in then keeps the weight it had, and says why. |
+| 2026-12-25 | Three levels of assemblies passed in a hidden SOLIDWORKS: states, release, get latest and renaming, with suppressed, lightweight, patterned and mirrored components and several configurations. | An installed Toolbox was not part of it: the tests use parts marked as Toolbox's. |
 | 2026-12-24 | "Files that are put in the vault from file explore should be automatically uploaded and checked in to the vault." | `pdm-explorer` adds a new file that appears in the vault folder, into the folder it lies in, and leaves it checked in and read-only. The details are Claude's, below. |
 
 ## Open: waiting on k
 
-Nothing at the moment.
+### Questions from testing
+
+Each says what happens now (2026-12-25). None of it is decided.
+
+- **Toolbox parts and other files outside the vault folder.** Checking in an assembly writes the part number and other
+  properties into the library's own file and makes it read-only. The assembly goes on using that file, so a newer version in the
+  vault doesn't reach it. Should such a part be copied into the vault folder, and the assembly pointed at the copy? Or should the library's file
+  be left untouched, or not be in the vault at all?
+- **A drawing of a virtual component.** The vault records nothing that the drawing uses, so it can be released by itself, and
+  another computer doesn't get the assembly with it. Should it count as using the assembly that holds the component?
+- **A part made in an assembly.** The vault doesn't record which one. Should it show that somewhere?
 
 ## Proposed, not yet confirmed
 
@@ -67,6 +81,10 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   what SOLIDWORKS has open is left to the add-in; a SOLIDWORKS file added this way is marked as unread and can't be
   checked, approved or released until it has been checked in from SOLIDWORKS; a name the vault has is left where it is;
   more than 100 files or 1 GB is asked about first; a tick box in Settings, ticked at first, switches it off.
+
+- Details Claude chose while testing nested assemblies (2026-12-25): the files used by a virtual subassembly are recorded as used
+  by the assembly that holds it. Renaming one of them is refused, because SOLIDWORKS can't change the path in there. The
+  assembly that a part was made in isn't recorded. While parts are missing, the weight stays as it was instead of being refused.
 
 - How a check-in replaces the latest version (Claude's proposal, 2026-12-24), written out in the
   [shared contract](admin-api.md#replacing-the-latest-version). In short: off unless ticked at that check-in; only the
