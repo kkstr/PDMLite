@@ -215,14 +215,15 @@ namespace PdmLite
 
             IModelDoc2 active = _sw.ActiveDoc as IModelDoc2;
             string front = active == null ? "" : active.GetPathName();
-            // What uses a file always uses more files than it, so this closes assemblies before their parts. Whatever is still
-            // loaded when its turn comes has a window of its own.
+            // Noted first, because closing a drawing can take the window of its assembly along, which still has to come back.
+            HashSet<string> windows = new HashSet<string>(involved.Where(VaultActions.HasWindow).Select(doc => doc.GetPathName()), StringComparer.OrdinalIgnoreCase);
+            // What uses a file always uses more files than it, so this closes assemblies before their parts.
             foreach (string path in involved.OrderByDescending(doc => uses[doc]).Select(doc => doc.GetPathName()).ToList())
             {
                 IModelDoc2 doc = _sw.GetOpenDocumentByName(path) as IModelDoc2;
-                if (doc == null) continue;
-                closed.Add(new Window { Path = path, WasActive = Same(path, front) });
-                _sw.CloseDoc(doc.GetTitle());
+                // Whatever is still loaded when its turn comes has a window of its own.
+                if (doc != null || windows.Contains(path)) closed.Add(new Window { Path = path, WasActive = Same(path, front) });
+                if (doc != null) _sw.CloseDoc(doc.GetTitle());
             }
             List<string> left = Names(Loaded().Where(doc => affected.Contains(doc.GetPathName())));
             if (left.Count > 0)
