@@ -104,6 +104,10 @@ sudo test -s "$saved/vault.db"
 [ "$(sudo stat -c %a "$saved/pdm-server")" = 750 ]
 sudo -u pdmlite "$saved/pdm-server" --version
 [ "$(sudo stat -c %U "$saved/vault.db")" = pdmlite ]
+# The stored files are there too, as links: the same file, not a copy that takes space.
+sum=$(sha256sum "$work/one" | cut -d' ' -f1)
+object=objects/${sum:0:2}/$sum
+sudo test "$saved/$object" -ef "/var/lib/pdmlite/vault/$object"
 fails cmp -s /usr/local/bin/pdm "$work/old-pdm"
 
 step "Going back, as the README says"
@@ -112,9 +116,12 @@ api -X POST "$url/api/v1/files/Part.SLDPRT/check-out" >/dev/null
 upload Part.SLDPRT/check-in "$work/later"
 content 2 | cmp - "$work/later"
 sudo systemctl stop pdmlite
+# As the server does a day after a check-in replaced this content.
+sudo rm "/var/lib/pdmlite/vault/$object"
 sudo install -d -o pdmlite /var/lib/pdmlite/after-upgrade
 sudo sh -c 'mv /var/lib/pdmlite/vault/vault.db* /var/lib/pdmlite/after-upgrade/'
 sudo sh -c "cp -p $saved/vault.db* /var/lib/pdmlite/vault/"
+sudo cp -al "$saved/objects" /var/lib/pdmlite/vault/
 sudo sh -c "install -m 755 $saved/pdm $saved/pdm-server /usr/local/bin/"
 sudo systemctl start pdmlite
 content 1 | cmp - "$work/one"
@@ -157,6 +164,7 @@ sudo -u pdmlite mkdir "$copies/mine" "$copies/upgrade-2000-01-01T000000000Z"
 cut_off=$copies/upgrade-2000-01-02T000000000Z.partial
 sudo -u pdmlite mkdir "$cut_off"
 sudo -u pdmlite touch "$cut_off/made-by-install" "$cut_off/vault.db"
+sudo -u pdmlite cp -al /var/lib/pdmlite/vault/objects "$cut_off/objects"
 for _ in 1 2 3 4; do
     older_program
     sudo "$here/install.sh"

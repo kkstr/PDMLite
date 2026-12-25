@@ -368,12 +368,18 @@ impl Tx<'_> {
     }
 
     /// Puts into these entries what each change set.
-    pub fn fill_log_values(&self, after: i64, entries: &mut [LogEntry]) -> Result<()> {
+    pub fn fill_log_values(
+        &self,
+        after: i64,
+        file: Option<i64>,
+        entries: &mut [LogEntry],
+    ) -> Result<()> {
         let mut query = self.0.prepare(
             "SELECT x.log_seq, v.name, x.value FROM log_values x
-             JOIN variables v ON v.id = x.variable_id WHERE x.log_seq > ?1",
+             JOIN variables v ON v.id = x.variable_id JOIN log l ON l.seq = x.log_seq
+             WHERE x.log_seq > ?1 AND (?2 IS NULL OR l.file_id = ?2)",
         )?;
-        let mut rows = query.query([after])?;
+        let mut rows = query.query(params![after, file])?;
         while let Some(row) = rows.next()? {
             let seq: i64 = row.get(0)?;
             if let Ok(at) = entries.binary_search_by_key(&seq, |entry| entry.seq) {

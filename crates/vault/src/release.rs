@@ -36,6 +36,9 @@ pub struct ContentUpdate {
     pub name: String,
     /// The version that the content was made from, which must still be the latest.
     pub version: u32,
+    /// The checksum of what that version held then, because it may have been replaced since.
+    #[serde(default)]
+    pub made_from: Option<Checksum>,
     pub checksum: Checksum,
     pub size: u64,
     /// What was put into the file, to hold against what the vault records.
@@ -133,6 +136,7 @@ struct Moving {
     /// Its latest version and that version's number.
     version: i64,
     number: u32,
+    checksum: Checksum,
     uses: Vec<i64>,
     update: Option<usize>,
 }
@@ -176,6 +180,7 @@ fn plan(tx: &Tx, key: &KeyInfo, change: &ContentRelease) -> Result<Vec<Moving>> 
             name,
             version,
             number: latest.number,
+            checksum: latest.checksum,
             uses: uses.into_iter().map(|row| row.0).collect(),
             update: None,
         });
@@ -196,6 +201,16 @@ fn plan(tx: &Tx, key: &KeyInfo, change: &ContentRelease) -> Result<Vec<Moving>> 
             return Err(Error::Conflict(format!(
                 "\"{}\" has a version {} by now, so what was made from version {} can't be used",
                 file.name, file.number, update.version
+            )));
+        }
+        if update
+            .made_from
+            .is_some_and(|content| content != file.checksum)
+        {
+            return Err(Error::Conflict(format!(
+                "version {} of \"{}\" has been replaced meanwhile, so what was made from it can't be \
+                 used. Nothing was released; try again",
+                file.number, file.name
             )));
         }
         for field in update.written.keys() {
