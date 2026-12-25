@@ -137,7 +137,8 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
 - Details Claude chose for the add-in (2026-12-23): it writes Revision and Part Number into the file at check-in, using the
   revision the next release will give. Open from vault gets the latest version of everything, not the versions an old
   assembly recorded. The add-in starts the helper once for each action, so the add-in
-  itself keeps nothing running in the background. The helper gives up after a minute of silence from the server, with
+  itself keeps nothing running in the background. The helper gives up after 4 seconds if it can't connect (10 until
+  2026-12-25), and after a minute of silence from the server, with
   longer for the answer to a large upload, and never limits how long a transfer that is moving may take.
   A new part or assembly is stored twice, so that its part number is in the file and it isn't released with a
   blank title block. With a server that can't replace versions, that still makes version 2.
@@ -158,6 +159,9 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   restic and is off until k picks a provider. Nothing about backups runs or warns until k connects them. Until then, an
   upgrade first copies the database and the old programs aside and keeps the newest 3, and the server removes temporary files
   left by cut-off uploads once they are a day old.
+- The copy before an upgrade also gets a hard link to every stored file (Claude's proposal, 2026-12-25). Otherwise content that a
+  check-in replaced would be missing after going back. So without backups, replaced content stays on the drive until 3 more upgrades
+  have been made, though nobody can reach it through the vault.
 - Optional check-in comments, and revisions 0, 1, 2 set by the system.
 - Details Claude chose for signing in (2026-12-24): keys stay underneath. Signing in makes a key for that computer, and only
   the key is stored there. The server keeps an Argon2id hash of the password, set with `pdm password-set`, which needs at

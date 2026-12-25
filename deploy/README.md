@@ -107,7 +107,13 @@ with `sudo systemctl start pdmlite-cloud`.
 
 Without connected backups, `install.sh` stops the server and copies the database and the old `pdm` and `pdm-server` into
 a new folder under `/var/lib/pdmlite/before-upgrade/` before it installs new ones. It keeps the newest 3, and removes any that a power cut left unfinished.
-Running it again with the same programs makes no copy. This is not a backup: it is on the same drive, and holds no CAD files.
+Running it again with the same programs makes no copy.
+
+The copy also gets a hard link to every stored file, so that content which a check-in replaces after the upgrade, and which the server
+removes a day later, is still there if you go back. The links take no space themselves, but such content only leaves the drive
+with the copy. Links can't reach another file system: if the vault is on one, `install.sh` warns you and copies only the database and the programs.
+Then a version that was replaced since the upgrade can't be opened after going back. This is not a backup: it is on the same drive, and
+a damaged stored file is damaged in both places.
 
 **Going back loses the history of everything done after the upgrade.** Check-ins, releases, renames, check-outs and keys
 made since then are gone from the vault, and part numbers given since then will be given out again. Before you go back,
@@ -122,9 +128,15 @@ old=/var/lib/pdmlite/before-upgrade/upgrade-...
 sudo install -d -o pdmlite /var/lib/pdmlite/after-upgrade
 sudo sh -c 'mv /var/lib/pdmlite/vault/vault.db* /var/lib/pdmlite/after-upgrade/'
 sudo sh -c "cp -p $old/vault.db* /var/lib/pdmlite/vault/"
+sudo cp -al "$old/objects" /var/lib/pdmlite/vault/
 sudo sh -c "install -m 755 $old/pdm $old/pdm-server /usr/local/bin/"
 sudo systemctl start pdmlite
+sudo pdmlite verify
 ```
+
+The line with `objects` puts back the stored files that were removed since, and leaves the others alone.
+If it says "File exists" about one, the vault repaired that file meanwhile and keeps its own. A copy made by an older
+`install.sh`, or of a vault on another file system, has no such folder: leave that line out.
 
 As with [a restore](#restore-or-move-to-another-machine), keys revoked and passwords changed since then are undone, so set
 the password again and check `sudo pdmlite key-list`. A database from before passwords has none, and its programs have no

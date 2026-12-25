@@ -1270,6 +1270,104 @@ fn part_numbers_are_never_used_twice() {
     assert_eq!(numbers().last().unwrap(), "P-00021");
 }
 
+/// Windows can't have a file and a folder with one name in one place.
+#[test]
+fn a_file_and_a_folder_never_get_the_same_place() {
+    let f = fixture();
+    let v = &f.vault;
+    let place = |name: &str, new_name: &str, folder: &str| Relocation {
+        moves: vec![Move {
+            name: name.into(),
+            new_name: new_name.into(),
+            folder: folder.into(),
+        }],
+        updates: vec![],
+    };
+    let relocate = |change: Relocation| v.relocate(&pc(), &change, io::empty());
+    let clash = |result: Result<(), Error>| match result {
+        Err(Error::Conflict(said)) => assert!(said.contains("same name"), "{said}"),
+        other => panic!("{other:?}"),
+    };
+    for name in ["Top", "Part"] {
+        v.add(&pc(), name, name.as_bytes(), &comment("")).unwrap();
+    }
+    v.move_to(&pc(), "Part", "A").unwrap();
+    v.make_folder("Free/Taken").unwrap();
+
+    // A folder where a file is, itself or on the way.
+    clash(v.make_folder("top").map(drop));
+    clash(v.make_folder("A/PART/Deeper").map(drop));
+    clash(v.move_to(&pc(), "Top", "A/Part").map(drop));
+    clash(relocate(place("Top", "Top", "a/part/x")).map(drop));
+    clash(
+        v.add_dropped(&pc(), "New", "Top/x", &b"n"[..], None)
+            .map(drop),
+    );
+    // Its own old place is free, but not the new one inside itself.
+    relocate(place("Part", "Part", "A/Part")).unwrap();
+    clash(relocate(place("Part", "a", "")).map(drop));
+    relocate(place("Part", "X", "Y/X")).unwrap();
+    clash(relocate(place("X", "X", "Y")).map(drop));
+    clash(relocate(place("X", "Part", "A")).map(drop));
+    relocate(place("X", "Part", "B")).unwrap();
+
+    // A file where a folder is.
+    clash(v.add(&pc(), "free", &b"n"[..], &comment("")).map(drop));
+    clash(
+        v.add_dropped(&pc(), "taken", "Free", &b"n"[..], None)
+            .map(drop),
+    );
+    clash(relocate(place("Top", "Taken", "Free")).map(drop));
+    clash(relocate(place("Top", "FREE", "")).map(drop));
+    relocate(place("Top", "Taken", "")).unwrap();
+    clash(v.move_to(&pc(), "Taken", "Free").map(drop));
+
+    // Within one request.
+    let mut two = place("Taken", "Q", "");
+    two.moves.extend(place("Part", "Part", "Q").moves);
+    clash(relocate(two).map(drop));
+
+    // A deleted file is in nobody's way, but can't come back while the folder is there.
+    v.delete(&pc(), "Taken").unwrap();
+    v.make_folder("Taken").unwrap();
+    clash(v.recover(&pc(), "Taken"));
+    v.remove_folder("Taken").unwrap();
+    v.recover(&pc(), "Taken").unwrap();
+    assert!(v.verify().unwrap().problems.is_empty());
+}
+
+/// It could be made before, so there may be vaults with one.
+#[test]
+fn a_file_and_a_folder_in_the_same_place_stay_usable() {
+    let f = fixture();
+    f.vault.add(&pc(), "Both", &b"1"[..], &comment("")).unwrap();
+    let db = Connection::open(f.path("vault").join("vault.db")).unwrap();
+    db.execute(
+        "INSERT INTO folders (name_key, path) VALUES ('both', 'Both')",
+        [],
+    )
+    .unwrap();
+    let v = Vault::open(&f.path("vault")).unwrap();
+    v.make_folder("both").unwrap();
+    v.make_folder("Both/Inside").unwrap();
+    v.add_dropped(&pc(), "New", "Both", &b"n"[..], None)
+        .unwrap();
+    v.check_out(&pc(), "Both").unwrap();
+    v.check_in(&pc(), "Both", &b"2"[..], &comment("")).unwrap();
+    assert_eq!(v.move_to(&pc(), "Both", "").unwrap(), "");
+    let change = Relocation {
+        moves: vec![Move {
+            name: "Both".into(),
+            new_name: "BOTH".into(),
+            folder: String::new(),
+        }],
+        updates: vec![],
+    };
+    v.relocate(&pc(), &change, io::empty()).unwrap();
+    v.move_to(&pc(), "BOTH", "Elsewhere").unwrap();
+    assert!(v.verify().unwrap().problems.is_empty());
+}
+
 #[test]
 fn folders_are_only_for_browsing() {
     let f = fixture();

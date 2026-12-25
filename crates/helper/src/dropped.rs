@@ -588,8 +588,7 @@ impl Adder {
     fn protect(&mut self, shown: &str, path: &Path, stored: Checksum, problems: &mut Vec<String>) {
         // Held while it is looked at, so that nothing is written in between.
         let held = open_unwritten(path);
-        let same = held.is_ok() && working::checksum(path).ok() == Some(stored);
-        let done = same && working::set_writable(path, false).is_ok();
+        let done = held.is_ok() && working::protect_stored(path, &stored).is_ok_and(|same| same);
         if !done {
             let said = format!(
                 "{shown} was added, but changed meanwhile. The vault has it as it was; check it out to add the changes."

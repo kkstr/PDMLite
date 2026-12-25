@@ -305,6 +305,18 @@ pub struct Update {
     pub size: u64,
 }
 
+/// What else is known about an update. All of it can be left out.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UpdateDetails {
+    /// What the configurations of the new content hold. Not stated, those of the file are kept.
+    #[serde(flatten)]
+    pub configurations: Configurations,
+    /// The checksum of the content that the new content was made from. A version can be replaced
+    /// and keep its number, so the number alone doesn't tell that it is still the same.
+    #[serde(default)]
+    pub made_from: Option<Checksum>,
+}
+
 /// A computer's way in over the network. The key itself is not kept.
 #[derive(Debug, Clone)]
 pub struct KeyInfo {

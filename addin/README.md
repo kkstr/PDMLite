@@ -180,7 +180,7 @@ the parts an assembly uses. Shift+F10 on a selected file goes straight to that l
 - A SOLIDWORKS file added that way can't be checked, approved or released until you open it in SOLIDWORKS and check it
   in once, because its properties and parts haven't been read.
 - `pdm-explorer.exe` keeps the folder up to date, starting when you sign in. While it isn't running, or the server isn't, only
-  downloaded files open. Its last messages are in `%APPDATA%\PDMLite\helper.log`.
+  downloaded files open, and PDMLite says so. A download that was cut off, `.tmpPDMLite-...`, is removed after a day. Its last messages are in `%APPDATA%\PDMLite\helper.log`.
 - The vault folder can't be inside OneDrive or a Temp folder, and needs an NTFS drive.
 
 ## For developers

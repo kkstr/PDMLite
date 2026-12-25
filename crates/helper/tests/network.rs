@@ -196,3 +196,13 @@ fn a_large_upload_gets_longer_for_its_answer() {
     });
     assert_eq!(upload(&client, 10).unwrap().number, 2);
 }
+
+#[test]
+fn an_absent_server_is_noticed_soon() {
+    // Nothing answers there: the address is reserved for documentation.
+    let client = Client::new("http://203.0.113.1:7300", "key");
+    let start = Instant::now();
+    let error = gives_up(|| client.me());
+    assert!(start.elapsed() < Duration::from_secs(8), "{error}");
+    assert!(error.contains("can't be reached"), "{error}");
+}

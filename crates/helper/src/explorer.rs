@@ -46,6 +46,12 @@ const SHARE_ONLY_READING: u32 = 0x1;
 const BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
+/// How long a new file at the top of the vault may be on its way to its folder: as long as pdm-helper waits
+/// for the answer, and a little more.
+const BEING_ADDED: Duration = Duration::from_secs(70);
+/// How old a download that never became whole is before it is removed.
+const LEFT_BEHIND: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// Marks the folders made here, so that a folder made by the user is never cleaned up.
 const FOLDER_MARK: &[u8] = b"folder";
 
@@ -470,6 +476,8 @@ pub fn is_online_only(path: &Path) -> bool {
 
 /// Everything about a file that decides what the folder shows.
 struct Known {
+    /// When this program learned of it.
+    since: Instant,
     /// The number of the latest version, and what it held, which a check-in can replace.
     latest: (u32, Option<Checksum>),
     versions: Vec<Version>,
@@ -546,6 +554,8 @@ pub struct Folder {
     shown: HashMap<PathBuf, Vec<ItemProperty>>,
     /// The files of the vault at the last look at it.
     listed: Vec<FileInfo>,
+    /// Checked-out files that weren't here at the last look, by permanent ID.
+    missing: HashSet<String>,
     /// What the callbacks have to tell the user.
     said: Arc<Mutex<Vec<String>>>,
 }
@@ -679,6 +689,7 @@ impl Folder {
             sums: HashMap::new(),
             shown: HashMap::new(),
             listed: Vec::new(),
+            missing: HashSet::new(),
             said,
         })
     }
@@ -708,6 +719,15 @@ impl Folder {
         }
         // What is left isn't in the vault. Only entries without content go: the rest is k's.
         for path in local_files.into_values().flatten() {
+            if left_behind(&path) {
+                // Shared with nobody, so this fails while a program is still writing it.
+                let unused = OpenOptions::new().read(true).share_mode(0).open(&path);
+                if unused.is_ok() {
+                    drop(unused);
+                    let _ = fs::remove_file(&path);
+                }
+                continue;
+            }
             if local(&path).is_ok_and(|local| local.online_only) {
                 let turn = Turn::take();
                 let gone = turn
@@ -876,8 +896,14 @@ impl Folder {
         let latest = (file.latest_version, file.latest_checksum);
         if self.known.get(&file.uid).map(|known| known.latest) != Some(latest) {
             let versions = self.client.history(&file.name)?;
-            self.known
-                .insert(file.uid.clone(), Known { latest, versions });
+            self.known.insert(
+                file.uid.clone(),
+                Known {
+                    since: Instant::now(),
+                    latest,
+                    versions,
+                },
+            );
         }
         let versions = &self.known[&file.uid].versions;
         let latest = versions.first().context("it has no versions")?.clone();
@@ -896,16 +922,28 @@ impl Folder {
         if let Some(found) = here.iter().find(same).or(here.first()) {
             mend(found, versions)?;
         }
+        let was_missing = self.missing.remove(&file.uid);
         let path = match (here.iter().find(same), here.first().cloned()) {
             (Some(path), _) => path.clone(),
             (None, None) => {
+                // SOLIDWORKS takes a file away for a moment when it saves, and must find its place free.
+                // One that is still gone at the next look was really removed.
+                if here_checked_out && !was_missing {
+                    self.missing.insert(file.uid.clone());
+                    return Ok(());
+                }
                 self.make_folders(&folder)?;
                 list(&folder, &file.name, &latest, held)?;
                 wanted
             }
             // It was moved or renamed in the vault, or put here before it had a folder there.
             (None, Some(old)) => {
-                if held || !protected(&old) || self.version_of(&old, file)? == Standing::Changed {
+                if held
+                    || !protected(&old)
+                    || self.version_of(&old, file)? == Standing::Changed
+                    || self.is_being_added(file, me)
+                    || !self.still_there(file)?
+                {
                     old
                 } else {
                     self.make_folders(&folder)?;
@@ -1009,6 +1047,29 @@ impl Folder {
         };
         let now = self.client.file(&file.name)?;
         Ok(now.is_some_and(|now| now.uid == file.uid && who(&now) == who(file)))
+    }
+
+    /// Whether pdm-helper may still be about to say which folder a new file goes in. It adds the file, which
+    /// puts it at the top of the vault, and moves it there with a second request. In between, the local
+    /// file is where it belongs and the vault's word is not.
+    fn is_being_added(&self, file: &FileInfo, me: &Actor) -> bool {
+        let known = &self.known[&file.uid];
+        file.folder.is_empty()
+            && known.latest.0 == 1
+            && known
+                .versions
+                .first()
+                .is_some_and(|v| v.computer == me.computer)
+            && known.since.elapsed() < BEING_ADDED
+    }
+
+    /// Whether the vault still has a file under the name and in the folder that the list gave. It may have
+    /// been renamed or moved since, and pdm-helper has then done the same here.
+    fn still_there(&self, file: &FileInfo) -> Result<bool> {
+        let now = self.client.file(&file.name)?;
+        Ok(now.is_some_and(|now| {
+            now.uid == file.uid && now.name == file.name && now.folder == file.folder
+        }))
     }
 
     /// Makes a file read-only if the vault has, or had, exactly this. One that is in use, or was just written,
@@ -1242,6 +1303,16 @@ fn clear_one(path: &Path, stored: &[Checksum]) -> Result<bool> {
     now(None);
     done?;
     Ok(true)
+}
+
+/// Whether a file is a download that `working::place` never finished, because it was stopped.
+fn left_behind(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let old = || {
+        let written = fs::metadata(path).ok()?.modified().ok()?;
+        Some(written.elapsed().ok()? > LEFT_BEHIND)
+    };
+    name.starts_with(working::PARTIAL) && ordinary(path) && old() == Some(true)
 }
 
 /// Collects files by lower-case name, and folders with the outer ones first.
