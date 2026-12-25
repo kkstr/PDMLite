@@ -10,7 +10,7 @@ use axum::response::IntoResponse;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use vault::{Actor, FileInfo, Vault};
+use vault::{Action, Actor, FileInfo, Vault};
 
 /// A connection that fails once the server has done what one request asked.
 #[derive(Default)]
@@ -1437,4 +1437,113 @@ fn signing_out_tries_a_server_that_does_not_answer_once() {
     assert_eq!(answer["ok"]["signed_out"], true, "{answer}");
     assert_eq!(answer["ok"]["server_told"], false, "{answer}");
     assert_eq!(tries.load(Ordering::SeqCst), 1);
+}
+
+/// Replaces the latest version from another computer, which keeps its number.
+fn replace_latest(s: &Setup, name: &str, content: &str, uses: &[&str]) {
+    let file = s.vault().file(name).unwrap();
+    let details = vault::CheckIn {
+        references: Some(
+            uses.iter()
+                .map(|used| vault::Reference {
+                    name: (*used).into(),
+                    version: None,
+                    quantity: 1,
+                    configuration: None,
+                })
+                .collect(),
+        ),
+        ..Default::default()
+    };
+    let laptop = Actor {
+        computer: "LAPTOP".into(),
+        ..pc()
+    };
+    s.vault().check_out(&laptop, name).unwrap();
+    s.vault()
+        .overwrite(
+            &laptop,
+            name,
+            file.latest_version,
+            content.as_bytes(),
+            &details,
+        )
+        .unwrap();
+}
+
+fn stored(s: &Setup, name: &str) -> String {
+    let latest = s.vault().history(name).unwrap().remove(0);
+    let mut content = Vec::new();
+    s.vault().read(&latest, &mut content).unwrap();
+    String::from_utf8(content).unwrap()
+}
+
+#[test]
+fn a_rename_does_not_undo_a_version_that_was_replaced_meanwhile() {
+    let s = start();
+    s.write("PC", "Old.SLDPRT", "part");
+    s.write("PC", "A.SLDASM", "asm");
+    s.check_in("PC", "Old.SLDPRT", &[], json!({}));
+    s.check_in("PC", "A.SLDASM", &["Old.SLDPRT"], json!({}));
+    let moves = json!([{"name": "Old.SLDPRT", "new_name": "New.SLDPRT", "folder": ""}]);
+    let rename = |meanwhile: &dyn Fn()| {
+        let request = json!({ "moves": moves }).to_string();
+        let prepared = s.ask("PC", &["prepare-relocation"], &request)["ok"].clone();
+        let user = &prepared["users"][0];
+        let copy = user["copy"].as_str().unwrap();
+        let content = fs::read_to_string(copy).unwrap();
+        fs::write(copy, format!("{content}, with New")).unwrap();
+        meanwhile();
+        // As the add-in sends it, without a word about what the copy was made from.
+        let users = json!([{"name": user["name"], "version": user["version"], "copy": copy}]);
+        let request = json!({"moves": moves, "users": users}).to_string();
+        let answer = s.ask("PC", &["relocate"], &request);
+        fs::remove_dir_all(prepared["staging"].as_str().unwrap()).unwrap();
+        answer
+    };
+    let better = || replace_latest(&s, "A.SLDASM", "better asm", &["Old.SLDPRT"]);
+    refused(&rename(&better), "meanwhile");
+    assert_eq!(stored(&s, "A.SLDASM"), "better asm");
+    let again = rename(&|| ());
+    assert!(again["ok"].is_object(), "{again}");
+    assert_eq!(stored(&s, "A.SLDASM"), "better asm, with New");
+}
+
+#[test]
+fn a_release_does_not_undo_a_version_that_was_replaced_meanwhile() {
+    let s = with_a_part();
+    let path = s.folder("PC").join("P.SLDPRT");
+    // Finishing a minor edit brings content too, and its version can still be replaced.
+    check_and_approve(&s.vault(), &pc(), "P.SLDPRT");
+    for step in [Action::Release, Action::MinorEdit] {
+        s.vault().change_state(&pc(), "P.SLDPRT", step).unwrap();
+    }
+    s.on("PC", &["check-out"], "P.SLDPRT");
+    s.write("PC", "P.SLDPRT", "fix");
+    s.check_in("PC", "P.SLDPRT", &[], json!({}));
+    let workflow = s.vault().workflow().unwrap();
+    let mut steps = workflow.transitions.iter();
+    let finish = steps.find(|step| step.key == "finish-minor-edit").unwrap();
+    let release = |meanwhile: &dyn Fn()| {
+        let request = json!({"files": [path]}).to_string();
+        let prepared = s.ask("PC", &["prepare-release"], &request)["ok"].clone();
+        let file = &prepared["files"][0];
+        let copy = file["copy"].as_str().unwrap();
+        let content = fs::read_to_string(copy).unwrap();
+        fs::write(copy, format!("{content}, signed")).unwrap();
+        meanwhile();
+        let request = json!({"transition": finish.id, "files": [path],
+            "values": {"Checked By": "ab", "Checked Date": "2026-01-02"},
+            "updates": [{"name": "P.SLDPRT", "version": file["version"], "copy": copy}]});
+        let answer = s.ask("PC", &["release-with-content"], &request.to_string());
+        fs::remove_dir_all(prepared["staging"].as_str().unwrap()).unwrap();
+        answer
+    };
+    let better = || replace_latest(&s, "P.SLDPRT", "better fix", &[]);
+    refused(&release(&better), "meanwhile");
+    assert_eq!(stored(&s, "P.SLDPRT"), "better fix");
+    s.ask("PC", &["open", "P.SLDPRT"], "");
+    let again = release(&|| ());
+    assert_eq!(again["ok"], json!({"problems": []}), "{again}");
+    assert_eq!(stored(&s, "P.SLDPRT"), "better fix, signed");
 }

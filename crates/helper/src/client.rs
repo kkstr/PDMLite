@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ureq::http::Response;
 use ureq::{Agent, Body, SendBody, Timeout};
-use vault::{Actor, Card, Export, FileInfo, Job, Relocation, UsedVersion, Version};
+use vault::{Actor, Card, Export, FileInfo, Job, UsedVersion, Version};
 use working::Source;
 
 const TOO_OLD_TO_SIGN_IN: &str = "the vault server is too old to sign in with a password; upgrade it, or use a key from pdm key-add";
@@ -333,8 +333,9 @@ impl Client {
             .context(TOO_OLD)
     }
 
-    /// Renames and moves files. `contents` are the new files for the updates, in the same order.
-    pub fn relocate(&self, change: &Relocation, contents: &[PathBuf]) -> Result<Vec<FileInfo>> {
+    /// Renames and moves files. `change` is as the server takes it, and `contents` are the new files
+    /// for its updates, in the same order.
+    pub fn relocate(&self, change: &Value, contents: &[PathBuf]) -> Result<Vec<FileInfo>> {
         let mut line = serde_json::to_vec(change)?;
         line.push(b'\n');
         let mut size = 0;
