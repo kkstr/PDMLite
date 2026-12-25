@@ -1,10 +1,24 @@
 # Tests the add-in's code in a hidden SOLIDWORKS, with a temporary vault and new files only.
 # It doesn't install anything. The menu and side panel are not covered.
-# -Suite basic is the everyday round, edges the unusual cases, and any other word only the unusual cases whose name has it.
+# -Suite basic is the everyday round, edges the unusual cases, unusual those without the nested assemblies, and any other word only
+# the unusual cases whose name has it.
 param([int]$LimitSeconds = 2400, [string]$Suite = 'all')
 $ErrorActionPreference = 'Stop'
 # With SOLIDWORKS already open, the test would take over that session and close its files.
 if (Get-Process SLDWORKS -ErrorAction SilentlyContinue) { throw 'Close SOLIDWORKS first.' }
+
+# Each part in a SOLIDWORKS of its own. It keeps about 50 MB for every file that was opened and closed, also without PDMLite,
+# and after 20 minutes it warned that memory was running out.
+if ($Suite -eq 'all') {
+    $failed = 0
+    foreach ($part in 'basic', 'unusual', 'nested') {
+        Write-Host "== $part"
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -LimitSeconds $LimitSeconds -Suite $part
+        if ($LASTEXITCODE -ne 0) { $failed++ }
+    }
+    Write-Host $(if ($failed) { "$failed OF 3 PARTS FAILED" } else { 'ALL PARTS PASSED' })
+    exit $failed
+}
 
 $root = Split-Path (Split-Path $PSScriptRoot)
 $build = Join-Path $root 'target\debug'

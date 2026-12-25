@@ -245,7 +245,7 @@ namespace PdmLite.Test
             foreach (KeyValuePair<string, Action> one in NestedCases()) cases.Add(one.Key, one.Value);
             foreach (KeyValuePair<string, Action> one in cases)
             {
-                if (!only.Split(',').Any(one.Key.Contains)) continue;
+                if (only == "unusual" ? one.Key.StartsWith("nested ") : !only.Split(',').Any(one.Key.Contains)) continue;
                 _case = one.Key;
                 _folder = Path.Combine(_root, "Edge " + one.Key);
                 Directory.CreateDirectory(_folder);
