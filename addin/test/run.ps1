@@ -10,10 +10,11 @@ $ErrorActionPreference = 'Stop'
 if (Get-Process SLDWORKS -ErrorAction SilentlyContinue) { throw 'Close SOLIDWORKS first.' }
 
 # Each part in a SOLIDWORKS of its own. It keeps memory for every file that was opened and closed, also without PDMLite,
-# and after 20 minutes it warned that memory was running out. The cases with outside parts open the most, and in one session
-# took it past 12 GB, so they are shared out too.
-if ($Suite -eq 'all' -or $Suite -eq 'outside') {
-    $parts = if ($Suite -eq 'all') { 'basic', 'unusual', 'nested', 'outside' } else { 1..4 | ForEach-Object { "outside $_/4" } }
+# and after 20 minutes it warned that memory was running out. The cases with nested assemblies and with outside parts open the
+# most, and in one session each took it past 12 GB, so they are shared out too.
+$shares = @{ nested = 2; outside = 4 }
+if ($Suite -eq 'all' -or $shares[$Suite]) {
+    $parts = if ($Suite -eq 'all') { 'basic', 'unusual', 'nested', 'outside' } else { 1..$shares[$Suite] | ForEach-Object { "$Suite $_/$($shares[$Suite])" } }
     $failed = 0
     foreach ($part in $parts) {
         Write-Host "== $part"
