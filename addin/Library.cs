@@ -5,6 +5,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
@@ -306,10 +307,16 @@ namespace PdmLite
         {
             IModelDoc2 doc = Loaded(path);
             if (doc != null) return LookAt(doc);
-            string folder = NewFolder("look");
+            // SOLIDWORKS holds on to a folder that it opened something from until it ends, so one is used for every look.
+            if (_looks == null || !Directory.Exists(_looks))
+            {
+                Sweep(Path.GetTempPath());
+                _looks = NewFolder("look");
+            }
+            string folder = Directory.CreateDirectory(_looks).FullName;
             try
             {
-                string copy = Path.Combine(folder, "PDMLite " + Path.GetFileName(folder) + Path.GetExtension(path));
+                string copy = Path.Combine(folder, "PDMLite look-" + Guid.NewGuid().ToString("N").Substring(0, 8) + Path.GetExtension(path));
                 CopyTo(path, copy);
                 return VaultActions.WithHidden(_sw, _open, copy, delegate(IModelDoc2 opened) { return LookAt(opened); });
             }
@@ -597,6 +604,28 @@ namespace PdmLite
             using (SHA256 sum = SHA256.Create())
             using (FileStream file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 return BitConverter.ToString(sum.ComputeHash(file)).Replace("-", "").ToLowerInvariant();
+        }
+
+        /// <summary>The folder for looks, which only holds a copy while it is looked at.</summary>
+        static string _looks;
+
+        /// <summary>
+        /// Removes what could not be removed at the time, after a week: folders for looks, and empty ones from a release or a
+        /// rename. Never those called library, because the only copy of somebody's work can be in one.
+        /// </summary>
+        internal static void Sweep(string place)
+        {
+            foreach (string folder in Directory.GetDirectories(place, "pdmlite-*"))
+            {
+                string name = Path.GetFileName(folder);
+                try
+                {
+                    if (Directory.GetLastWriteTimeUtc(folder) < DateTime.UtcNow.AddDays(-7) && (Regex.IsMatch(name, "^pdmlite-look-[0-9a-f]{8}$") ||
+                        Regex.IsMatch(name, "^pdmlite-(release|rename)-[0-9A-Za-z]{6}$") && !Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Any())) Remove(folder);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
 
         static string NewFolder(string what)

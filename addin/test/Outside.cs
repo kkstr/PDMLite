@@ -25,7 +25,8 @@ namespace PdmLite.Test
                 { "outside a subassembly", OutsideSubassembly }, { "outside in a virtual assembly", OutsideInVirtual },
                 { "outside cancelled or failed", OutsideFails }, { "outside not saved", OutsideUnsaved }, { "outside without a window", OutsideQuiet },
                 { "outside on another computer", OutsideElsewhere },
-                { "outside alone", LibraryAlone }, { "outside edited in the vault", EditedInVault }, { "outside beside unsaved work", BesideUnsaved }, { "outside not put back", NotPutBack }, { "outside copy not removed", NotRemoved }, { "outside put back", PutBack },
+                { "outside alone", LibraryAlone }, { "outside edited in the vault", EditedInVault }, { "outside beside unsaved work", BesideUnsaved },
+                { "outside not put back", NotPutBack }, { "outside copy not removed", NotRemoved }, { "outside put back", PutBack }, { "outside leaves no folders", NoFoldersLeft },
             };
         }
 
@@ -852,6 +853,44 @@ namespace PdmLite.Test
                 catch (VaultException) { }
             });
             Same("a file that was there before stays as it was", was, File.Exists(there) ? Print(there).Split(' ')[0] : "(gone)");
+        }
+
+        /// <summary>
+        /// SOLIDWORKS holds on to the folders it opened something from, so one for looks stays, and one for each release. Nothing is
+        /// in them, and they go when they are old.
+        /// </summary>
+        static void NoFoldersLeft()
+        {
+            Func<HashSet<string>> folders = delegate { return new HashSet<string>(Directory.GetDirectories(Path.GetTempPath(), "pdmlite-*").Where(f => !f.Contains("-kept-"))); };
+            HashSet<string> before = folders();
+            string library = Standard("nuts", "NF nut.SLDPRT", "M8");
+            AssemblyOf("NF one.SLDASM", library + "|M8");
+            _sw.CloseAllDocuments(true);
+            Person user = new Person();
+            Actions(user).Do("check-in", new[] { At("NF one.SLDASM") });
+            AssemblyOf("NF two.SLDASM", library + "|M8");
+            _sw.CloseAllDocuments(true);
+            Actions(user).Do("check-in", new[] { At("NF two.SLDASM") });
+            // The one that an earlier case made is used again.
+            List<string> left = folders().Except(before).ToList();
+            Say("after check-ins, at most the one for looks", left.Count == 0 || left.Count == 1 && left[0].Contains("pdmlite-look-"), string.Join(", ", left));
+            user.NewName = "NF renamed.SLDPRT";
+            Actions(user).Do("rename", new[] { Hardware(@"Nuts & Washers\NF nut.SLDPRT") });
+            foreach (string step in new[] { "Check", "Approve", "Release" }) Actions(user).Do("step:" + step, new[] { At("NF one.SLDASM") });
+            left = folders().Except(before).ToList();
+            Say("after a rename and a release, two at most", left.Count <= 2, string.Join(", ", left));
+            Same("and no copy is left in them", "", string.Join(", ", left.SelectMany(f => Directory.GetFiles(f, "*", SearchOption.AllDirectories))));
+
+            string place = Beyond("sweep"), old = "pdmlite-look-0123abcd", kept = "pdmlite-library-0123abcd", fresh = "pdmlite-look-4567abcd", other = "pdmlite-look-mine", held = "pdmlite-release-abc123";
+            foreach (string name in new[] { old, kept, fresh, other, held, "pdmlite-release-abc124" })
+            {
+                Directory.CreateDirectory(Path.Combine(place, name));
+                if (name == held) File.WriteAllText(Path.Combine(place, name, "held.txt"), "");
+                if (name != fresh) Directory.SetLastWriteTimeUtc(Path.Combine(place, name), DateTime.UtcNow.AddDays(-8));
+            }
+            Library.Sweep(place);
+            Same("only old ones of ours are swept", string.Join(", ", new[] { kept, fresh, other, held }.OrderBy(n => n, StringComparer.Ordinal)),
+                string.Join(", ", Directory.GetDirectories(place).Select(f => Path.GetFileName(f)).OrderBy(n => n, StringComparer.Ordinal)));
         }
     }
 }
