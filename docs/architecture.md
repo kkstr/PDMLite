@@ -93,7 +93,8 @@ flowchart LR
         AUTO["Claude Code, job queue"] --> MCP["MCP servers in Docker"]
         MCP -->|"read-only key"| VAULT["PDM vault API"]
     end
-    N8N["n8n, in its own container on pve"] -.->|"planned: starts jobs"| AUTO
+    N8N["n8n, in its own container on pve"] -.->|"planned: asks Claude Code"| AUTO
+    N8N -->|"read-only key"| VAULT
     subgraph SHOP["Main Windows PC, asleep until needed"]
         WORK["CAD worker, SOLIDWORKS MCP, Ollama"]
         CLIENT["PDM add-in and helper"]
