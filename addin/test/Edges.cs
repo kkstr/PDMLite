@@ -238,7 +238,7 @@ namespace PdmLite.Test
                 { "drawing without views", DrawingWithoutViews }, { "drawing of a configuration", DrawingOfConfiguration },
                 { "drawing with its part closed", DrawingAlone },
                 { "title block as you work", TitleBlockAsYouWork }, { "title block of a locked drawing", TitleBlockLocked },
-                { "title block of two models", TitleBlockOfTwo },
+                { "title block of two models", TitleBlockOfTwo }, { "title block by itself", TitleBlockByItself },
                 { "walk a part", delegate { Walk("part"); } }, { "walk an assembly", delegate { Walk("assembly"); } }, { "walk a drawing", delegate { Walk("drawing"); } },
                 { "windows", Windows }, { "names", NamesOfFiles }, { "folders", Folders }, { "property types", PropertyTypes },
                 { "property values", PropertyValues }, { "configurations", ManyConfigurations }, { "parts generator", FromGenerator },
@@ -499,6 +499,56 @@ namespace PdmLite.Test
             Fill(drawing);
             Same("two models that disagree give no title", "", Property(drawing, "PartName"));
             Same("what they agree on is taken", "C-1", Property(drawing, "CadNum"));
+        }
+
+        static void Pump() { for (int i = 0; i < 20; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(25); } }
+
+        /// <summary>The same, by what SOLIDWORKS says happens, as the add-in hears it.</summary>
+        static void TitleBlockByItself()
+        {
+            IModelDoc2 part = Part("Heard.SLDPRT");
+            Write(part, "PartName", "First title");
+            int errors = 0, warnings = 0;
+            using (TitleBlocks blocks = new TitleBlocks((SldWorks)_sw) { AlsoHidden = true })
+            {
+                IModelDoc2 drawing = New(swUserPreferenceStringValue_e.swDefaultTemplateDrawing, 0);
+                Pump();
+                Say("a new drawing is listened to", blocks.Listening == 1, blocks.Listening + "");
+                Say("a view went in", View(drawing, At("Heard.SLDPRT"), 0.1) != null, "");
+                Pump();
+                Same("its first view gives the title", "First title", Property(drawing, "PartName"));
+                Write(part, "PartName", "Second title");
+                SaveAs(drawing, At("Heard.SLDDRW"));
+                Same("the first save takes a changed title", "Second title", Property(drawing, "PartName"));
+                blocks.Busy = true;
+                _sw.CloseDoc("Heard.SLDDRW");
+                drawing = (IModelDoc2)_sw.OpenDoc6(At("Heard.SLDDRW"), (int)swDocumentTypes_e.swDocDRAWING, (int)swOpenDocOptions_e.swOpenDocOptions_Silent, "", ref errors, ref warnings);
+                Same("in the saved file", "Second title", Property(drawing, "PartName"));
+                blocks.Busy = false;
+                _sw.ActivateDoc3("Heard.SLDDRW", false, 0, ref errors);
+                Pump();
+                Same("the opened one is listened to again", 1, blocks.Listening);
+                part = Doc(At("Heard.SLDPRT")); // it was closed with its drawing
+                Write(part, "PartName", "Third title");
+                drawing.SetSaveFlag();
+                Say("saved", drawing.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings), errors + "");
+                Same("so does the next", "Third title", Property(drawing, "PartName"));
+                Same("in the file too", false, drawing.GetSaveFlag());
+                _sw.ActivateDoc3("Heard.SLDPRT", false, 0, ref errors);
+                Pump();
+                Write(part, "PartName", "Fourth title");
+                _sw.ActivateDoc3("Heard.SLDDRW", false, 0, ref errors);
+                Pump();
+                Same("coming to the front does it", "Fourth title", Property(drawing, "PartName"));
+                blocks.Busy = true;
+                Write(part, "PartName", "Fifth title");
+                drawing.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+                Same("not while a command is at work", "Fourth title", Property(drawing, "PartName"));
+                blocks.Busy = false;
+                _sw.CloseDoc("Heard.SLDDRW");
+                Pump();
+                Say("a closed one is let go", blocks.Listening == 0, blocks.Listening + "");
+            }
         }
 
         /// <summary>Every change of state there is, with a check of everything after each.</summary>
