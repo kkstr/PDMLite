@@ -51,10 +51,6 @@ This is the suggested order, not k's decision.
    [decisions.md](decisions.md#questions-from-testing). The tests are in `addin/test/Nested.cs`.
 5. Give AI agents a read-only way in, through the API. Start with what the API already offers.
 
-## Known faults
-
-- The Windows test `files_are_listed_first_and_downloaded_when_opened` is flaky: "Access is denied".
-
 ## Known limits of the vault core
 
 - Each backup is a full copy. Files that never change could be shared between backups on the same drive, but that also

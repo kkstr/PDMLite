@@ -17,13 +17,14 @@ use pdm_helper::shell::Entries;
 use serde_json::{Value, json};
 use vault::{Action, Actor, CheckIn, NewUser, Reference, Vault};
 use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
+use working::Turn;
 
 /// Windows gives files this mark while their content is not on the computer.
 const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
 
-/// A file to write when the program asks for the history of P.SLDPRT, which is in the middle of
-/// its look at the vault.
-type Meanwhile = Arc<Mutex<Option<PathBuf>>>;
+/// Something to do when the server gets a certain request, such as "POST /api/v1/folders", before it answers.
+/// The program is in the middle of its look at the vault then.
+type Meanwhile = Arc<Mutex<Option<(&'static str, Box<dyn FnOnce() + Send>)>>>;
 
 struct Setup {
     dir: PathBuf,
@@ -137,13 +138,16 @@ impl Setup {
         let hook = meanwhile.clone();
         let app = pdm_server::app(root).layer(axum::middleware::from_fn(
             move |request: axum::extract::Request, next: axum::middleware::Next| {
-                if request.uri().path().ends_with("/P.SLDPRT/versions")
-                    && let Some(path) = hook.lock().unwrap().take()
-                {
-                    fs::create_dir_all(path.parent().unwrap()).unwrap();
-                    fs::write(path, b"my work").unwrap();
+                let asked = format!("{} {}", request.method(), request.uri().path());
+                let act = hook.lock().unwrap().take_if(|(at, _)| asked.ends_with(*at));
+                async move {
+                    if let Some((_, act)) = act {
+                        // Not on the server's own threads: renaming a folder asks the program first,
+                        // and that asks the server.
+                        tokio::task::spawn_blocking(act).await.unwrap();
+                    }
+                    next.run(request).await
                 }
-                next.run(request)
             },
         ));
         runtime.spawn(async move { axum::serve(listener, app).await });
@@ -177,6 +181,10 @@ impl Setup {
             let _ = program.kill();
             let _ = program.wait();
         }
+    }
+
+    fn meanwhile(&self, request: &'static str, act: impl FnOnce() + Send + 'static) {
+        *self.meanwhile.lock().unwrap() = Some((request, Box::new(act)));
     }
 
     fn vault(&self) -> Vault {
@@ -261,6 +269,14 @@ fn online_only(path: &Path) -> bool {
 
 fn read_only(path: &Path) -> bool {
     fs::metadata(path).unwrap().permissions().readonly()
+}
+
+/// Writes to a file that isn't checked out. In a turn, because the program protects such a file again
+/// at its next look, which could be before the content is there.
+fn write_anyway(path: &Path, content: &[u8]) {
+    let turn = Turn::take();
+    turn.set_writable(path, true).unwrap();
+    fs::write(path, content).unwrap();
 }
 
 /// The Status column, read the way Explorer reads it.
@@ -479,12 +495,7 @@ fn a_changed_file_is_not_replaced_after_a_move() {
     let p = s.path("P.SLDPRT");
     s.wait("the listing", || p.exists());
     // Emptied without ever being downloaded, which is as little as a change can leave behind.
-    working::set_writable(&p, true).unwrap();
-    fs::File::options()
-        .write(true)
-        .truncate(true)
-        .open(&p)
-        .unwrap();
+    write_anyway(&p, b"");
     s.vault()
         .move_to(&s.actor("PC"), "P.SLDPRT", "Jigs")
         .unwrap();
@@ -537,7 +548,11 @@ fn a_file_that_appears_during_a_move_is_not_replaced() {
         .move_to(&s.actor("PC"), "P.SLDPRT", "Jigs")
         .unwrap();
     let new = s.path(r"Jigs\P.SLDPRT");
-    *s.meanwhile.lock().unwrap() = Some(new.clone());
+    let appears = new.clone();
+    s.meanwhile("/P.SLDPRT/versions", move || {
+        fs::create_dir_all(appears.parent().unwrap()).unwrap();
+        fs::write(appears, b"my work").unwrap();
+    });
     fs::remove_file(s.dir.join("helper.log")).unwrap();
     s.start();
     // It writes there once it has finished a look at the vault.
@@ -567,12 +582,14 @@ fn a_change_that_keeps_size_and_time_is_not_taken_for_the_old_content() {
     s.wait("the file to be tracked", || {
         tracked(&p).is_some_and(|(n, _)| n == 1)
     });
-    working::set_writable(&p, true).unwrap();
+    let turn = Turn::take();
+    turn.set_writable(&p, true).unwrap();
     let mut file = fs::File::options().write(true).open(&p).unwrap();
     file.write_all(b"two").unwrap();
     file.set_modified(saved).unwrap();
     drop(file);
-    working::set_writable(&p, false).unwrap();
+    turn.set_writable(&p, false).unwrap();
+    drop(turn);
     s.a_while();
     // "Free up space" in Explorer.
     let done = Command::new("attrib").args(["+U", "-P"]).arg(&p).status();
@@ -624,8 +641,7 @@ fn work_in_the_folder_is_never_lost() {
             .success()
     );
     // Work that was never checked in, on a file that wasn't checked out.
-    working::set_writable(&q, true).unwrap();
-    fs::write(&q, b"by accident").unwrap();
+    write_anyway(&q, b"by accident");
     fs::create_dir(s.path("Mine")).unwrap();
     fs::write(s.path(r"Mine\New.SLDPRT"), b"new").unwrap();
 
@@ -748,10 +764,10 @@ fn a_bad_name_from_the_server_is_left_out_and_the_rest_is_listed() {
     // Added after the bad one, and after it in the list.
     s.add("Good.txt", "", b"good");
     s.wait("the listing", || s.path("Good.txt").exists());
-    s.a_while();
+    s.wait("the report", || {
+        fs::read_to_string(s.dir.join("helper.log")).is_ok_and(|log| log.contains("can't be kept"))
+    });
     assert!(!s.dir.join("outside").exists());
-    let log = fs::read_to_string(s.dir.join("helper.log")).unwrap();
-    assert!(log.contains("can't be kept"), "{log}");
 }
 
 /// The same folder written with a doubled slash and in other capitals.
@@ -955,8 +971,7 @@ fn signing_out_clears_only_unchanged_closed_copies() {
     let out = s.helper(&["check-out", top.to_str().unwrap()]);
     assert!(out.contains("\"ok\""), "{out}");
     let changed = s.path("Changed.SLDPRT");
-    working::set_writable(&changed, true).unwrap();
-    fs::write(&changed, b"work that is nowhere else").unwrap();
+    write_anyway(&changed, b"work that is nowhere else");
     working::set_writable(&changed, false).unwrap();
     fs::write(s.path("New.txt"), b"never added").unwrap();
     fs::write(s.path("~$Locked.SLDPRT"), b"k").unwrap();
@@ -1220,7 +1235,16 @@ fn a_folder_with_work_stays_when_the_vault_cannot_be_asked() {
             settings["server"] = json!("http://127.0.0.1:1");
         }
         fs::write(s.dir.join("helper.json"), settings.to_string()).unwrap();
-        s.a_while();
+        // With other settings the program lets go of the folder and connects it again, and Windows
+        // refuses nothing in between. It writes this once it is back.
+        let back = if signed_out {
+            "signed out"
+        } else {
+            "127.0.0.1:1"
+        };
+        s.wait("the new settings", || {
+            fs::read_to_string(s.dir.join("helper.log")).is_ok_and(|log| log.contains(back))
+        });
         assert!(fs::rename(s.path("Parts"), s.dir.join("gone")).is_err());
         assert_eq!(fs::read(&p).unwrap(), b"my work");
         // An empty one is nobody's loss.
@@ -1319,4 +1343,74 @@ fn a_replaced_version_is_told_from_the_copy_that_is_here() {
     assert!(answer.contains("\"ok\""), "{answer}");
     assert_eq!(fs::read(&p).unwrap(), b"p one, better");
     s.wait("the status to clear", || !status(&p).contains("replaced"));
+}
+
+/// The program lifts a file's protection to write its status, and puts it back. When a check-out came
+/// in between, the file was left read-only, or could not be replaced: "Access is denied".
+#[test]
+fn a_check_out_and_the_status_wait_for_each_other() {
+    let mut s = Setup::new("turns");
+    s.add("P.SLDPRT", "", b"one");
+    let p = s.path("P.SLDPRT");
+    s.wait("the listing", || p.exists());
+    assert_eq!(fs::read(&p).unwrap(), b"one");
+    // Stopped while it writes the status, it would leave the file writable.
+    s.a_while();
+    s.stop();
+    fs::remove_file(s.dir.join("helper.log")).unwrap();
+    let turn = Turn::take();
+    // Its first look writes the status of every file.
+    s.start();
+    let mut check_out = s.spawn_helper(&["check-out", p.to_str().unwrap()]);
+    // Shorter than the other tests wait, because they take turns with this one.
+    std::thread::sleep(Duration::from_millis(300));
+    let log = fs::read_to_string(s.dir.join("helper.log")).unwrap_or_default();
+    assert_eq!(log, "", "the first look was over");
+    assert!(check_out.try_wait().unwrap().is_none());
+    assert!(read_only(&p));
+    drop(turn);
+    let answer = check_out.wait_with_output().unwrap();
+    let answer = String::from_utf8_lossy(&answer.stdout);
+    assert!(answer.contains("\"ok\""), "{answer}");
+    // Not even for a moment, because SOLIDWORKS opens it now.
+    let end = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < end {
+        assert!(!read_only(&p));
+    }
+}
+
+/// The folder in the vault was listed under its old name just before.
+#[test]
+fn a_folder_renamed_during_a_look_at_the_vault_does_not_come_back() {
+    let s = Setup::new("renamed");
+    let folders = || s.vault().folders().unwrap();
+    fs::create_dir_all(s.path(r"Jigs\Drill")).unwrap();
+    s.wait("the folders in the vault", || {
+        folders() == ["Jigs", "Jigs/Drill"]
+    });
+    s.a_while();
+    // The program asks for the new folder after it has read which folders are here.
+    let (from, to) = (s.path("Jigs"), s.path("Tools"));
+    s.meanwhile("POST /api/v1/folders", move || {
+        fs::rename(from, to).unwrap()
+    });
+    fs::create_dir(s.path("New folder")).unwrap();
+    s.wait("the new name", || {
+        folders() == ["New folder", "Tools", "Tools/Drill"]
+    });
+    s.a_while();
+    assert!(!s.path("Jigs").exists());
+
+    // As in Explorer, where a new folder gets its name a moment after it is made.
+    let (from, to) = (s.path("Another"), s.path("Named"));
+    s.meanwhile("POST /api/v1/folders", move || {
+        fs::rename(from, to).unwrap()
+    });
+    fs::create_dir(s.path("Another")).unwrap();
+    s.wait("the name it was given", || {
+        folders() == ["Named", "New folder", "Tools", "Tools/Drill"]
+    });
+    s.a_while();
+    assert!(!s.path("Another").exists());
+    assert_eq!(folders(), ["Named", "New folder", "Tools", "Tools/Drill"]);
 }

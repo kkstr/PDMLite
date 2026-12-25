@@ -31,7 +31,8 @@ cargo fmt --all
   which tests it in a hidden SOLIDWORKS with a temporary vault and new files. `-Suite edges` runs only the unusual cases, and
   part of a case's name only that one, which takes seconds instead of minutes.
 - That test needs SOLIDWORKS closed. Check or ask k first, and never close it yourself.
-- One Windows test is flaky: `files_are_listed_first_and_downloaded_when_opened` can fail with "Access is denied".
+- `pdm-helper` and `pdm-explorer` work on the same files at the same time. Change a file's read-only setting only through
+  `working`, which has them take turns.
 
 ## Where this fits
 
