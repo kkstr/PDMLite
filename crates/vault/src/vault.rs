@@ -103,6 +103,7 @@ impl Vault {
         let key = name::key(name);
         let allowed = |tx: &Tx| {
             require_unused(tx, name)?;
+            require_apart(tx, &[Place::new(name, "")], "")?;
             let mut card = BTreeMap::new();
             card::apply(&mut card, &details.card, &tx.variable_names()?)?;
             let references = details.references.as_deref().unwrap_or_default();
@@ -151,6 +152,7 @@ impl Vault {
             if folder.split('/').any(|part| part.starts_with("~$")) {
                 return Err(Error::Invalid("a folder name can't start with ~$".into()));
             }
+            require_apart(tx, &[Place::new(name, &folder)], "")?;
             Ok(folder)
         };
 
@@ -387,6 +389,7 @@ impl Vault {
             if folder.split('/').any(|part| part.starts_with("~$")) {
                 return Err(Error::Invalid("a folder name can't start with ~$".into()));
             }
+            require_apart(tx, &[], &folder)?;
             tx.keep_folder(&folder)?;
             Ok(folder)
         })
@@ -436,6 +439,11 @@ impl Vault {
                 }
             }
             if folder != old {
+                let place = Place {
+                    was: Some((&name, &old)),
+                    ..Place::new(&name, &folder)
+                };
+                require_apart(tx, &[place], "")?;
                 tx.set_folder(file, &folder)?;
                 tx.insert_log_was(actor, "move", file, &old)?;
             }
@@ -562,6 +570,7 @@ impl Vault {
             tx.set_deleted(file, false)?;
             // Its folder may have been removed, or made again with another spelling, meanwhile.
             let folder = folder_as_stored(tx, &info(tx, &name)?.folder)?;
+            require_apart(tx, &[Place::new(&name, &folder)], "")?;
             tx.set_folder(file, &folder)?;
             tx.insert_log(actor, "recover", file, None)
         })
@@ -878,6 +887,68 @@ fn folder_as_stored(tx: &Tx, folder: &str) -> Result<String> {
     Ok(parts.join("/"))
 }
 
+/// Where a file is going to be, and its name and folder until now if it is in the vault.
+struct Place<'a> {
+    name: &'a str,
+    folder: &'a str,
+    was: Option<(&'a str, &'a str)>,
+}
+
+impl<'a> Place<'a> {
+    fn new(name: &'a str, folder: &'a str) -> Self {
+        let was = None;
+        Self { name, folder, was }
+    }
+}
+
+/// Refuses to put a file and a folder with the same name in one place, which Windows can't have.
+/// `folder` is one that is made by itself. Where both are there already, from before this was
+/// refused, they stay usable.
+fn require_apart(tx: &Tx, places: &[Place], folder: &str) -> Result<()> {
+    let path = |name: &str, folder: &str| match folder {
+        "" => name::key(name),
+        folder => name::key(&format!("{folder}/{name}")),
+    };
+    let refused = |path: &str| {
+        Err(Error::Conflict(format!(
+            "a file and a folder can't have the same name in one place: {path}"
+        )))
+    };
+    let mut made = Vec::new();
+    for folder in places.iter().map(|place| place.folder).chain([folder]) {
+        let ends = folder.match_indices('/').map(|(end, _)| end);
+        for end in ends.chain([folder.len()]).filter(|&end| end > 0) {
+            if tx.folder(&name::key(&folder[..end]))?.is_none() {
+                made.push(&folder[..end]);
+            }
+        }
+    }
+    for place in places {
+        let new = path(place.name, place.folder);
+        let stays = place
+            .was
+            .is_some_and(|(name, folder)| path(name, folder) == new);
+        if made.iter().any(|folder| name::key(folder) == new)
+            || (!stays && tx.folder(&new)?.is_some())
+        {
+            return refused(&new);
+        }
+    }
+    for folder in made {
+        let (above, last) = folder.rsplit_once('/').unwrap_or(("", folder));
+        if let Some((_, there)) = tx.file(&name::key(last))?
+            && !there.deleted
+            && name::key(&there.folder) == name::key(above)
+            && !places
+                .iter()
+                .any(|place| place.was.is_some_and(|(name, _)| name == there.name))
+        {
+            return refused(folder);
+        }
+    }
+    Ok(())
+}
+
 /// What a relocation comes down to, once everything about it has been checked.
 struct Plan {
     moves: Vec<PlannedMove>,
@@ -938,6 +1009,14 @@ fn plan(tx: &Tx, change: &Relocation, details: &[UpdateDetails]) -> Result<Plan>
             folder,
         });
     }
+    let places: Vec<_> = moves
+        .iter()
+        .map(|step| Place {
+            was: Some((&step.old.name, &step.old.folder)),
+            ..Place::new(&step.name, &step.folder)
+        })
+        .collect();
+    require_apart(tx, &places, "")?;
 
     let mut updates: Vec<PlannedUpdate> = Vec::new();
     let mut updated = Vec::new();

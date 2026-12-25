@@ -65,6 +65,8 @@ PUT /admin/workflow with the same shape, checked as a whole. A state with files 
 ## Folders
 GET /folders -> ["Parts", "Parts/Brackets", ...] including empty ones; POST /folders {path} makes it and its parents, and is fine if it is there;
 POST /folders/delete {path}: only when empty, 409 otherwise. Names follow the vault's name check for folders. Without regard to case.
+A file and a folder can't have the same name in one place, because Windows can't have that: whatever would make it so, also adding, renaming, moving or
+recovering a file, gets 409. A vault that has such a pair from before keeps working.
 
 ## Signing in on Windows
 - POST /sign-in as today, for any enabled user. The key belongs to the user and the computer.
