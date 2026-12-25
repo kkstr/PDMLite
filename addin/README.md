@@ -125,6 +125,7 @@ The panel lists the open file and everything it uses:
     One inside a virtual component is refused: save that component as a file of its own.
   - The copy is an ordinary part, no longer marked as Toolbox's, because SOLIDWORKS looks for those in the Toolbox folder.
   - The assembly is closed and opened again while this is done.
+  - A Toolbox part can't be checked in by itself. Check in the assembly or drawing that uses it.
 - A virtual component is stored inside its assembly, and is no file in the vault. The files used by a virtual
   subassembly are, and are offered at check-in like the others.
 - If a part is missing on this computer, at any level, SOLIDWORKS leaves it out of the mass. The weight then stays as it was, and you

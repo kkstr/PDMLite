@@ -25,7 +25,7 @@ namespace PdmLite.Test
                 { "outside a subassembly", OutsideSubassembly }, { "outside in a virtual assembly", OutsideInVirtual },
                 { "outside cancelled or failed", OutsideFails }, { "outside not saved", OutsideUnsaved }, { "outside without a window", OutsideQuiet },
                 { "outside on another computer", OutsideElsewhere },
-                { "outside beside unsaved work", BesideUnsaved },
+                { "outside alone", LibraryAlone }, { "outside beside unsaved work", BesideUnsaved },
             };
         }
 
@@ -654,6 +654,27 @@ namespace PdmLite.Test
                 File.Move(library + ".gone", library);
             }
             Same("the library is as it was", before, Print(library));
+        }
+
+        /// <summary>Check in on the library's part itself, chosen in the panel or in front, would write into the library.</summary>
+        static void LibraryAlone()
+        {
+            string library = Standard("nuts", "AL nut.SLDPRT", "M8"), before = Print(library);
+            AssemblyOf("AL top.SLDASM", library + "|M8");
+            Person user = new Person();
+            foreach (string how in new[] { "open", "closed" })
+            {
+                if (how == "closed") _sw.CloseAllDocuments(true);
+                string refused = "";
+                try { Actions(user).Do("check-in", new[] { library }); }
+                catch (VaultException ex) { refused = ex.Message; }
+                Say(how + ", refused, with what to do", refused.Contains(library) && refused.Contains("Check in the assembly"), refused);
+                Same(how + ", the library is as it was", before, Print(library));
+                Say(how + ", and the vault doesn't have it", !Now(library).InVault, "");
+            }
+            Actions(user).Do("check-in", new[] { At("AL top.SLDASM") });
+            Sound("with the assembly it goes", Hardware(@"Nuts & Washers\AL nut.SLDPRT"), Now(At("AL top.SLDASM")).State, false);
+            Same("and the library is still as it was", before, Print(library));
         }
 
         /// <summary>Taking a part in closes the assembly, and with it every part that is only open in it.</summary>

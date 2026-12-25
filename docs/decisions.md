@@ -99,7 +99,8 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   - The copy loses its Toolbox mark. SOLIDWORKS' help says that it looks for Toolbox parts in the Toolbox folder first.
   - Everything in the check-in that uses the part is changed together. Refused: one user of it isn't checked out, it is used in a
     virtual component, or two different files have the name.
-  - A file outside the vault folder that is checked in by itself, not as part of another, is still stored as before.
+  - A Toolbox part that is checked in by itself is refused, because that would write into the Toolbox's file. Any other file
+    outside the vault folder that is checked in by itself, not as part of another, is still stored as before.
 - How a check-in replaces the latest version (Claude's proposal, 2026-12-24), written out in the
   [shared contract](admin-api.md#replacing-the-latest-version). In short: off unless ticked at that check-in; only the
   latest version, by whoever has the file checked out; the number stays and the history says what was replaced; refused if

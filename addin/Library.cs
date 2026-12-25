@@ -122,6 +122,9 @@ namespace PdmLite
                 bool inside = Inside(root, file.Path) || status.InVault && status.Expected == "";
                 if (inside || !users.ContainsKey(file.Path))
                 {
+                    if (!status.Missing && !inside && IsToolbox(file.Path))
+                        throw new VaultException(file.Name + " is a Toolbox part, at " + file.Path + ", and the files of the Toolbox are never changed. " +
+                            "Check in the assembly or drawing that uses it instead: a copy then goes into the vault with it. Nothing was changed.");
                     if (!status.Missing && status.Refusal("check-in") == null) _editable[file.Path] = !status.InVault;
                     continue;
                 }
@@ -170,7 +173,7 @@ namespace PdmLite
             // SOLIDWORKS says this of a part it only rebuilt, too. There is no telling, so what it has goes into the copy.
             outsider.Unsaved = doc != null && doc.GetSaveFlag();
             Look about = LookAt(outsider.Path);
-            outsider.Toolbox = about.Toolbox || InToolbox(outsider.Path) != null;
+            outsider.Toolbox = IsToolbox(outsider.Path, about);
             outsider.Record = Checksum(outsider.Path) + "|" + about.Created;
 
             // Not counting the vault's own copy, which is what will be used.
@@ -269,6 +272,10 @@ namespace PdmLite
             folder = (language < 0 ? folder : folder.Substring(0, language)).TrimEnd('\\') + "\\browser\\";
             return folder.Length > 10 && path.StartsWith(folder, StringComparison.OrdinalIgnoreCase) ? path.Substring(folder.Length) : null;
         }
+
+        bool IsToolbox(string path) { return FileStatus.KindOf(path) == "part" && IsToolbox(path, LookAt(path)); }
+
+        bool IsToolbox(string path, Look about) { return about.Toolbox || InToolbox(path) != null; }
 
         string Category(string path)
         {
