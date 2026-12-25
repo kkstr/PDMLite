@@ -209,8 +209,12 @@ the parts an assembly uses. Shift+F10 on a selected file goes straight to that l
     and tries odd names, property types, configurations, two computers, an unreachable server and more.
     `test/Nested.cs` adds assemblies in assemblies, virtual and mirrored parts: `-Suite nested` runs those alone.
     `test/Outside.cs` has Toolbox parts and other files outside the vault folder, with a made-up Toolbox: `-Suite outside`.
-  - Without `-Suite`, everything runs, in four parts of up to 7 minutes with a new SOLIDWORKS for each. SOLIDWORKS keeps about 50 MB
-    for every file it has closed, also without PDMLite (measured on 2026-12-25), and in one go it ran short of memory.
+  - Without `-Suite`, everything runs, in eight parts of up to 7 minutes with a new SOLIDWORKS for each. SOLIDWORKS keeps about 50 MB
+    for every file it has closed, also without PDMLite (measured on 2026-12-25), and in one go it ran short of memory. So
+    `-Suite nested` runs in two parts and `-Suite outside` in four.
+  - What the test says is shown as it goes. SOLIDWORKS is stopped, and the test fails with the name of the case, when it takes
+    more than 12 GB (`-MostGB`) or less than 8 GB can still be committed (`-LeastFreeGB`). `memory.log` beside the results has
+    what it took.
   - Any other word runs the cases whose name has it, such as `-Suite "get latest"`. Commas separate several.
   - A window that SOLIDWORKS or PDMLite leaves open is reported and closed, so a run doesn't hang.
   - After finding a bug, add a case for it first and see it fail.
