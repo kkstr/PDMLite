@@ -25,7 +25,7 @@ namespace PdmLite.Test
                 { "outside a subassembly", OutsideSubassembly }, { "outside in a virtual assembly", OutsideInVirtual },
                 { "outside cancelled or failed", OutsideFails }, { "outside not saved", OutsideUnsaved }, { "outside without a window", OutsideQuiet },
                 { "outside on another computer", OutsideElsewhere },
-                { "outside alone", LibraryAlone }, { "outside edited in the vault", EditedInVault }, { "outside beside unsaved work", BesideUnsaved },
+                { "outside alone", LibraryAlone }, { "outside edited in the vault", EditedInVault }, { "outside beside unsaved work", BesideUnsaved }, { "outside not put back", NotPutBack }, { "outside copy not removed", NotRemoved }, { "outside put back", PutBack },
             };
         }
 
@@ -750,6 +750,108 @@ namespace PdmLite.Test
             Actions(user).Do("check-in", new[] { At("BE top.SLDASM") });
             Same("checked in together, the change is in the vault", "Only in memory", Card(plate).Text("Description"));
             AllInside("together", Doc(At("BE top.SLDASM")));
+        }
+
+        /// <summary>The check-in fails, and just then another program holds the assembly, so that it can't be put back.</summary>
+        static void NotPutBack()
+        {
+            string library = Standard("nuts", "NP nut.SLDPRT", "M8"), top = At("NP top.SLDASM"), said = "";
+            AssemblyOf("NP top.SLDASM", library + "|M8");
+            string was = Print(top).Split(' ')[0];
+            bool stop = false;
+            Thread holder = new Thread(delegate()
+            {
+                FileStream held = null;
+                while (!stop && held == null)
+                {
+                    try { if (Print(top).Split(' ')[0] != was) held = new FileStream(top, FileMode.Open, FileAccess.Read, FileShare.Read); }
+                    catch (IOException) { }
+                    Thread.Sleep(5);
+                }
+                while (!stop) Thread.Sleep(20);
+                if (held != null) held.Dispose();
+            });
+            holder.Start();
+            try
+            {
+                Failing(new Person(), "check-in:NP top.SLDASM", delegate(VaultActions actions)
+                {
+                    try { actions.Do("check-in", new[] { top }); }
+                    catch (VaultException ex) { said = ex.Message; }
+                });
+            }
+            finally { stop = true; holder.Join(); }
+            Say("the test held it", Print(top).Split(' ')[0] != was, "");
+            Say("it still says what failed", said.Contains("made to fail") || said.Contains("could not save"), said);
+            Say("it doesn't say that it is as before", said.Contains("could not be put back") && !said.Contains("NP top.SLDASM is as before"), said);
+            string kept = Directory.GetDirectories(Path.GetTempPath(), "pdmlite-library-*").FirstOrDefault(said.Contains);
+            Say("and names a folder that is there", kept != null, said);
+            if (kept == null) return;
+            Say("with the assembly from before in it", Directory.GetFiles(kept, "NP top.SLDASM", SearchOption.AllDirectories).Any(f => Print(f).Split(' ')[0] == was), "");
+            _sw.CloseAllDocuments(true);
+            Directory.Delete(kept, true);
+        }
+
+        /// <summary>The check-in of the new copy fails, and another program holds it, so that it can't be taken away again.</summary>
+        static void NotRemoved()
+        {
+            string library = Standard("nuts", "NR nut.SLDPRT", "M8"), top = At("NR top.SLDASM"), there = Hardware(@"Nuts & Washers\NR nut.SLDPRT"), said = "";
+            AssemblyOf("NR top.SLDASM", library + "|M8");
+            bool stop = false;
+            FileStream held = null;
+            Thread holder = new Thread(delegate()
+            {
+                while (!stop && held == null)
+                {
+                    try { if (File.Exists(there)) held = new FileStream(there, FileMode.Open, FileAccess.Read, FileShare.Read); }
+                    catch (IOException) { }
+                    Thread.Sleep(2);
+                }
+            });
+            holder.Start();
+            try
+            {
+                try { Actions(new Person()).Do("check-in", new[] { top }); }
+                catch (VaultException ex) { said = ex.Message; }
+                catch (IOException ex) { said = "IOException: " + ex.Message; }
+            }
+            finally { stop = true; holder.Join(); if (held != null) held.Dispose(); }
+            Say("the test held it", File.Exists(there) && !Now(there).InVault, "");
+            Say("it says what failed, and names the copy that is left", said.Contains("could not be removed") && said.Contains(there) && !said.StartsWith("IOException"), said);
+            if (File.Exists(there)) { File.SetAttributes(there, FileAttributes.Normal); File.Delete(there); }
+        }
+
+        static void PutBack()
+        {
+            // In the vault with a path outside, checked out, and not changed since.
+            string library = Standard("nuts", "PB nut.SLDPRT", "M8"), top = At("PB top.SLDASM"), said = "";
+            AssemblyOf("PB top.SLDASM", library + "|M8");
+            _sw.CloseAllDocuments(true);
+            StoreAsItIs(library);
+            File.SetAttributes(library, FileAttributes.Normal);
+            StoreAsItIs(top, library);
+            Actions(new Person()).Do("check-out", new[] { top });
+            string was = Print(top).Split(' ')[0];
+            Failing(new Person(), "check-in:PB top.SLDASM", delegate(VaultActions actions)
+            {
+                try { actions.Do("check-in", new[] { top }); }
+                catch (VaultException ex) { said = ex.Message; }
+            });
+            Same("put back", was, Print(top).Split(' ')[0]);
+            Say("and it says so", said.Contains("PB top.SLDASM is as before"), said);
+
+            // The very same file lies where the copy goes, and isn't in the vault. This check-in didn't put it there.
+            string twin = Standard("nuts", "PB twin.SLDPRT", "M8"), there = Hardware(@"Nuts & Washers\PB twin.SLDPRT");
+            Directory.CreateDirectory(Path.GetDirectoryName(there));
+            File.Copy(twin, there);
+            was = Print(there).Split(' ')[0];
+            AssemblyOf("PB second.SLDASM", twin + "|M8");
+            Failing(new Person(), "check-in:PB twin.SLDPRT", delegate(VaultActions actions)
+            {
+                try { actions.Do("check-in", new[] { At("PB second.SLDASM") }); Say("it failed", false, ""); }
+                catch (VaultException) { }
+            });
+            Same("a file that was there before stays as it was", was, File.Exists(there) ? Print(there).Split(' ')[0] : "(gone)");
         }
     }
 }

@@ -125,7 +125,8 @@ The panel lists the open file and everything it uses:
   - Everything that uses such a part is changed at once. If something that uses it isn't checked out, check that out first.
     One inside a virtual component is refused: save that component as a file of its own.
   - The copy is an ordinary part, no longer marked as Toolbox's, because SOLIDWORKS looks for those in the Toolbox folder.
-  - The assembly is closed and opened again while this is done.
+  - The assembly is closed and opened again while this is done. If it fails, everything is put back. A file that can't be put back
+    is named, with the folder in Temp that holds it as it was.
   - A Toolbox part can't be checked in by itself. Check in the assembly or drawing that uses it.
 - A virtual component is stored inside its assembly, and is no file in the vault. The files used by a virtual
   subassembly are, and are offered at check-in like the others.
