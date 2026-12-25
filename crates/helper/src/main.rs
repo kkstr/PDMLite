@@ -19,7 +19,7 @@ use vault::{
 use working::{Source, Standing};
 
 use pdm_helper::api::{self, Refused};
-use pdm_helper::client::{Client, TOO_OLD_TO_REPLACE, UploadHeader, unsure};
+use pdm_helper::client::{Client, TOO_OLD_TO_REPLACE, UploadHeader, unreachable, unsure};
 use pdm_helper::settings::{self, Clearing, Settings};
 
 #[derive(Parser)]
@@ -590,6 +590,8 @@ fn sign_out(path: &Path) -> Result<Value> {
     let client = Client::new(&settings.server, &settings.key);
     // Which files are checked out here, and what they use: all of that stays on the computer.
     let needed = client.me().and_then(|me| needed_here(&client, &me));
+    // Not tried a second time below, because each try can take a while.
+    let answers = !needed.as_ref().is_err_and(unreachable);
     let (held, keep) = match needed {
         Ok(found) => (found.0, Some(found.1)),
         // Without the server there is no telling what may be cleared, so nothing is.
@@ -613,7 +615,7 @@ fn sign_out(path: &Path) -> Result<Value> {
             .with_context(|| format!("writing {}", request.display()))?;
     }
     // Signed out here also when the server can't be told.
-    let told = client.sign_out().is_ok();
+    let told = answers && client.sign_out().is_ok();
     settings.key = String::new();
     settings.keep = true;
     settings.save(path)?;

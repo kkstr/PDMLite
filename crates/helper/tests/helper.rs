@@ -1400,3 +1400,41 @@ fn an_older_server_is_named_and_nothing_is_added() {
     assert_eq!((history.len(), history[0].overwritten.len()), (1, 0));
     assert!(s.vault().file("P.SLDPRT").unwrap().checkout.is_some());
 }
+
+#[test]
+fn signing_out_tries_a_server_that_does_not_answer_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = TempDir::new().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("http://{}", listener.local_addr().unwrap());
+    let tries = Arc::new(AtomicUsize::new(0));
+    let count = tries.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            count.fetch_add(1, Ordering::SeqCst);
+            // Read, so that it is an end without an answer and not a refusal.
+            let _ = std::io::Read::read(&mut stream.unwrap(), &mut [0; 4096]);
+        }
+    });
+    let settings = dir.path().join("PC.json");
+    let content = json!({"server": server, "key": "key", "folder": dir.path().join("folder")});
+    fs::write(&settings, content.to_string()).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pdm-helper"))
+        .env("PDM_HELPER_SETTINGS", &settings)
+        .arg("sign-out")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"confirmed":true}"#);
+    input.unwrap();
+    let output = child.wait_with_output().unwrap();
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(answer["ok"]["signed_out"], true, "{answer}");
+    assert_eq!(answer["ok"]["server_told"], false, "{answer}");
+    assert_eq!(tries.load(Ordering::SeqCst), 1);
+}

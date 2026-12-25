@@ -28,6 +28,14 @@ pub fn unsure(error: &anyhow::Error) -> bool {
     format!("{error:#}").contains(UNSURE)
 }
 
+/// Said when the server gave no answer at all.
+const UNREACHABLE: &str = "can't be reached";
+
+/// Whether a request failed because the server didn't answer.
+pub fn unreachable(error: &anyhow::Error) -> bool {
+    format!("{error:#}").contains(UNREACHABLE)
+}
+
 /// How long the network may be silent. There is no limit on how long a whole request takes, so
 /// that a large file on a slow line still gets there.
 #[derive(Debug, Clone, Copy)]
@@ -102,9 +110,10 @@ impl Client {
         // again with every piece that gets through; the ones for a whole body would not.
         let config = Agent::config_builder()
             .http_status_as_error(false)
-            // Long enough for a sleeping server to answer.
             .timeout_resolve(Some(Duration::from_secs(10)))
-            .timeout_connect(Some(Duration::from_secs(10)))
+            // Only for reaching the server, so it doesn't matter to large files. Long enough for Windows
+            // to try twice more when the first packet is lost.
+            .timeout_connect(Some(Duration::from_secs(4)))
             .timeout_per_read(Some(patience.silence))
             .timeout_per_write(Some(patience.silence))
             .build();
@@ -126,8 +135,8 @@ impl Client {
 
     /// Turns a refusal into an error with the server's own words. `None` means "not found".
     fn check(&self, reply: Result<Response<Body>, ureq::Error>) -> Result<Option<Body>> {
-        let reply = reply
-            .map_err(|e| anyhow!("the vault server at {} can't be reached: {e}", self.server))?;
+        let reply =
+            reply.map_err(|e| anyhow!("the vault server at {} {UNREACHABLE}: {e}", self.server))?;
         let status = reply.status();
         let mut body = reply.into_body();
         if status.is_success() {
@@ -253,9 +262,8 @@ impl Client {
                 "the vault server at {} didn't answer: {e}. {UNSURE}",
                 self.server
             ),
-            other => other.map_err(|e| {
-                anyhow!("the vault server at {} can't be reached: {e}", self.server)
-            })?,
+            other => other
+                .map_err(|e| anyhow!("the vault server at {} {UNREACHABLE}: {e}", self.server))?,
         };
         let status = reply.status().as_u16();
         let text = reply.into_body().read_to_string().unwrap_or_default();
