@@ -237,6 +237,8 @@ namespace PdmLite.Test
                 { "drawing first", DrawingFirst }, { "drawing before its part", DrawingBeforePart }, { "drawing of two parts", DrawingOfTwo },
                 { "drawing without views", DrawingWithoutViews }, { "drawing of a configuration", DrawingOfConfiguration },
                 { "drawing with its part closed", DrawingAlone },
+                { "title block as you work", TitleBlockAsYouWork }, { "title block of a locked drawing", TitleBlockLocked },
+                { "title block of two models", TitleBlockOfTwo },
                 { "walk a part", delegate { Walk("part"); } }, { "walk an assembly", delegate { Walk("assembly"); } }, { "walk a drawing", delegate { Walk("drawing"); } },
                 { "windows", Windows }, { "names", NamesOfFiles }, { "folders", Folders }, { "property types", PropertyTypes },
                 { "property values", PropertyValues }, { "configurations", ManyConfigurations }, { "parts generator", FromGenerator },
@@ -435,6 +437,68 @@ namespace PdmLite.Test
             IModelDoc2 drawing = Open(At("Alone.SLDDRW"));
             Same("number", Now(At("Alone.SLDPRT")).PartNumber, Property(drawing, "PartNo"));
             Say("not changed by only opening it", !Actions(user).Unsaved(new[] { At("Alone.SLDDRW") }).Any(), "");
+        }
+
+        static void Fill(IModelDoc2 drawing) { new CadFile(_sw, drawing).FillTitleBlock(); }
+
+        static void Write(IModelDoc2 doc, string name, string value) { new CadFile(_sw, doc).WriteProperty(name, value); }
+
+        /// <summary>What the add-in does when a drawing is saved or comes to the front. The events themselves aren't run here.</summary>
+        static void TitleBlockAsYouWork()
+        {
+            IModelDoc2 part = Part("Live.SLDPRT");
+            Write(part, "PartName", "First title");
+            Person user = new Person();
+            Actions(user).Do("check-in", null);
+            Actions(user).Do("check-out", new[] { At("Live.SLDPRT") });
+            IModelDoc2 drawing = Drawing("Live.SLDDRW", "Live.SLDPRT");
+            Fill(drawing);
+            Same("a new drawing gets the number before check-in", Now(At("Live.SLDPRT")).PartNumber, Property(drawing, "PartNo"));
+            Same("and the title", "First title", Property(drawing, "PartName"));
+            new CadFile(_sw, drawing).Save();
+            Same("saved", false, drawing.GetSaveFlag());
+            Fill(drawing);
+            Same("nothing is written when nothing changes", false, drawing.GetSaveFlag());
+            Write(part, "PartName", "Second title");
+            Fill(drawing);
+            Same("it follows the model's title", "Second title", Property(drawing, "PartName"));
+            Write(drawing, "PartName", "Typed title");
+            Write(part, "PartName", "Third title");
+            Fill(drawing);
+            Same("a typed title stays", "Typed title", Property(drawing, "PartName"));
+        }
+
+        static void TitleBlockLocked()
+        {
+            IModelDoc2 part = Part("Held.SLDPRT");
+            Write(part, "PartName", "Checked in");
+            Person user = new Person();
+            Actions(user).Do("check-in", null);
+            IModelDoc2 drawing = Drawing("Held.SLDDRW", "Held.SLDPRT");
+            Actions(user).Do("check-in", null);
+            Actions(user).Do("check-out", new[] { At("Held.SLDPRT") });
+            Write(part, "PartName", "Changed since");
+            Say("the drawing may not be written", !new CadFile(_sw, drawing).MayWrite, "");
+            bool changed = drawing.GetSaveFlag();
+            Fill(drawing);
+            Same("a drawing that isn't checked out keeps its title", "Checked in", Property(drawing, "PartName"));
+            Same("and isn't marked as changed by it", changed, drawing.GetSaveFlag());
+            Actions(user).Do("check-out", new[] { At("Held.SLDDRW") });
+            Fill(drawing);
+            Same("checked out, it follows", "Changed since", Property(drawing, "PartName"));
+        }
+
+        static void TitleBlockOfTwo()
+        {
+            IModelDoc2 left = Part("Left.SLDPRT"), right = Part("Right.SLDPRT");
+            Write(left, "PartName", "Left");
+            Write(right, "PartName", "Right");
+            Write(left, "CadNum", "C-1");
+            Write(right, "CadNum", "C-1");
+            IModelDoc2 drawing = Drawing("Pair.SLDDRW", "Left.SLDPRT", "Right.SLDPRT");
+            Fill(drawing);
+            Same("two models that disagree give no title", "", Property(drawing, "PartName"));
+            Same("what they agree on is taken", "C-1", Property(drawing, "CadNum"));
         }
 
         /// <summary>Every change of state there is, with a check of everything after each.</summary>

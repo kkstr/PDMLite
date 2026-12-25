@@ -30,6 +30,12 @@ namespace PdmLite
         Dialogs _dialogs;
         VaultActions _actions;
         ExportRunner _exports;
+        /// <summary>The drawings listened to, which also keeps the delegates alive.</summary>
+        readonly Dictionary<object, DrawingWatch> _drawings = new Dictionary<object, DrawingWatch>();
+        /// <summary>For what has to wait until SOLIDWORKS is done.</summary>
+        Control _poster;
+        /// <summary>Whether a command of ours is at work, which writes into files itself.</summary>
+        bool _busy, _filling;
 
         public bool ConnectToSW(object ThisSW, int Cookie)
         {
@@ -46,6 +52,10 @@ namespace PdmLite
                 AddPanel();
                 _sw.ActiveModelDocChangeNotify += Refresh;
                 _sw.FileCloseNotify += FileClosed;
+                _poster = new Control();
+                IntPtr made = _poster.Handle; // So that it can be posted to.
+                _sw.ActiveModelDocChangeNotify += Activated;
+                Activated();
                 _exports = new ExportRunner(_sw, _helper);
                 Refresh();
                 return true;
@@ -63,7 +73,12 @@ namespace PdmLite
             {
                 _sw.ActiveModelDocChangeNotify -= Refresh;
                 _sw.FileCloseNotify -= FileClosed;
+                _sw.ActiveModelDocChangeNotify -= Activated;
             }
+            foreach (DrawingWatch watch in new List<DrawingWatch>(_drawings.Values)) watch.Stop();
+            _drawings.Clear();
+            if (_poster != null) _poster.Dispose();
+            _poster = null;
             if (_exports != null) _exports.Dispose();
             _exports = null;
             if (_pane != null) _pane.DeleteView();
@@ -193,13 +208,91 @@ namespace PdmLite
 
         int FileClosed(string name, int reason) { Later(); return 0; } // The last file closing isn't a change of active file.
 
+        int Activated() { FillLater(); return 0; }
+
+        /// <summary>Fills the title block of the drawing in front, once SOLIDWORKS is done with what it is telling us about.</summary>
+        void FillLater()
+        {
+            try { if (_poster != null) _poster.BeginInvoke((Action)FillActive); }
+            catch (Exception ex) { Ui.Log(ex.ToString()); }
+        }
+
+        void FillActive()
+        {
+            try
+            {
+                IModelDoc2 doc = _sw == null ? null : _sw.ActiveDoc as IModelDoc2;
+                // One that isn't shown is a copy that is being worked on, not a drawing of the user's.
+                if (!(doc is IDrawingDoc) || !doc.Visible) return;
+                if (!_drawings.ContainsKey(doc)) _drawings[doc] = new DrawingWatch(this, doc);
+                Fill(doc);
+            }
+            catch (Exception ex) { Ui.Log(ex.ToString()); }
+        }
+
+        /// <summary>Called by SOLIDWORKS, also while it saves, so it shows nothing and lets no exception out.</summary>
+        void Fill(IModelDoc2 doc)
+        {
+            if (_busy || _filling || _sw == null) return;
+            _filling = true;
+            try { new CadFile(_sw, doc).FillTitleBlock(); }
+            catch (Exception ex) { Ui.Log(ex.ToString()); }
+            finally { _filling = false; }
+        }
+
+        /// <summary>Listens to one drawing until it is closed, so that its title block follows its models.</summary>
+        class DrawingWatch
+        {
+            readonly Addin _addin;
+            readonly IModelDoc2 _doc;
+            readonly DrawingDoc _events;
+
+            public DrawingWatch(Addin addin, IModelDoc2 doc)
+            {
+                _addin = addin;
+                _doc = doc;
+                _events = (DrawingDoc)doc;
+                _events.FileSaveNotify += Saving;
+                _events.FileSaveAsNotify2 += Saving;
+                _events.ViewNewNotify2 += ViewAdded;
+                _events.DestroyNotify2 += Closing;
+            }
+
+            public void Stop()
+            {
+                try
+                {
+                    _events.FileSaveNotify -= Saving;
+                    _events.FileSaveAsNotify2 -= Saving;
+                    _events.ViewNewNotify2 -= ViewAdded;
+                    _events.DestroyNotify2 -= Closing;
+                }
+                catch (Exception ex) { Ui.Log(ex.ToString()); }
+            }
+
+            // Before the file is written, so that the values are in it.
+            int Saving(string name) { _addin.Fill(_doc); return 0; }
+
+            int ViewAdded(object view) { _addin.FillLater(); return 0; }
+
+            int Closing(int how)
+            {
+                Stop();
+                _addin._drawings.Remove(_doc);
+                return 0;
+            }
+        }
+
         /// <summary>An exception must never escape into SOLIDWORKS.</summary>
         void Run(Action action)
         {
             Cursor.Current = Cursors.WaitCursor;
+            bool busy = _busy;
+            _busy = true;
             try { action(); }
             catch (VaultException ex) { Failed(ex); }
             catch (Exception ex) { Ui.Log(ex.ToString()); _dialogs.Tell("Something went wrong inside PDMLite.\n\n" + ex); }
+            finally { _busy = busy; }
             Cursor.Current = Cursors.Default;
             Refresh();
         }

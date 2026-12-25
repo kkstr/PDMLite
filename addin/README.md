@@ -96,6 +96,9 @@ The panel lists the open file and everything it uses:
   in models; in drawings `PartNo`, `PartName`, `CadNum` and `Number` from the model shown (a value typed over one is
   kept, with a note), `ProjectPath` and the watermark `NOT RELEASED`. `DrawnBy` and `DateOfDrawing` are filled in when a
   file is first added, if empty.
+- A drawing also takes `PartNo`, `PartName`, `CadNum` and `Number` from its models as you work: when it is saved, when it
+  comes to the front and when a view is added. A drawing that is read-only, such as one that isn't checked out, is left as
+  it is, and so is one with a model that isn't loaded. The same rules as at check-in apply.
 - The weight is SOLIDWORKS' mass of the active configuration in kg. A part without a material gets none, unless its mass
   is overridden, and you are told. A weight typed into such a part stays in the file but is not used, and a Weight linked to the mass is never replaced. The other configurations keep their own properties and materials, but no weight,
   because reading it would mean switching configuration.
