@@ -72,7 +72,7 @@ pdm rename Bracket.SLDPRT "Bracket left.SLDPRT"
 | --- | --- |
 | `vault.db` | SQLite database: files, versions, references, check-outs and the change log |
 | `objects/ab/ab12…` | File contents, named by SHA-256. What a check-in replaced is removed after a day, if nothing else has the same content |
-| `incoming/` | Uploads in progress. Anything left here after a crash is unused, and the server removes it when it starts, once it is a day old |
+| `incoming/` | Uploads in progress. Anything left here after a crash is unused, and the server removes it once it is a day old |
 
 Don't copy this folder by hand while it is in use. Use `pdm backup`, which can run at any time.
 

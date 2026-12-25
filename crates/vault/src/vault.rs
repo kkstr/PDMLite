@@ -13,10 +13,10 @@ use crate::db::{Db, Tx};
 use crate::error::{Error, IoContext, Result};
 use crate::store::{Store, sync_dir};
 use crate::{
-    Action, Actor, Card, CheckIn, Checksum, ConfiguredUse, Effect, FileInfo,
-    FileKind, KeyInfo, LogEntry, MAX_COMMENT, Reference, Relocation, Revision, Right, Said,
-    StateKind, Transition, UpdateDetails, UsedVersion, VariableType, Version, Which, WorkedOut,
-    Workflow, WorkflowState, card, name, workflow,
+    Action, Actor, Card, CheckIn, Checksum, ConfiguredUse, Effect, FileInfo, FileKind, KeyInfo,
+    LogEntry, MAX_COMMENT, Reference, Relocation, Revision, Right, Said, StateKind, Transition,
+    UpdateDetails, UsedVersion, VariableType, Version, Which, WorkedOut, Workflow, WorkflowState,
+    card, name, workflow,
 };
 
 const DATABASE: &str = "vault.db";
