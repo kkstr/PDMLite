@@ -251,6 +251,8 @@ namespace PdmLite.Test
             {
                 if (only == "unusual" ? one.Key.StartsWith("nested ") || one.Key.StartsWith("outside ") : !only.Split(',').Any(one.Key.Contains)) continue;
                 _case = one.Key;
+                // Said first, so that what stops SOLIDWORKS is named.
+                Console.WriteLine("== " + one.Key);
                 _folder = Path.Combine(_root, "Edge " + one.Key);
                 Directory.CreateDirectory(_folder);
                 Stopwatch time = Stopwatch.StartNew();
