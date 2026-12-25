@@ -1285,6 +1285,11 @@ fn folders_are_only_for_browsing() {
         v.move_to(&pc(), "b", r"projects\Frame").unwrap(),
         "Projects/Frame"
     );
+    assert_eq!(
+        v.move_to(&pc(), "b", r"Hardware\Bolts & Screws").unwrap(),
+        "Hardware/Bolts & Screws"
+    );
+    v.move_to(&pc(), "b", "Projects/Frame").unwrap();
     release(v, &pc(), "c").unwrap();
     assert_eq!(
         v.move_to(&pc(), "c", "PROJECTS/bracket").unwrap(),

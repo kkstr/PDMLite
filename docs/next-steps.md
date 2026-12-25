@@ -47,7 +47,7 @@ This is the suggested order, not k's decision.
 2. Keep the add-in and the server on the Dell at the same commit, with a vault folder of its own on the PC. The server
    steps are in [VaultServer](https://github.com/kkstr/VaultServer), and faults in the installer are fixed here.
 3. Later, when k wants it: connect the nightly backup, and pick a provider for the encrypted cloud copy.
-4. Sort out the questions that testing nested assemblies, virtual components and Toolbox parts left, listed in
+4. Sort out the questions that testing nested assemblies and virtual components left, listed in
    [decisions.md](decisions.md#questions-from-testing). The tests are in `addin/test/Nested.cs`.
 5. Give AI agents a read-only way in, through the API. Start with what the API already offers.
 

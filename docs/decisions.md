@@ -37,6 +37,9 @@ treated as agreed.
 | 2026-12-24 | A change of state can have actions that save files, such as STL, DXF and bend DXF for sheet parts, and PDF, or run a macro. | The server keeps a job for each and what it made, and a computer with SOLIDWORKS does the work. Proposed by Claude: a macro is itself a released file in the vault, named by version and checksum; a failed job is tried three times; exports are never replaced. |
 | 2026-12-24 | The vault in WSL held only test data, and k had it and its server deleted. | The Dell's vault is the only one. Nothing is moved from WSL, which stays for building and testing. |
 | 2026-12-24 | "there should also be an option to overwrite a previous version to cut down on version bloat" | A check-in can replace the latest version instead of adding one. How it works, and what it refuses, is Claude's proposal below. |
+| 2026-12-25 | "one day is fine" | The content that a check-in replaced is removed from the server a day later. k was asked whether to keep it for 30 days instead. |
+| 2026-12-25 | "fasteners should live in the vault and then use a custom library location that lives on the vault" | Parts from a Toolbox, and others outside the vault folder, are copied into it at check-in, and the assembly uses the copy. The files outside are never changed. How is Claude's proposal below. |
+| 2026-12-25 | "split hardware into categories in the same way the ribbons are laid out, fasteners, misc etc instead of all hardware going to the same folder" | The folders are `Hardware\Bolts & Screws`, `Nuts & Washers`, `Misc Hardware`, `Bearings`, `Weldments` and `Gears`, the same that k's parts generator saves in. Which Toolbox folder goes where is Claude's proposal below. |
 
 ## Found out by testing
 
@@ -55,6 +58,8 @@ treated as agreed.
 | 2026-12-25 | A part made or mirrored in its assembly lists that assembly as a file it uses. | Neither could be checked in first. The add-in no longer counts it as used. |
 | 2026-12-25 | SOLIDWORKS only lists what a virtual subassembly uses while the assembly is open. | The add-in reads it from the open assembly at check-in. Before, the vault didn't record those parts, and another computer didn't get them. |
 | 2026-12-25 | A component whose file is missing is left out of the mass without an error, at any level. | The add-in then keeps the weight it had, and says why. |
+| 2026-12-25 | SOLIDWORKS keeps a new size of a library part in memory only. Saving the assembly doesn't save it, and the part counts as changed after a rebuild too. | The copy for the vault is made of what SOLIDWORKS has, not only of what is on the disk. |
+| 2026-12-25 | An assembly with a copied part still marked as Toolbox's kept using the copy on this PC. | The swap that SOLIDWORKS' help describes wasn't seen. Clearing the mark is a precaution that rests on that help. |
 | 2026-12-25 | Three levels of assemblies passed in a hidden SOLIDWORKS: states, release, get latest and renaming, with suppressed, lightweight, patterned and mirrored components and several configurations. | An installed Toolbox was not part of it: the tests use parts marked as Toolbox's. |
 | 2026-12-24 | "Files that are put in the vault from file explore should be automatically uploaded and checked in to the vault." | `pdm-explorer` adds a new file that appears in the vault folder, into the folder it lies in, and leaves it checked in and read-only. The details are Claude's, below. |
 
@@ -64,10 +69,6 @@ treated as agreed.
 
 Each says what happens now (2026-12-25). None of it is decided.
 
-- **Toolbox parts and other files outside the vault folder.** Checking in an assembly writes the part number and other
-  properties into the library's own file and makes it read-only. The assembly goes on using that file, so a newer version in the
-  vault doesn't reach it. Should such a part be copied into the vault folder, and the assembly pointed at the copy? Or should the library's file
-  be left untouched, or not be in the vault at all?
 - **A drawing of a virtual component.** The vault records nothing that the drawing uses, so it can be released by itself, and
   another computer doesn't get the assembly with it. Should it count as using the assembly that holds the component?
 - **A part made in an assembly.** The vault doesn't record which one. Should it show that somewhere?
@@ -86,11 +87,24 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   by the assembly that holds it. Renaming one of them is refused, because SOLIDWORKS can't change the path in there. The
   assembly that a part was made in isn't recorded. While parts are missing, the weight stays as it was instead of being refused.
 
+- How parts from outside the vault folder are taken in (Claude's proposal, 2026-12-25):
+  - A Toolbox part goes in the folder of its kind, told by the Toolbox folder it lies in. Studs count as bolts and screws. Pins, keys,
+    all rings, seals, sprockets, pulleys, rivets, standoffs and whatever isn't recognised go in Misc Hardware. Other parts go beside the
+    first file that uses them. The window shows the place and doesn't ask for another one.
+  - It is the same part if its content is the same as a version in the vault or as the file the vault's copy was made from, which the copy
+    remembers in the property `PDMLiteLibrary`. A Toolbox file that has changed since is the same if it was also first made at the same moment. Anything
+    else with that name is refused.
+  - A size that is used and that the vault's copy lacks is added by storing the library's file as its next version, if that has all
+    the vault's sizes. It is refused if the vault's copy is released or can't be checked out. Sizes that aren't used are not added.
+  - The copy loses its Toolbox mark. SOLIDWORKS' help says that it looks for Toolbox parts in the Toolbox folder first.
+  - Everything in the check-in that uses the part is changed together. Refused: one user of it isn't checked out, it is used in a
+    virtual component, or two different files have the name.
+  - A file outside the vault folder that is checked in by itself, not as part of another, is still stored as before.
 - How a check-in replaces the latest version (Claude's proposal, 2026-12-24), written out in the
   [shared contract](admin-api.md#replacing-the-latest-version). In short: off unless ticked at that check-in; only the
   latest version, by whoever has the file checked out; the number stays and the history says what was replaced; refused if
-  the version was released, checked or approved, is used by any version of another file, or had files made from it; the old
-  content is removed from the server a day later.
+  the version was released, checked or approved, is used by any version of another file, or had files made from it. That the old
+  content is removed a day later is k's decision (2026-12-25), above.
 - A new part or assembly ends up with one version (Claude's proposal, 2026-12-24): storing its part number in the file
   replaces version 1. This changes the choice of 2026-12-23 below, that it is stored twice.
 
@@ -149,9 +163,9 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   and checks one password at a time. The web page's key only reads, and Sign out revokes it.
 - Settings refuse to keep a folder with files in it when the server address changes, unless told that the new address leads to
   the same vault (2026-12-24).
-- Only the copy in the vault folder counts for a file that is in the vault; another file with the same name is refused. New
-  files can still be added from anywhere, so that library parts outside the folder don't stop an assembly's check-in
-  (Claude's choice, 2026-12-24).
+- Only the copy in the vault folder counts for a file that is in the vault; another file with the same name is refused. A new
+  file can still be added from anywhere by itself (Claude's choice, 2026-12-24). Those that an assembly or drawing uses are
+  copied into the vault folder first, since 2026-12-25.
 - A folder is taken into use as the vault folder only if it is empty or every file in it matches the vault, or the user
   says it holds the vault's files. Names sent by the server are checked again on the PC before they become paths
   (Claude's choice, 2026-12-24).

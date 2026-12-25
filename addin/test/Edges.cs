@@ -28,6 +28,8 @@ namespace PdmLite.Test
         public bool CanReplace;
         /// <summary>What was in the list of files, ticked or not.</summary>
         public string Offered = "";
+        /// <summary>What the list said about each file, and what was above it.</summary>
+        public string Notes = "", Hint = "";
         Action<PdmForm> _do;
 
         public Person()
@@ -96,8 +98,10 @@ namespace PdmLite.Test
         public bool Ask(FileQuestion question)
         {
             Offered = string.Join(", ", question.Files.ConvertAll(f => (f.Ticked ? "+" : "-") + f.Status.Name));
+            Hint = question.Hint;
             return With(delegate(PdmForm form)
             {
+                Notes = string.Join("; ", All<ListView>(form).SelectMany(l => l.Items.Cast<ListViewItem>()).Select(i => i.Text + ": " + i.SubItems[3].Text));
                 if (Cancel) { Press(form.CancelButton); return; }
                 foreach (ListView list in All<ListView>(form))
                     foreach (ListViewItem item in list.Items) if (LeaveOut != "" && LeaveOut.Contains(item.Text)) item.Checked = false;
@@ -242,10 +246,10 @@ namespace PdmLite.Test
                 { "saved as another", SavedAs },
                 { "get latest", GetLatest }, { "replace the latest", ReplaceLatest },
             };
-            foreach (KeyValuePair<string, Action> one in NestedCases()) cases.Add(one.Key, one.Value);
+            foreach (KeyValuePair<string, Action> one in NestedCases().Concat(OutsideCases())) cases.Add(one.Key, one.Value);
             foreach (KeyValuePair<string, Action> one in cases)
             {
-                if (only == "unusual" ? one.Key.StartsWith("nested ") : !only.Split(',').Any(one.Key.Contains)) continue;
+                if (only == "unusual" ? one.Key.StartsWith("nested ") || one.Key.StartsWith("outside ") : !only.Split(',').Any(one.Key.Contains)) continue;
                 _case = one.Key;
                 _folder = Path.Combine(_root, "Edge " + one.Key);
                 Directory.CreateDirectory(_folder);

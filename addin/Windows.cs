@@ -218,7 +218,7 @@ namespace PdmLite
                     for (int i = 0; i < question.Files.Count; i++)
                     {
                         FileChoice file = question.Files[i];
-                        list.Items.Add(new ListViewItem(new[] { file.Status.Name, file.Status.Version, file.Status.State,
+                        list.Items.Add(new ListViewItem(new[] { file.Status.Name, file.Outside == null ? file.Status.Version : "-", file.Outside == null ? file.Status.State : "Outside the vault",
                             NoteOn(file, replace.Checked) })
                             { IndentCount = file.Depth, ImageKey = icons.For(file.Status.Kind, file.Status.Badge), ToolTipText = file.Path });
                         list.Items[i].Checked = ticks[i];
@@ -251,6 +251,7 @@ namespace PdmLite
         /// <summary>What the list says about a file, and what becomes of it if latest versions are to be replaced.</summary>
         static string NoteOn(FileChoice file, bool replace)
         {
+            if (file.Outside != null) return file.Outside.Note;
             if (!file.Status.InVault) return "Will be added to the vault";
             if (!replace) return file.Status.Warning;
             return file.Replaces > 0 ? "Replaces version " + file.Replaces : "New version, because " + file.Bound;

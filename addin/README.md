@@ -111,8 +111,20 @@ The panel lists the open file and everything it uses:
   told that version 1 is stored and whether the file is left checked out.
 - If the network goes quiet for a minute, the action gives up, so that SOLIDWORKS doesn't hang. After a check-in or
   another change it then says that it may have been stored: refresh and look before trying again.
-- Toolbox parts count as parts the assembly uses, so they have to be in the vault too. **Checking in an assembly changes a
-  new part wherever it lies**, also in the Toolbox folder: it gets a number and becomes read-only.
+- **Toolbox parts, and others from outside the vault folder, are copied into it** when an assembly or drawing that uses them is
+  checked in, and it uses the copy from then on. The files outside are never changed, and not made read-only either.
+  - The check-in window lists each one with where it goes. Unticking one that is needed, or cancelling, changes nothing.
+  - Toolbox parts go in the folder of their kind: `Hardware\Bolts & Screws`, `Nuts & Washers`, `Bearings`, `Weldments` or `Gears`,
+    and anything else in `Hardware\Misc Hardware`. The list is at the top of `Library.cs`. Other parts go beside the file that uses
+    them. Rename or move can put them elsewhere afterwards.
+  - If the vault has the same part already, in any folder, that one is used. If a size that you use is missing in it, it gets a
+    new version from the library. That is refused if the vault's one is released or checked out by someone else.
+  - A different part with the same name is refused, and the message says where both are. A size that has the same name but other
+    dimensions than in the vault isn't noticed.
+  - Everything that uses such a part is changed at once. If something that uses it isn't checked out, check that out first.
+    One inside a virtual component is refused: save that component as a file of its own.
+  - The copy is an ordinary part, no longer marked as Toolbox's, because SOLIDWORKS looks for those in the Toolbox folder.
+  - The assembly is closed and opened again while this is done.
 - A virtual component is stored inside its assembly, and is no file in the vault. The files used by a virtual
   subassembly are, and are offered at check-in like the others.
 - If a part is missing on this computer, at any level, SOLIDWORKS leaves it out of the mass. The weight then stays as it was, and you
@@ -123,7 +135,7 @@ The panel lists the open file and everything it uses:
 - New files get the same folder in the vault as they have in the vault folder on this computer.
 - A file that is in the vault can only be checked in, checked out or changed from its own place in the vault folder. Another
   file with the same name, in Downloads for instance, is refused, and the message says where the vault's copy belongs. That
-  also goes for a new file you added from outside the vault folder: work on the vault folder's copy from then on.
+  also goes for a new file that you checked in by itself from outside the vault folder: work on the vault folder's copy from then on.
 
 ### Rename or move
 
@@ -170,7 +182,7 @@ the parts an assembly uses. Shift+F10 on a selected file goes straight to that l
 
 - `CadFile.cs` reads and writes the open file, `VaultActions.cs` holds the actions, and `Helper.cs` runs `pdm-helper.exe`.
   `Addin.cs` is the menu and toolbar tab, `Panel.cs` the panel, `Windows.cs` the dialogs, and `Icons.cs` draws the
-  icons. `Relocator.cs` renames and moves. `FileTree.cs` and `FileStatus.cs` work out what is listed. `Menu.cs` is the program behind the Explorer menu.
+  icons. `Relocator.cs` renames and moves, and `Library.cs` takes in parts from outside the vault folder. `FileTree.cs` and `FileStatus.cs` work out what is listed. `Menu.cs` is the program behind the Explorer menu.
 - `Tray.cs` is the icon by the clock and `Account.cs` its sign-in windows. With the files in `../admin` they make
   `PdmLite.Admin.exe`.
 - `Ui.cs` sizes every window for the monitor it is on, follows Windows' text size, and catches mistakes made in our own
@@ -190,9 +202,9 @@ the parts an assembly uses. Shift+F10 on a selected file goes straight to that l
   - `-Suite basic` is the everyday round. `-Suite edges` is `test/Edges.cs`: the unusual cases, with the real windows opened
     off the screen and answered by a program. It walks a part, an assembly and a drawing through every step of the workflow,
     and tries odd names, property types, configurations, two computers, an unreachable server and more.
-    `test/Nested.cs` adds assemblies in assemblies, virtual, mirrored and Toolbox parts, and files outside the vault folder:
-    `-Suite nested` runs those alone.
-  - Without `-Suite`, everything runs, in three parts of about 7 minutes with a new SOLIDWORKS for each. SOLIDWORKS keeps about 50 MB
+    `test/Nested.cs` adds assemblies in assemblies, virtual and mirrored parts: `-Suite nested` runs those alone.
+    `test/Outside.cs` has Toolbox parts and other files outside the vault folder, with a made-up Toolbox: `-Suite outside`.
+  - Without `-Suite`, everything runs, in four parts of up to 7 minutes with a new SOLIDWORKS for each. SOLIDWORKS keeps about 50 MB
     for every file it has closed, also without PDMLite (measured on 2026-12-25), and in one go it ran short of memory.
   - Any other word runs the cases whose name has it, such as `-Suite "get latest"`. Commas separate several.
   - A window that SOLIDWORKS or PDMLite leaves open is reported and closed, so a run doesn't hang.

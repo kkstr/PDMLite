@@ -69,10 +69,13 @@ namespace PdmLite
 
         public bool Ask(FileQuestion question)
         {
-            foreach (FileChoice file in question.Files) file.Ticked = string.Equals(file.Path, _path, StringComparison.OrdinalIgnoreCase);
+            // What it uses from outside the vault folder comes along, because otherwise it can't be checked in.
+            foreach (FileChoice file in question.Files) file.Ticked = file.Outside != null || string.Equals(file.Path, _path, StringComparison.OrdinalIgnoreCase);
             if (!question.Files.Exists(file => file.Ticked)) throw new VaultException(Path.GetFileName(_path) + " can't be checked in now.");
             question.Comment = _comment;
             question.KeepCheckedOut = false;
+            if (question.Library != null)
+                foreach (Outsider outside in question.Library.Needed(new[] { _path })) Tell(outside.Name + ": " + outside.Note + ".");
             return true;
         }
 
