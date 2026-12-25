@@ -15,12 +15,13 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::MethodRouter;
-use axum::{Json, Router};
-use futures_util::{StreamExt, TryStreamExt};
+use axum::{Extension, Json, Router};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use tokio::runtime::Handle;
 use tokio::sync::Mutex;
-use tokio::sync::mpsc;
+use tokio::sync::mpsc::{self, error::SendTimeoutError};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::io::{StreamReader, SyncIoBridge};
 use vault::{
@@ -183,7 +184,16 @@ pub fn routes() -> Vec<(&'static str, &'static str, Needs)> {
         .collect()
 }
 
+/// How long nothing may move in the middle of a transfer before it is given up. The programs on the
+/// PCs wait as long for the server.
+const SILENCE: Duration = Duration::from_secs(60);
+
 pub fn app(vault: PathBuf) -> Router {
+    app_with(vault, SILENCE)
+}
+
+/// The same with another limit on silence, for tests.
+pub fn app_with(vault: PathBuf, silence: Duration) -> Router {
     let root = Root::from(vault);
     let guessing = Arc::new(Mutex::new(Guessing::default()));
     let mut api = Router::new();
@@ -220,7 +230,38 @@ pub fn app(vault: PathBuf) -> Router {
         })
         .route("/health/jobs", axum::routing::get(jobs_health))
         .nest("/api/v1", api)
+        .layer(middleware::from_fn(move |request, next| {
+            limit_silence(silence, request, next)
+        }))
         .with_state(root)
+}
+
+/// The limit that a request came in with, for what is sent back.
+#[derive(Clone, Copy)]
+struct Silence(Duration);
+
+/// Ends a request's body with an error once nothing has come for so long. However long the whole
+/// takes doesn't matter.
+async fn limit_silence(silence: Duration, mut request: Request, next: Next) -> Response {
+    request.extensions_mut().insert(Silence(silence));
+    let request = request.map(|body| {
+        let pieces = stream::unfold(Some(body.into_data_stream()), move |body| async move {
+            let mut body = body?;
+            match tokio::time::timeout(silence, body.next()).await {
+                Ok(Some(Ok(piece))) => Some((Ok(piece), Some(body))),
+                // Nothing is asked of it again after an error.
+                Ok(Some(Err(e))) => Some((Err(io::Error::other(e)), None)),
+                Ok(None) => None,
+                Err(_) => {
+                    let seconds = silence.as_secs();
+                    let message = format!("nothing has come for {seconds} seconds");
+                    Some((Err(io::Error::new(io::ErrorKind::TimedOut, message)), None))
+                }
+            }
+        });
+        Body::from_stream(pieces)
+    });
+    next.run(request).await
 }
 
 /// A refusal or failure, sent as `{"error": "..."}`.
@@ -742,14 +783,18 @@ async fn log(
 /// only shows once everything has been read, so the end must not be sent before then.
 struct ToResponse {
     sender: mpsc::Sender<io::Result<Bytes>>,
+    silence: Duration,
     held: Bytes,
 }
 
 impl ToResponse {
     fn send(&self, piece: io::Result<Bytes>) -> io::Result<()> {
-        self.sender
-            .blocking_send(piece)
-            .map_err(|_| io::ErrorKind::BrokenPipe.into())
+        Handle::current()
+            .block_on(self.sender.send_timeout(piece, self.silence))
+            .map_err(|e| match e {
+                SendTimeoutError::Timeout(_) => io::ErrorKind::TimedOut.into(),
+                SendTimeoutError::Closed(_) => io::ErrorKind::BrokenPipe.into(),
+            })
     }
 }
 
@@ -770,27 +815,29 @@ impl Write for ToResponse {
 async fn content(
     _: Caller,
     State(root): State<Root>,
+    Extension(silence): Extension<Silence>,
     Path((name, number)): Path<(String, u32)>,
 ) -> Result<Response, Failure> {
     let version = with_vault(root.clone(), move |vault| {
         Ok(vault.version(&name, Some(number))?)
     })
     .await?;
-    Ok(send_stored(root, version.checksum, version.size))
+    Ok(send_stored(root, version.checksum, version.size, silence))
 }
 
 async fn export_content(
     _: Caller,
     State(root): State<Root>,
+    Extension(silence): Extension<Silence>,
     Path(id): Path<i64>,
 ) -> Result<Response, Failure> {
     let export = with_vault(root.clone(), move |vault| Ok(vault.export(id)?)).await?;
-    Ok(send_stored(root, export.checksum, export.size))
+    Ok(send_stored(root, export.checksum, export.size, silence))
 }
 
 /// The content is checked while it is sent. If it turns out to be damaged, the connection is cut
 /// short, so the receiver sees a failed download and not a bad file.
-fn send_stored(root: Root, checksum: Checksum, size: u64) -> Response {
+fn send_stored(root: Root, checksum: Checksum, size: u64, Silence(silence): Silence) -> Response {
     let headers = [
         (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
         (header::CONTENT_LENGTH, size.to_string()),
@@ -800,6 +847,7 @@ fn send_stored(root: Root, checksum: Checksum, size: u64) -> Response {
     tokio::task::spawn_blocking(move || {
         let mut response = ToResponse {
             sender,
+            silence,
             held: Bytes::new(),
         };
         let last = match Vault::open(&root)
@@ -883,7 +931,8 @@ async fn upload<H: DeserializeOwned, T: Send + 'static>(
     body: Body,
     store: impl FnOnce(&Vault, &mut dyn Read, H) -> vault::Result<T> + Send + 'static,
 ) -> Reply<T> {
-    let body = StreamReader::new(body.into_data_stream().map_err(io::Error::other));
+    let body = body.into_data_stream().map_err(io::Error::other);
+    let body = StreamReader::new(Box::pin(body));
     let body = SyncIoBridge::new(body);
     with_vault(root, move |vault| {
         let mut body = BufReader::new(body);
