@@ -1177,9 +1177,10 @@ fn store(
         bail!("check these in first:\n{}", problems.join("\n"));
     }
 
+    // Taken before the upload, so a file that is saved again halfway through is refused.
+    let checksum = working::checksum(&request.file)?;
     let header = UploadHeader {
-        // Taken before the upload, so a file that is saved again halfway through is refused.
-        checksum: working::checksum(&request.file)?.to_string(),
+        checksum: checksum.to_string(),
         comment: &request.comment,
         references,
         card: &request.card,
@@ -1189,25 +1190,36 @@ fn store(
     };
     let version = client.upload(name, action, &header, &request.file)?;
     // Stored safely by now, so trouble with anything else is not a failure.
-    let mut warning = working::set_writable(&request.file, false).err();
+    let mut warnings = Vec::new();
+    match working::protect_stored(&request.file, &checksum) {
+        Ok(true) => {}
+        Ok(false) => warnings.push(format!(
+            "{name} was saved again while it was being stored, and the vault doesn't have those changes. To keep them, move this copy somewhere else, check the file out and put them in"
+        )),
+        Err(e) => warnings.push(format!("{e:#}")),
+    }
     if let Some(folder) = settings.vault_folder(&request.file)
         && is_new
         && !folder.is_empty()
+        && let Err(e) = client.move_to(name, &folder)
     {
-        warning = client.move_to(name, &folder).err().or(warning);
+        warnings.push(format!("{e:#}"));
     }
     // Also not a failure if the server has gone quiet since.
     let part_number = match client.file(name) {
         Ok(file) => file.and_then(|file| file.part_number),
         Err(e) => {
-            warning = warning.or(Some(e));
+            // One that comes of the same trouble needs no words of its own.
+            if warnings.is_empty() {
+                warnings.push(format!("{e:#}"));
+            }
             None
         }
     };
     Ok(json!({
         "version": version.number,
         "part_number": part_number,
-        "warning": warning.map(|e| format!("{e:#}")),
+        "warning": (!warnings.is_empty()).then(|| warnings.join("\n")),
     }))
 }
 

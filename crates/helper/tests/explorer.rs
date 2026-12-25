@@ -1415,3 +1415,46 @@ fn a_folder_renamed_during_a_look_at_the_vault_does_not_come_back() {
     assert!(!s.path("Another").exists());
     assert_eq!(folders(), ["Named", "New folder", "Tools", "Tools/Drill"]);
 }
+
+/// Checks a file in as the add-in does.
+fn check_in(s: &Setup, path: &Path) -> Value {
+    let request = json!({"file": path, "comment": "", "card": {}, "references": []});
+    s.tell(&["check-in"], &request.to_string())
+}
+
+#[test]
+fn a_save_while_a_check_in_is_stored_is_said_and_stays_writable() {
+    let mut s = Setup::new("late-save");
+    s.add("P.SLDPRT", "", b"one");
+    let p = s.path("P.SLDPRT");
+    s.wait("the listing", || p.exists());
+    s.helper(&["check-out", p.to_str().unwrap()]);
+    s.stop();
+    fs::write(&p, b"two").unwrap();
+    let late = p.clone();
+    s.meanwhile("/P.SLDPRT/check-in", move || {
+        // The few bytes of the upload have long been sent by then.
+        std::thread::sleep(Duration::from_millis(700));
+        fs::write(late, b"saved later").unwrap();
+    });
+    let answer = check_in(&s, &p);
+    assert_eq!(answer["ok"]["version"], 2, "{answer}");
+    let warning = answer["ok"]["warning"].as_str().unwrap_or_default();
+    assert!(warning.contains("saved again"), "{answer}");
+    assert_eq!(fs::read(&p).unwrap(), b"saved later");
+    assert!(!read_only(&p));
+}
+
+#[test]
+fn a_listed_file_says_that_the_program_is_not_running() {
+    let mut s = Setup::new("not-running");
+    s.add("P.SLDPRT", "", b"one");
+    let p = s.path("P.SLDPRT");
+    s.wait("the listing", || p.exists());
+    s.stop();
+    for args in [["open", "P.SLDPRT"], ["check-out", p.to_str().unwrap()]] {
+        let answer = s.helper(&args);
+        assert!(answer.contains("pdm-explorer"), "{answer}");
+        assert!(answer.contains("isn't running"), "{answer}");
+    }
+}

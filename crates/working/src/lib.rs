@@ -5,8 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
-use tempfile::NamedTempFile;
+use anyhow::{Context, Result, anyhow, bail};
 use vault::{Checksum, Vault, Version};
 
 /// Where versions come from: the vault itself, or a server in front of it.
@@ -28,8 +27,19 @@ impl Source for Vault {
 
 pub fn checksum(path: &Path) -> Result<Checksum> {
     let read = || Ok::<_, io::Error>(Checksum::of(File::open(path)?)?.0);
-    read().with_context(|| format!("reading {}", path.display()))
+    read()
+        .map_err(|e| match e.raw_os_error() {
+            Some(code) if cfg!(windows) && NOT_SERVED.contains(&code) => anyhow!(
+                "it isn't on this computer yet, and pdm-explorer, which downloads it, isn't running. It starts when you sign in to Windows"
+            ),
+            _ => e.into(),
+        })
+        .with_context(|| format!("reading {}", path.display()))
 }
+
+/// What Windows says of a file that is only listed while no program serves the folder:
+/// ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING and ERROR_CLOUD_FILE_PROVIDER_TERMINATED.
+const NOT_SERVED: [i32; 2] = [362, 404];
 
 /// Where some content stands in the history of a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +100,10 @@ fn refuse_changed(path: &Path, history: &[Version]) -> Result<()> {
     Ok(())
 }
 
+/// What the name of a download starts with until it is whole, so that one left behind by a program that
+/// was stopped is known for what it is.
+pub const PARTIAL: &str = ".tmpPDMLite-";
+
 /// Puts a version in the folder, replacing what is there only once the new copy is complete.
 pub fn place(
     vault: &impl Source,
@@ -107,7 +121,9 @@ pub fn place(
     check_replaceable(vault, name, &path)?;
     fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
 
-    let mut temp = NamedTempFile::new_in(folder)
+    let mut temp = tempfile::Builder::new()
+        .prefix(PARTIAL)
+        .tempfile_in(folder)
         .with_context(|| format!("writing to {}", folder.display()))?;
     vault.read(name, version, &mut temp)?;
     temp.as_file().sync_all()?;
@@ -122,6 +138,7 @@ pub fn place(
             false => None,
         };
         let turn = Turn::take();
+        let mut protected = false;
         if path.try_exists()? {
             let Some(history) = history else {
                 continue; // It appeared just now.
@@ -129,6 +146,7 @@ pub fn place(
             // Again each time, because a large file takes a while, and work may have been saved meanwhile.
             refuse_changed(&path, &history)?;
             // Windows refuses to replace a read-only file.
+            protected = fs::metadata(&path)?.permissions().readonly();
             turn.set_writable(&path, true)?;
         }
         match temp.persist(&path) {
@@ -136,14 +154,19 @@ pub fn place(
                 turn.set_writable(&path, writable)?;
                 return Ok(path);
             }
-            // Something may have it open for a moment, such as a virus scanner.
-            Err(e) if e.error.kind() == io::ErrorKind::PermissionDenied && tries < 5 => {
-                temp = e.file;
-                tries += 1;
-                drop(turn);
-                std::thread::sleep(Duration::from_millis(40));
-            }
             Err(e) => {
+                // The old copy stays, and must not be left open to changes that nobody checked it out for.
+                if protected {
+                    let _ = turn.set_writable(&path, false);
+                }
+                // Something may have it open for a moment, such as a virus scanner.
+                if e.error.kind() == io::ErrorKind::PermissionDenied && tries < 5 {
+                    temp = e.file;
+                    tries += 1;
+                    drop(turn);
+                    std::thread::sleep(Duration::from_millis(40));
+                    continue;
+                }
                 return Err(e.error).with_context(|| {
                     format!(
                         "replacing {}. Is it open in another program?",
@@ -153,6 +176,25 @@ pub fn place(
             }
         }
     }
+}
+
+/// Makes a file that was just stored read-only, unless it no longer holds what was stored: `false`
+/// means that somebody saved it since, and that it was left as it is.
+pub fn protect_stored(path: &Path, stored: &Checksum) -> Result<bool> {
+    // Held while it is looked at, so that nothing is written in between. A program that has it open for
+    // writing already, such as SOLIDWORKS, is no reason not to look.
+    #[cfg(windows)]
+    let _held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const SHARE_ONLY_READING: u32 = 0x1;
+        let mut options = File::options();
+        options.read(true).share_mode(SHARE_ONLY_READING).open(path)
+    };
+    if checksum(path)? != *stored {
+        return Ok(false);
+    }
+    set_writable(path, false)?;
+    Ok(true)
 }
 
 /// Renames or moves a local copy, which stays read-only.
@@ -358,6 +400,11 @@ mod tests {
         // Shared for reading only, so replacing it is refused until this is let go.
         let busy = fs::OpenOptions::new().read(true).share_mode(1).open(&path);
         let busy = busy.unwrap();
+        // For good, as when it is open in SOLIDWORKS: it stays as it was, and read-only.
+        change_protection(&path, false).unwrap();
+        place(&vault, "P.SLDPRT", &vault.0[0], folder.path(), true).unwrap_err();
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert!(fs::metadata(&path).unwrap().permissions().readonly());
         let other = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(70));
             drop(busy);
