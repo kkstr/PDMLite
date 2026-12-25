@@ -739,6 +739,8 @@ namespace PdmLite.Test
             int code = ((IAssemblyDoc)assembly).InsertNewVirtualPart(null, out made);
             Say("a virtual part", code == (int)swInsertNewPartErrorCode_e.swInsertNewPartError_NoError && made != null, "code " + code);
             new CadFile(_sw, assembly).Save();
+            // SOLIDWORKS sometimes has the first part in front after that, and the one in front is checked in.
+            Activate(At("Odd.SLDASM"));
             Person user = new Person();
             Actions(user).Do("check-in", null);
             string path = At("Odd.SLDASM");

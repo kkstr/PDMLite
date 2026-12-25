@@ -102,6 +102,12 @@ namespace PdmLite.Test
                 .OrderBy(p => p, StringComparer.Ordinal));
         }
 
+        /// <summary>Every component by its name in the tree, with its size and whether it is suppressed.</summary>
+        static string Sizes(IModelDoc2 assembly)
+        {
+            return string.Join(", ", Components(assembly, false).Select(c => c.Name2 + " " + c.ReferencedConfiguration + (c.IsSuppressed() ? " suppressed" : "")).OrderBy(c => c, StringComparer.Ordinal));
+        }
+
         static void AllInside(string what, IModelDoc2 assembly)
         {
             List<string> outside = Components(assembly, false).Select(c => c.GetPathName()).Where(p => !p.StartsWith(_root + "\\", StringComparison.OrdinalIgnoreCase)).ToList();
@@ -115,6 +121,7 @@ namespace PdmLite.Test
             Mate(assembly, Components(assembly, true).First(), Components(assembly, true).Last());
             Same("mated", 1, Mates(assembly));
             new CadFile(_sw, assembly).Save();
+            string components = Sizes(assembly);
             Person user = new Person();
             Actions(user).Do("check-in", null);
             string own = Hardware(@"Bolts & Screws\TB M8.SLDPRT");
@@ -128,6 +135,7 @@ namespace PdmLite.Test
             assembly = Doc(At("TB top.SLDASM"));
             Same("it is open again, in front", At("TB top.SLDASM"), Actions(user).ActivePath());
             Same("the sizes stayed", @"Hardware\Bolts & Screws\TB M8.SLDPRT|M8 x 30, Hardware\Bolts & Screws\TB M8.SLDPRT|M8 x 30, Hardware\Bolts & Screws\TB M8.SLDPRT|M8 x 40", Parts(assembly));
+            Same("each at its own component", components, Sizes(assembly));
             Same("and the mate", "1 0", Mates(assembly) + " " + MateErrors(assembly));
             Same("the copy is no Toolbox part any more", 0, Doc(own).Extension.ToolboxPartType);
             Same("and has a number", Now(own).PartNumber, Property(Doc(own), "PartNo"));
@@ -319,6 +327,8 @@ namespace PdmLite.Test
             IModelDoc2 top = AssemblyOf("CL top.SLDASM", At("CL mid.SLDASM"), library + "|M6 thin", library + "|M6");
             Components(top, true).First(c => c.GetPathName() == library).SetSuppression2((int)swComponentSuppressionState_e.swComponentSuppressed);
             new CadFile(_sw, top).Save();
+            string components = Sizes(top);
+            Say("one is suppressed, " + string.Join(" and ", Components(top, true).Where(c => c.IsSuppressed()).Select(c => c.ReferencedConfiguration)), Components(top, true).Count(c => c.IsSuppressed()) == 1, "");
             _sw.CloseAllDocuments(true);
             Person user = new Person();
             Actions(user).Do("check-in", new[] { At("CL top.SLDASM") });
@@ -328,7 +338,7 @@ namespace PdmLite.Test
             Same("the bottom", "CL M6.SLDPRT 1 x1 M6, CL M6.SLDPRT 1 x1 M6 thin, CL plate.SLDPRT 1 x1", Uses("CL sub.SLDASM"));
             top = Open(At("CL top.SLDASM"));
             AllInside("three levels", top);
-            Same("one is still suppressed", "M6 thin", string.Join(" ", Components(top, true).Where(c => c.IsSuppressed()).Select(c => c.ReferencedConfiguration)));
+            Same("every component has its size, and the same one is suppressed", components, Sizes(top));
             foreach (string name in new[] { "CL sub.SLDASM", "CL top.SLDASM" })
                 Say("no path outside is left in " + name, CadFile.StoredPaths(_sw, At(name)).TrueForAll(p => p.StartsWith(_root)), string.Join(", ", CadFile.StoredPaths(_sw, At(name))));
             Same("the library is as it was", before, Print(library));
