@@ -134,7 +134,8 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
 - Details Claude chose for the add-in (2026-12-23): it writes Revision and Part Number into the file at check-in, using the
   revision the next release will give. Open from vault gets the latest version of everything, not the versions an old
   assembly recorded. The add-in starts the helper once for each action, so the add-in
-  itself keeps nothing running in the background. The helper gives up after a minute of silence from the server, with
+  itself keeps nothing running in the background. The helper gives up after 4 seconds if it can't connect (10 until
+  2026-12-25), and after a minute of silence from the server, with
   longer for the answer to a large upload, and never limits how long a transfer that is moving may take.
   A new part or assembly is stored twice, so that its part number is in the file and it isn't released with a
   blank title block. With a server that can't replace versions, that still makes version 2.

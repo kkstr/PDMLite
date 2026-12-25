@@ -13,13 +13,11 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use vault::{
-    ActionKind, FileInfo, Job, JobState, Move, Relocation, State, StateKind, Update, Version,
-};
+use vault::{ActionKind, FileInfo, Job, JobState, Move, State, StateKind, Version};
 use working::{Source, Standing};
 
 use pdm_helper::api::{self, Refused};
-use pdm_helper::client::{Client, TOO_OLD_TO_REPLACE, UploadHeader, unsure};
+use pdm_helper::client::{Client, TOO_OLD_TO_REPLACE, UploadHeader, unreachable, unsure};
 use pdm_helper::settings::{self, Clearing, Settings};
 
 #[derive(Parser)]
@@ -590,6 +588,8 @@ fn sign_out(path: &Path) -> Result<Value> {
     let client = Client::new(&settings.server, &settings.key);
     // Which files are checked out here, and what they use: all of that stays on the computer.
     let needed = client.me().and_then(|me| needed_here(&client, &me));
+    // Not tried a second time below, because each try can take a while.
+    let answers = !needed.as_ref().is_err_and(unreachable);
     let (held, keep) = match needed {
         Ok(found) => (found.0, Some(found.1)),
         // Without the server there is no telling what may be cleared, so nothing is.
@@ -613,7 +613,7 @@ fn sign_out(path: &Path) -> Result<Value> {
             .with_context(|| format!("writing {}", request.display()))?;
     }
     // Signed out here also when the server can't be told.
-    let told = client.sign_out().is_ok();
+    let told = answers && client.sign_out().is_ok();
     settings.key = String::new();
     settings.keep = true;
     settings.save(path)?;
@@ -1175,9 +1175,10 @@ fn store(
         bail!("check these in first:\n{}", problems.join("\n"));
     }
 
+    // Taken before the upload, so a file that is saved again halfway through is refused.
+    let checksum = working::checksum(&request.file)?;
     let header = UploadHeader {
-        // Taken before the upload, so a file that is saved again halfway through is refused.
-        checksum: working::checksum(&request.file)?.to_string(),
+        checksum: checksum.to_string(),
         comment: &request.comment,
         references,
         card: &request.card,
@@ -1187,25 +1188,36 @@ fn store(
     };
     let version = client.upload(name, action, &header, &request.file)?;
     // Stored safely by now, so trouble with anything else is not a failure.
-    let mut warning = working::set_writable(&request.file, false).err();
+    let mut warnings = Vec::new();
+    match working::protect_stored(&request.file, &checksum) {
+        Ok(true) => {}
+        Ok(false) => warnings.push(format!(
+            "{name} was saved again while it was being stored, and the vault doesn't have those changes. To keep them, move this copy somewhere else, check the file out and put them in"
+        )),
+        Err(e) => warnings.push(format!("{e:#}")),
+    }
     if let Some(folder) = settings.vault_folder(&request.file)
         && is_new
         && !folder.is_empty()
+        && let Err(e) = client.move_to(name, &folder)
     {
-        warning = client.move_to(name, &folder).err().or(warning);
+        warnings.push(format!("{e:#}"));
     }
     // Also not a failure if the server has gone quiet since.
     let part_number = match client.file(name) {
         Ok(file) => file.and_then(|file| file.part_number),
         Err(e) => {
-            warning = warning.or(Some(e));
+            // One that comes of the same trouble needs no words of its own.
+            if warnings.is_empty() {
+                warnings.push(format!("{e:#}"));
+            }
             None
         }
     };
     Ok(json!({
         "version": version.number,
         "part_number": part_number,
-        "warning": warning.map(|e| format!("{e:#}")),
+        "warning": (!warnings.is_empty()).then(|| warnings.join("\n")),
     }))
 }
 
@@ -1260,6 +1272,7 @@ fn prepare_release(
         }
         let folder = staging.path().join(place.to_string());
         let copy = working::place(client, name, &version, &folder, true)?;
+        note_source(&copy, &version)?;
         files.push(json!({
             "name": name,
             "version": version.number,
@@ -1273,6 +1286,33 @@ fn prepare_release(
     }
     // The add-in removes it once it is done with it.
     Ok(json!({ "staging": staging.keep(), "files": files }))
+}
+
+/// The note beside a copy that SOLIDWORKS is to change, with the checksum of what it was made from.
+/// The answer and the request that come in between are the add-in's, which needn't know of it.
+fn source_note(copy: &Path) -> PathBuf {
+    let mut name = copy.as_os_str().to_owned();
+    name.push(".made-from");
+    name.into()
+}
+
+fn note_source(copy: &Path, version: &Version) -> Result<()> {
+    let note = source_note(copy);
+    fs::write(&note, version.checksum.to_string())
+        .with_context(|| format!("writing {}", note.display()))
+}
+
+/// Has the server refuse the change if that content was replaced since. Its version keeps its number, so
+/// the number alone doesn't tell.
+fn add_source(update: &mut Value, copy: &Path) -> Result<()> {
+    let note = source_note(copy);
+    match fs::read_to_string(&note) {
+        Ok(checksum) => update["made_from"] = json!(checksum),
+        // Not a copy that was prepared here, such as one from before this was noted.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("reading {}", note.display())),
+    }
+    Ok(())
 }
 
 fn release_with_content(
@@ -1289,13 +1329,15 @@ fn release_with_content(
         let content = fs::File::open(&update.copy)
             .with_context(|| format!("opening {}", update.copy.display()))?;
         let (checksum, size) = vault::Checksum::of(content)?;
-        updates.push(json!({
+        let mut row = json!({
             "name": update.name,
             "version": update.version,
             "checksum": checksum,
             "size": size,
             "written": update.written,
-        }));
+        });
+        add_source(&mut row, &update.copy)?;
+        updates.push(row);
     }
     let change = json!({
         "transition": request.transition,
@@ -1637,6 +1679,7 @@ fn prepare_relocation(
     for user in &users {
         let version = latest(client, &user.name)?;
         let copy = working::place(client, &user.name, &version, staging.path(), true)?;
+        note_source(&copy, &version)?;
         copies.push(json!({
             "name": user.name,
             "version": version.number,
@@ -1668,17 +1711,17 @@ fn relocate(client: &Client, settings: &Settings, request: RelocateRequest) -> R
         let content = fs::File::open(&user.copy)
             .with_context(|| format!("opening {}", user.copy.display()))?;
         let (checksum, size) = vault::Checksum::of(content)?;
-        updates.push(Update {
-            name: user.name.clone(),
-            version: user.version,
-            checksum,
-            size,
+        let mut update = json!({
+            "name": user.name,
+            "version": user.version,
+            "checksum": checksum,
+            "size": size,
         });
+        add_source(&mut update, &user.copy)?;
+        updates.push(update);
     }
-    let change = Relocation {
-        moves: request.moves,
-        updates,
-    };
+    let names: Vec<String> = request.users.iter().map(|user| user.name.clone()).collect();
+    let change = json!({ "moves": request.moves, "updates": updates });
     let copies: Vec<PathBuf> = request.users.into_iter().map(|user| user.copy).collect();
     let after = client.relocate(&change, &copies)?;
 
@@ -1690,10 +1733,10 @@ fn relocate(client: &Client, settings: &Settings, request: RelocateRequest) -> R
             problems.push(format!("{}: {e:#}", from.display()));
         }
     }
-    for update in &change.updates {
+    for name in &names {
         // The name may be an old one by now, which still leads to the file.
-        if let Err(e) = refresh(client, settings, &update.name) {
-            problems.push(format!("{}: {e:#}", update.name));
+        if let Err(e) = refresh(client, settings, name) {
+            problems.push(format!("{name}: {e:#}"));
         }
     }
     Ok(json!({ "path": local_path(settings, &after[0]), "problems": problems }))

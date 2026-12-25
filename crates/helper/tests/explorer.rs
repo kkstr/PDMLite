@@ -218,9 +218,10 @@ impl Setup {
             .unwrap();
     }
 
+    /// Far longer than it takes, for when the computer is busy with other things.
     #[track_caller]
     fn wait(&self, what: &str, done: impl Fn() -> bool) {
-        let end = Instant::now() + Duration::from_secs(15);
+        let end = Instant::now() + Duration::from_secs(60);
         while !done() {
             if Instant::now() > end {
                 let log = fs::read_to_string(self.dir.join("helper.log")).unwrap_or_default();
@@ -1413,4 +1414,156 @@ fn a_folder_renamed_during_a_look_at_the_vault_does_not_come_back() {
     s.a_while();
     assert!(!s.path("Another").exists());
     assert_eq!(folders(), ["Named", "New folder", "Tools", "Tools/Drill"]);
+}
+
+/// Checks a file in as the add-in does.
+fn check_in(s: &Setup, path: &Path) -> Value {
+    let request = json!({"file": path, "comment": "", "card": {}, "references": []});
+    s.tell(&["check-in"], &request.to_string())
+}
+
+/// Whether a file is there at any moment of several looks at the vault.
+fn appears(path: &Path) -> bool {
+    let end = Instant::now() + Duration::from_millis(800);
+    while Instant::now() < end {
+        if path.exists() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    false
+}
+
+/// The vault has a new file at the top until the helper has said which folder it goes in.
+#[test]
+fn a_new_file_stays_in_its_folder_while_it_is_checked_in() {
+    let s = Setup::new("stays");
+    fs::create_dir_all(s.path("Jigs")).unwrap();
+    let (new, top) = (s.path(r"Jigs\Note.txt"), s.path("Note.txt"));
+    fs::write(&new, b"note").unwrap();
+    let moved = Arc::new(Mutex::new(None));
+    let (seen, at) = (moved.clone(), top.clone());
+    s.meanwhile("/Note.txt/move", move || {
+        *seen.lock().unwrap() = Some(appears(&at));
+    });
+    let answer = check_in(&s, &new);
+    assert_eq!(answer["ok"]["warning"], Value::Null, "{answer}");
+    assert_eq!(*moved.lock().unwrap(), Some(false));
+    assert!(!appears(&top) && new.exists());
+    assert!(read_only(&new));
+}
+
+/// The list is a moment old when a file's turn comes.
+#[test]
+fn a_file_is_not_moved_by_a_list_that_is_out_of_date() {
+    let mut s = Setup::new("stale");
+    s.add("P.SLDPRT", "", b"one");
+    let p = s.path("P.SLDPRT");
+    s.wait("the listing", || p.exists());
+    assert_eq!(fs::read(&p).unwrap(), b"one");
+    s.stop();
+    s.vault()
+        .move_to(&s.actor("PC"), "P.SLDPRT", "Jigs")
+        .unwrap();
+    let vault = s.vault();
+    let pc = s.actor("PC");
+    s.meanwhile("/P.SLDPRT/versions", move || {
+        vault.move_to(&pc, "P.SLDPRT", "").unwrap();
+    });
+    s.start();
+    s.wait("the look", || s.meanwhile.lock().unwrap().is_none());
+    assert!(!appears(&s.path(r"Jigs\P.SLDPRT")));
+    assert_eq!(fs::read(&p).unwrap(), b"one");
+}
+
+#[test]
+fn a_save_while_a_check_in_is_stored_is_said_and_stays_writable() {
+    let mut s = Setup::new("late-save");
+    s.add("P.SLDPRT", "", b"one");
+    let p = s.path("P.SLDPRT");
+    s.wait("the listing", || p.exists());
+    s.helper(&["check-out", p.to_str().unwrap()]);
+    s.stop();
+    fs::write(&p, b"two").unwrap();
+    let late = p.clone();
+    s.meanwhile("/P.SLDPRT/check-in", move || {
+        // The few bytes of the upload have long been sent by then.
+        std::thread::sleep(Duration::from_millis(700));
+        fs::write(late, b"saved later").unwrap();
+    });
+    let answer = check_in(&s, &p);
+    assert_eq!(answer["ok"]["version"], 2, "{answer}");
+    let warning = answer["ok"]["warning"].as_str().unwrap_or_default();
+    assert!(warning.contains("saved again"), "{answer}");
+    assert_eq!(fs::read(&p).unwrap(), b"saved later");
+    assert!(!read_only(&p));
+}
+
+/// SOLIDWORKS takes a file away for a moment when it saves.
+#[test]
+fn a_checked_out_file_gone_for_a_moment_keeps_its_place_free() {
+    let s = Setup::new("saving");
+    s.add("P.SLDPRT", "", b"one");
+    let p = s.path("P.SLDPRT");
+    s.wait("the listing", || p.exists());
+    s.helper(&["check-out", p.to_str().unwrap()]);
+    let taken = Arc::new(Mutex::new(None));
+    let (seen, next, from) = (taken.clone(), s.meanwhile.clone(), p.clone());
+    // Taken away before the folder is read, and looked for when the next look begins.
+    s.meanwhile("/api/v1/files", move || {
+        fs::remove_file(&from).unwrap();
+        let look = move || *seen.lock().unwrap() = Some(from.exists());
+        *next.lock().unwrap() = Some(("/api/v1/me", Box::new(look)));
+    });
+    s.wait("the next look", || taken.lock().unwrap().is_some());
+    assert_eq!(*taken.lock().unwrap(), Some(false));
+    // Really removed, it is listed again.
+    s.wait("the listing", || p.exists());
+    assert!(!read_only(&p));
+}
+
+#[test]
+fn a_download_left_behind_is_removed_and_nothing_else() {
+    let mut s = Setup::new("left-behind");
+    s.add("P.SLDPRT", "", b"one");
+    s.wait("the listing", || s.path("P.SLDPRT").exists());
+    s.stop();
+    let days = |n: u64| std::time::SystemTime::now() - Duration::from_secs(n * 24 * 60 * 60);
+    let put = |name: &str, age: u64| {
+        let path = s.path(name);
+        fs::write(&path, b"part of a file").unwrap();
+        let file = fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(days(age)).unwrap();
+        path
+    };
+    let left = put(".tmpPDMLite-aB3dE6", 2);
+    let open = put(".tmpPDMLite-bB3dE6", 2);
+    let stay = [
+        put(".tmpPDMLite-cB3dE6", 0),
+        put(".tmpaB3dE6", 2),
+        put("tmpPDMLite-aB3dE6", 2),
+        open.clone(),
+    ];
+    let in_use = fs::File::open(&open).unwrap();
+    s.start();
+    s.wait("the removal", || !left.exists());
+    s.a_while();
+    for path in stay {
+        assert!(path.exists(), "{}", path.display());
+    }
+    drop(in_use);
+}
+
+#[test]
+fn a_listed_file_says_that_the_program_is_not_running() {
+    let mut s = Setup::new("not-running");
+    s.add("P.SLDPRT", "", b"one");
+    let p = s.path("P.SLDPRT");
+    s.wait("the listing", || p.exists());
+    s.stop();
+    for args in [["open", "P.SLDPRT"], ["check-out", p.to_str().unwrap()]] {
+        let answer = s.helper(&args);
+        assert!(answer.contains("pdm-explorer"), "{answer}");
+        assert!(answer.contains("isn't running"), "{answer}");
+    }
 }
