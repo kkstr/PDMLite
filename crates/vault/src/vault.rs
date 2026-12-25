@@ -13,10 +13,10 @@ use crate::db::{Db, Tx};
 use crate::error::{Error, IoContext, Result};
 use crate::store::{Store, sync_dir};
 use crate::{
-    Action, Actor, Card, CheckIn, Checksum, Configurations, ConfiguredUse, Effect, FileInfo,
-    FileKind, KeyInfo, LogEntry, MAX_COMMENT, Reference, Relocation, Revision, Right, Said,
-    StateKind, Transition, UsedVersion, VariableType, Version, Which, WorkedOut, Workflow,
-    WorkflowState, card, name, workflow,
+    Action, Actor, Card, CheckIn, Checksum, ConfiguredUse, Effect, FileInfo, FileKind, KeyInfo,
+    LogEntry, MAX_COMMENT, Reference, Relocation, Revision, Right, Said, StateKind, Transition,
+    UpdateDetails, UsedVersion, VariableType, Version, Which, WorkedOut, Workflow, WorkflowState,
+    card, name, workflow,
 };
 
 const DATABASE: &str = "vault.db";
@@ -103,6 +103,7 @@ impl Vault {
         let key = name::key(name);
         let allowed = |tx: &Tx| {
             require_unused(tx, name)?;
+            require_apart(tx, &[Place::new(name, "")], "")?;
             let mut card = BTreeMap::new();
             card::apply(&mut card, &details.card, &tx.variable_names()?)?;
             let references = details.references.as_deref().unwrap_or_default();
@@ -151,6 +152,7 @@ impl Vault {
             if folder.split('/').any(|part| part.starts_with("~$")) {
                 return Err(Error::Invalid("a folder name can't start with ~$".into()));
             }
+            require_apart(tx, &[Place::new(name, &folder)], "")?;
             Ok(folder)
         };
 
@@ -311,9 +313,8 @@ impl Vault {
 
     /// The changes of state of a file, each with the version it was made on, oldest first.
     pub fn state_changes(&self, name: &str) -> Result<Vec<LogEntry>> {
-        let uid = self.file(name)?.uid;
-        let mut log = self.log(0)?;
-        log.retain(|entry| entry.file_uid == uid && entry.transition.is_some());
+        let mut log = self.db.read(|tx| tx.log(0, Some(find(tx, name)?.0)))?;
+        log.retain(|entry| entry.transition.is_some());
         Ok(log)
     }
 
@@ -387,6 +388,7 @@ impl Vault {
             if folder.split('/').any(|part| part.starts_with("~$")) {
                 return Err(Error::Invalid("a folder name can't start with ~$".into()));
             }
+            require_apart(tx, &[], &folder)?;
             tx.keep_folder(&folder)?;
             Ok(folder)
         })
@@ -436,6 +438,11 @@ impl Vault {
                 }
             }
             if folder != old {
+                let place = Place {
+                    was: Some((&name, &old)),
+                    ..Place::new(&name, &folder)
+                };
+                require_apart(tx, &[place], "")?;
                 tx.set_folder(file, &folder)?;
                 tx.insert_log_was(actor, "move", file, &old)?;
             }
@@ -457,20 +464,19 @@ impl Vault {
         change: &Relocation,
         content: impl Read,
     ) -> Result<Vec<FileInfo>> {
-        self.relocate_configured(actor, change, &[], content)
+        self.relocate_with(actor, change, &[], content)
     }
 
-    /// `relocate` with what the configurations of the new content hold, one entry for each
-    /// update in the same order. Updates without one keep what their file had.
-    pub fn relocate_configured(
+    /// `relocate` with more about the updates, one entry for each in the same order.
+    pub fn relocate_with(
         &self,
         actor: &Actor,
         change: &Relocation,
-        configurations: &[Configurations],
+        details: &[UpdateDetails],
         mut content: impl Read,
     ) -> Result<Vec<FileInfo>> {
         // Checked twice for the same reason as in `add`.
-        self.db.read(|tx| plan(tx, change))?;
+        self.db.read(|tx| plan(tx, change, details))?;
         let mut stored = Vec::new();
         for update in &change.updates {
             let content = content.by_ref().take(update.size);
@@ -478,7 +484,7 @@ impl Vault {
         }
         self.db.write(|tx| {
             stored.iter().try_for_each(|s| self.store.require(s))?;
-            let plan = plan(tx, change)?;
+            let plan = plan(tx, change, details)?;
             let mut comments = Vec::new();
             for step in &plan.moves {
                 let old = &step.old;
@@ -504,12 +510,12 @@ impl Vault {
                 tx.carry_unread(update.version, id)?;
                 replaced.insert(update.version, id);
             }
-            let not_stated = Configurations::default();
+            let not_stated = UpdateDetails::default();
             for (at, update) in plan.updates.iter().enumerate() {
                 let id = replaced[&update.version];
                 let recorded = configuration::next(
                     tx.configurations(update.version)?,
-                    configurations.get(at).unwrap_or(&not_stated),
+                    &details.get(at).unwrap_or(&not_stated).configurations,
                     &tx.variable_names()?,
                 )?;
                 tx.insert_configurations(id, &recorded)?;
@@ -563,6 +569,7 @@ impl Vault {
             tx.set_deleted(file, false)?;
             // Its folder may have been removed, or made again with another spelling, meanwhile.
             let folder = folder_as_stored(tx, &info(tx, &name)?.folder)?;
+            require_apart(tx, &[Place::new(&name, &folder)], "")?;
             tx.set_folder(file, &folder)?;
             tx.insert_log(actor, "recover", file, None)
         })
@@ -703,7 +710,7 @@ impl Vault {
 
     /// The change log after entry `after`, oldest first. Pass 0 for all of it.
     pub fn log(&self, after: i64) -> Result<Vec<LogEntry>> {
-        self.db.read(|tx| tx.log(after))
+        self.db.read(|tx| tx.log(after, None))
     }
 
     /// Makes a key that lets one computer in over the network. This is the only time it is shown.
@@ -879,6 +886,68 @@ fn folder_as_stored(tx: &Tx, folder: &str) -> Result<String> {
     Ok(parts.join("/"))
 }
 
+/// Where a file is going to be, and its name and folder until now if it is in the vault.
+struct Place<'a> {
+    name: &'a str,
+    folder: &'a str,
+    was: Option<(&'a str, &'a str)>,
+}
+
+impl<'a> Place<'a> {
+    fn new(name: &'a str, folder: &'a str) -> Self {
+        let was = None;
+        Self { name, folder, was }
+    }
+}
+
+/// Refuses to put a file and a folder with the same name in one place, which Windows can't have.
+/// `folder` is one that is made by itself. Where both are there already, from before this was
+/// refused, they stay usable.
+fn require_apart(tx: &Tx, places: &[Place], folder: &str) -> Result<()> {
+    let path = |name: &str, folder: &str| match folder {
+        "" => name::key(name),
+        folder => name::key(&format!("{folder}/{name}")),
+    };
+    let refused = |path: &str| {
+        Err(Error::Conflict(format!(
+            "a file and a folder can't have the same name in one place: {path}"
+        )))
+    };
+    let mut made = Vec::new();
+    for folder in places.iter().map(|place| place.folder).chain([folder]) {
+        let ends = folder.match_indices('/').map(|(end, _)| end);
+        for end in ends.chain([folder.len()]).filter(|&end| end > 0) {
+            if tx.folder(&name::key(&folder[..end]))?.is_none() {
+                made.push(&folder[..end]);
+            }
+        }
+    }
+    for place in places {
+        let new = path(place.name, place.folder);
+        let stays = place
+            .was
+            .is_some_and(|(name, folder)| path(name, folder) == new);
+        if made.iter().any(|folder| name::key(folder) == new)
+            || (!stays && tx.folder(&new)?.is_some())
+        {
+            return refused(&new);
+        }
+    }
+    for folder in made {
+        let (above, last) = folder.rsplit_once('/').unwrap_or(("", folder));
+        if let Some((_, there)) = tx.file(&name::key(last))?
+            && !there.deleted
+            && name::key(&there.folder) == name::key(above)
+            && !places
+                .iter()
+                .any(|place| place.was.is_some_and(|(name, _)| name == there.name))
+        {
+            return refused(folder);
+        }
+    }
+    Ok(())
+}
+
 /// What a relocation comes down to, once everything about it has been checked.
 struct Plan {
     moves: Vec<PlannedMove>,
@@ -900,7 +969,7 @@ struct PlannedUpdate {
     number: u32,
 }
 
-fn plan(tx: &Tx, change: &Relocation) -> Result<Plan> {
+fn plan(tx: &Tx, change: &Relocation, details: &[UpdateDetails]) -> Result<Plan> {
     let extension = |name: &str| name::key(name.rsplit_once('.').map_or("", |(_, end)| end));
     let mut moves: Vec<PlannedMove> = Vec::new();
     // Files whose content has to change, with one of the reasons why.
@@ -939,15 +1008,27 @@ fn plan(tx: &Tx, change: &Relocation) -> Result<Plan> {
             folder,
         });
     }
+    let places: Vec<_> = moves
+        .iter()
+        .map(|step| Place {
+            was: Some((&step.old.name, &step.old.folder)),
+            ..Place::new(&step.name, &step.folder)
+        })
+        .collect();
+    require_apart(tx, &places, "")?;
 
     let mut updates: Vec<PlannedUpdate> = Vec::new();
     let mut updated = Vec::new();
-    for update in &change.updates {
+    for (at, update) in change.updates.iter().enumerate() {
         // Deleted files are updated too, so that they still work once they are recovered.
         let (file, name) = find_present(tx, &update.name)?;
         require_free(tx, file, &name)?;
         let (version, latest) = find_version(tx, file, &name, None)?;
-        if latest.number != update.version || !users.iter().any(|(user, _)| *user == name) {
+        let made_from = details.get(at).and_then(|details| details.made_from);
+        if latest.number != update.version
+            || made_from.is_some_and(|content| content != latest.checksum)
+            || !users.iter().any(|(user, _)| *user == name)
+        {
             return Err(Error::Outdated(name));
         }
         if updated.contains(&name) {

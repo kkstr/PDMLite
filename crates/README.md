@@ -72,7 +72,7 @@ pdm rename Bracket.SLDPRT "Bracket left.SLDPRT"
 | --- | --- |
 | `vault.db` | SQLite database: files, versions, references, check-outs and the change log |
 | `objects/ab/ab12…` | File contents, named by SHA-256. What a check-in replaced is removed after a day, if nothing else has the same content |
-| `incoming/` | Uploads in progress. Anything left here after a crash is unused, and the server removes it when it starts, once it is a day old |
+| `incoming/` | Uploads in progress. Anything left here after a crash is unused, and the server removes it once it is a day old |
 
 Don't copy this folder by hand while it is in use. Use `pdm backup`, which can run at any time.
 
@@ -155,15 +155,18 @@ configuration, and a reference can name the `configuration` it uses. `references
 {"checksum": "ab12...", "comment": "Thicker flange", "references": [{"name": "Bracket.SLDPRT", "version": 2, "quantity": 4}]}
 ```
 
+An upload in which nothing moves for a minute is given up, and so is a download after ten. A slow one isn't.
+
 If the reply to an upload is lost, sending it again is safe: it is refused, because the file is no longer checked out.
 
 `POST /relocate` works the same way. The line says what to rename or move, and which files use those and get new content.
 The new contents follow straight after each other, in the same order. All of it happens, or none. `version` is the version that the new content was
-made from, and must still be the latest.
+made from, and must still be the latest. `made_from`, which can be left out, is the checksum of what that version held then. If the version was
+replaced since, the request is refused (409).
 
 ```json
 {"moves": [{"name": "Bracket.SLDPRT", "new_name": "Bracket left.SLDPRT", "folder": "Projects"}],
- "updates": [{"name": "Frame.SLDASM", "version": 3, "checksum": "cd34...", "size": 47591}]}
+ "updates": [{"name": "Frame.SLDASM", "version": 3, "made_from": "ef56...", "checksum": "cd34...", "size": 47591}]}
 ```
 
 It is shown on two lines here, but must be sent as one. `GET` requests also find a file by a name it had before.

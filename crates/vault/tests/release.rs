@@ -88,6 +88,7 @@ fn update(name: &str, version: u32, content: &str) -> ContentUpdate {
     ContentUpdate {
         name: name.into(),
         version,
+        made_from: None,
         checksum,
         size,
         written: BTreeMap::from([
