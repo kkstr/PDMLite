@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 mod accounts;
@@ -150,6 +151,11 @@ impl Db {
 
     /// Runs `work` as one all-or-nothing change, with no other writer in between.
     pub fn write<T>(&self, work: impl FnOnce(&Tx) -> Result<T>) -> Result<T> {
+        // SQLite gives up on a wait after a while, however fast the others are. So those in this
+        // program queue here, and SQLite only has to keep other programs apart. Nothing is left
+        // half done by a thread that panicked, because its transaction was undone.
+        static WRITING: Mutex<()> = Mutex::new(());
+        let _turn = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
         self.run(TransactionBehavior::Immediate, work)
     }
 
@@ -1022,5 +1028,34 @@ impl ToSql for Checksum {
 impl FromSql for Checksum {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         value.as_str()?.parse().map_err(FromSqlError::other)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SQLite lets whoever happens to ask at the right moment go first, so with enough others one
+    /// that waits can run out of time.
+    #[test]
+    fn those_who_write_wait_for_each_other_however_long_it_takes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.db");
+        Db::create(&path).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..10 {
+                scope.spawn(|| {
+                    let db = Db::open(&path).unwrap();
+                    db.connection
+                        .busy_timeout(Duration::from_millis(200))
+                        .unwrap();
+                    db.write(|_| {
+                        std::thread::sleep(Duration::from_millis(100));
+                        Ok(())
+                    })
+                    .unwrap();
+                });
+            }
+        });
     }
 }
