@@ -197,7 +197,7 @@ the parts an assembly uses. Shift+F10 on a selected file goes straight to that l
   anything and with a made-up vault. It fails on poor contrast, cut-off text or an error in a window. Look at the pictures
   after changing a window.
 - Another program can check in a file it made with `PdmLite.Menu.exe --quiet check-in FILE`, and `{"comment": "..."}` on standard
-  input. It does what the Explorer menu does without a window, and answers with one line of JSON. SOLIDWORKS must be running
+  input. With `"no_author": true` beside it, a new file's `DrawnBy` isn't filled in. It does what the Explorer menu does without a window, and answers with one line of JSON. SOLIDWORKS must be running
   for its own files. `test/quiet.ps1` tests it with other files, without SOLIDWORKS.
 - What was refused or went wrong in SOLIDWORKS or the Explorer menu is also written to `window-errors.log`.
 - The folder itself is in `crates/helper/src/explorer.rs`, on the Windows Cloud Files API. Its test runs with `cargo test`, only

@@ -22,6 +22,9 @@ namespace PdmLite
         readonly ISldWorks _running;
         readonly Func<BegunSolidWorks> _start;
 
+        /// <summary>As VaultActions has it.</summary>
+        public bool NoAuthor;
+
         /// <param name="running">SOLIDWORKS, or null if it isn't running.</param>
         /// <param name="start">Starts a hidden SOLIDWORKS, which is closed again afterwards.</param>
         public MenuActions(Helper helper, IUser user, ISldWorks running, Func<BegunSolidWorks> start)
@@ -44,13 +47,13 @@ namespace PdmLite
                 _user.Tell(status.Name + "\n\n" + text + (status.Warning == "" ? "" : "\n" + status.Warning));
                 return;
             }
-            using (VaultActions actions = new VaultActions(_running, _helper, _user, _start)) actions.Do(action, new[] { path });
+            using (VaultActions actions = new VaultActions(_running, _helper, _user, _start) { NoAuthor = NoAuthor }) actions.Do(action, new[] { path });
         }
     }
 
     /// <summary>
-    /// For a program that makes files, such as a parts generator: "PdmLite.Menu.exe --quiet check-in FILE" with {comment} as
-    /// JSON on standard input. It does what the Explorer menu does, without a window, and answers with one line of JSON like
+    /// For a program that makes files, such as a parts generator: "PdmLite.Menu.exe --quiet check-in FILE" with {comment, no_author} as
+    /// JSON on standard input. With no_author true, a new file's DrawnBy stays as the program left it. It does what the Explorer menu does, without a window, and answers with one line of JSON like
     /// pdm-helper's. Only the file itself is checked in, and whatever a person would have to decide is refused.
     /// </summary>
     public class Quiet : IUser
@@ -80,12 +83,12 @@ namespace PdmLite
         }
 
         /// <param name="running">SOLIDWORKS, or null. It is never started for this.</param>
-        public static object CheckIn(Helper helper, ISldWorks running, string path, string comment)
+        public static object CheckIn(Helper helper, ISldWorks running, string path, string comment, bool noAuthor)
         {
             if (VaultActions.IsCadFile(path) && running == null)
                 throw new VaultException("SOLIDWORKS isn't running, and only it can read the properties of " + Path.GetFileName(path) + ".");
             Quiet user = new Quiet(path, comment);
-            new MenuActions(helper, user, running, null).Run("check-in", path);
+            new MenuActions(helper, user, running, null) { NoAuthor = noAuthor }.Run("check-in", path);
             FileStatus now = helper.Overview(new[] { path })[0];
             return new { part_number = now.PartNumber, notes = user._notes };
         }
@@ -103,7 +106,7 @@ namespace PdmLite
                 catch (ArgumentException) { throw new VaultException("The request made no sense."); }
                 string path = Path.GetFullPath(args[2]);
                 // Other kinds of files don't need it, so it is left alone.
-                answer = new { ok = CheckIn(helper, VaultActions.IsCadFile(path) ? running() : null, path, request.Text("comment")) };
+                answer = new { ok = CheckIn(helper, VaultActions.IsCadFile(path) ? running() : null, path, request.Text("comment"), request.Is("no_author")) };
                 code = 0;
             }
             catch (VaultException ex)

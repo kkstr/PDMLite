@@ -717,7 +717,7 @@ namespace PdmLite.Test
                 Add(part, "", one[0], swCustomInfoType_e.swCustomInfoText, one[1]);
             ((IPartDoc)part).SetMaterialPropertyName2("", "SOLIDWORKS Materials", "Plain Carbon Steel");
             new CadFile(_sw, part).Save();
-            object answer = Quiet.CheckIn(_helper, _sw, path, "FastLib");
+            object answer = Quiet.CheckIn(_helper, _sw, path, "FastLib", true);
             Sound("checked in without a window", path, Now(path).State, false);
             Say("it answers with the number", answer.ToString().Contains(Now(path).PartNumber), answer.ToString());
             Same("the vault's number wins", Now(path).PartNumber, Property(part, "PartNo"));
@@ -725,7 +725,10 @@ namespace PdmLite.Test
             Same("material", "Plain Carbon Steel", Card(path).Text("Material"));
             Say("weight", Card(path).Text("Weight").StartsWith("0.1"), Card(path).Text("Weight"));
             Same("what has no variable stays in the file", "ISO 4014", Property(part, "Standard"));
-            Denied("again, without a check-out", "not checked out", delegate { Quiet.CheckIn(_helper, _sw, path, ""); });
+            Same("nobody drew it", "", Property(part, "DrawnBy"));
+            Same("nor on the card", "", Card(path).Text("Drawn By"));
+            Say("when is filled in", Property(part, "DateOfDrawing") != "", "");
+            Denied("again, without a check-out", "not checked out", delegate { Quiet.CheckIn(_helper, _sw, path, "", true); });
         }
 
         static void OddAssemblies()

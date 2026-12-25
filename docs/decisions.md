@@ -168,6 +168,7 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   least 8 characters. Setting it again ends every sign-in, and leaves keys from `pdm key-add` alone. Signing in never
   replaces such a key. After 5 wrong attempts in a row the server makes everyone wait, from 1 second doubling to at most 30,
   and checks one password at a time. The web page's key only reads, and Sign out revokes it.
+- Parts made by FastLib get no Drawn By (k, 2026-12-25). FastLib asks for that with `no_author` at the check-in.
 - Settings refuse to keep a folder with files in it when the server address changes, unless told that the new address leads to
   the same vault (2026-12-24).
 - Only the copy in the vault folder counts for a file that is in the vault; another file with the same name is refused. A new
