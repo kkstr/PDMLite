@@ -96,10 +96,13 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
     else with that name is refused.
   - A size that is used and that the vault's copy lacks is added by storing the library's file as its next version, if that has all
     the vault's sizes. It is refused if the vault's copy is released or can't be checked out. Sizes that aren't used are not added.
+  - It is also refused if the vault's copy was checked in again since it was copied, because its changes would be lost. The copy notes
+    in `PDMLiteLibrary` that it is untouched, and the next check-in takes that away. One from before this note counts as changed.
   - The copy loses its Toolbox mark. SOLIDWORKS' help says that it looks for Toolbox parts in the Toolbox folder first.
   - Everything in the check-in that uses the part is changed together. Refused: one user of it isn't checked out, it is used in a
     virtual component, or two different files have the name.
-  - A file outside the vault folder that is checked in by itself, not as part of another, is still stored as before.
+  - A Toolbox part that is checked in by itself is refused, because that would write into the Toolbox's file. Any other file
+    outside the vault folder that is checked in by itself, not as part of another, is still stored as before.
 - How a check-in replaces the latest version (Claude's proposal, 2026-12-24), written out in the
   [shared contract](admin-api.md#replacing-the-latest-version). In short: off unless ticked at that check-in; only the
   latest version, by whoever has the file checked out; the number stays and the history says what was replaced; refused if

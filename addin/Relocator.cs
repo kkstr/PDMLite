@@ -204,9 +204,9 @@ namespace PdmLite
             }
             List<IModelDoc2> involved = uses.Keys.ToList();
 
-            List<IModelDoc2> changed = involved.Where(doc => doc.GetSaveFlag() && !copied.Contains(doc.GetPathName(), StringComparer.OrdinalIgnoreCase)).ToList();
+            List<IModelDoc2> changed = involved.Concat(GoingToo(involved)).Where(doc => doc.GetSaveFlag() && !copied.Contains(doc.GetPathName(), StringComparer.OrdinalIgnoreCase)).ToList();
             List<string> unsaved = Names(changed.Where(doc => !doc.IsOpenedReadOnly()));
-            if (unsaved.Count > 0) throw new VaultException("Save or close these first: " + string.Join(", ", unsaved) + ".");
+            if (unsaved.Count > 0) throw new VaultException("Save or close these first: " + string.Join(", ", unsaved) + ". " + Nothing);
             List<string> lost = Names(changed);
             // SOLIDWORKS also says this of files it only rebuilt.
             if (lost.Count > 0 && !_user.Discard("These have to be closed and opened again: " + string.Join(", ", lost) + ".\n\nSOLIDWORKS " +
@@ -215,18 +215,41 @@ namespace PdmLite
 
             IModelDoc2 active = _sw.ActiveDoc as IModelDoc2;
             string front = active == null ? "" : active.GetPathName();
-            // What uses a file always uses more files than it, so this closes assemblies before their parts. Whatever is still
-            // loaded when its turn comes has a window of its own.
+            // Noted first, because closing a drawing can take the window of its assembly along, which still has to come back.
+            HashSet<string> windows = new HashSet<string>(involved.Where(VaultActions.HasWindow).Select(doc => doc.GetPathName()), StringComparer.OrdinalIgnoreCase);
+            // What uses a file always uses more files than it, so this closes assemblies before their parts.
             foreach (string path in involved.OrderByDescending(doc => uses[doc]).Select(doc => doc.GetPathName()).ToList())
             {
                 IModelDoc2 doc = _sw.GetOpenDocumentByName(path) as IModelDoc2;
-                if (doc == null) continue;
-                closed.Add(new Window { Path = path, WasActive = Same(path, front) });
-                _sw.CloseDoc(doc.GetTitle());
+                // Whatever is still loaded when its turn comes has a window of its own.
+                if (doc != null || windows.Contains(path)) closed.Add(new Window { Path = path, WasActive = Same(path, front) });
+                if (doc != null) _sw.CloseDoc(doc.GetTitle());
             }
             List<string> left = Names(Loaded().Where(doc => affected.Contains(doc.GetPathName())));
             if (left.Count > 0)
                 throw new VaultException("Something open in SOLIDWORKS still uses " + string.Join(", ", left) + ". Close it first. " + Nothing);
+        }
+
+        /// <summary>
+        /// The other files that go when these are closed, and their changes with them: open only as part of another file, and not
+        /// used by one that stays open. A virtual component is saved with its assembly, which counts as changed itself.
+        /// </summary>
+        List<IModelDoc2> GoingToo(List<IModelDoc2> closing)
+        {
+            HashSet<string> gone = new HashSet<string>(closing.Select(doc => doc.GetPathName()), StringComparer.OrdinalIgnoreCase),
+                kept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            List<IModelDoc2> others = Loaded().Where(doc => !gone.Contains(doc.GetPathName())).ToList();
+            foreach (IModelDoc2 doc in others.Where(VaultActions.HasWindow))
+            {
+                // One that was never saved is only known by what is in it now.
+                List<string> used = CadFile.InMemory(doc);
+                foreach (string path in used.Concat(doc.GetPathName() == "" ? used : new List<string> { doc.GetPathName() }).Distinct().ToList())
+                {
+                    kept.Add(path);
+                    kept.UnionWith(CadFile.AllDependencies(_sw, path));
+                }
+            }
+            return others.Where(doc => !VaultActions.HasWindow(doc) && doc.GetPathName() != "" && !CadFile.IsInside(doc.GetPathName()) && !kept.Contains(doc.GetPathName())).ToList();
         }
 
         static List<string> Names(IEnumerable<IModelDoc2> docs)

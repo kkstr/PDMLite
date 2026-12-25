@@ -7,6 +7,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 using Environment = System.Environment;
@@ -243,14 +244,20 @@ namespace PdmLite.Test
                 { "again and again", AgainAndAgain }, { "undo", Undo }, { "deleted copy", DeletedCopy }, { "nothing changed", NothingChanged },
                 { "read-only by hand", ReadOnlyByHand }, { "several closed files", SeveralClosed }, { "server trouble", ServerTrouble },
                 { "own variables", OwnVariables }, { "required variable", RequiredVariable }, { "rename for real", RenameForReal },
-                { "saved as another", SavedAs },
+                { "saved as another", SavedAs }, { "rename beside unsaved work", RenameBesideUnsaved },
                 { "get latest", GetLatest }, { "replace the latest", ReplaceLatest },
             };
             foreach (KeyValuePair<string, Action> one in NestedCases().Concat(OutsideCases())) cases.Add(one.Key, one.Value);
+            // "outside 2/4" is the second quarter of the cases with outside parts, for a SOLIDWORKS of its own. The same for "nested".
+            Match share = Regex.Match(only, @"^(nested|outside) (\d+)/(\d+)$");
+            List<string> shared = cases.Keys.Where(name => share.Success && name.StartsWith(share.Groups[1].Value + " ")).ToList();
             foreach (KeyValuePair<string, Action> one in cases)
             {
-                if (only == "unusual" ? one.Key.StartsWith("nested ") || one.Key.StartsWith("outside ") : !only.Split(',').Any(one.Key.Contains)) continue;
+                if (share.Success ? !shared.Contains(one.Key) || shared.IndexOf(one.Key) * int.Parse(share.Groups[3].Value) / shared.Count != int.Parse(share.Groups[2].Value) - 1
+                    : only == "unusual" ? one.Key.StartsWith("nested ") || one.Key.StartsWith("outside ") : !only.Split(',').Any(one.Key.Contains)) continue;
                 _case = one.Key;
+                // Said first, so that what stops SOLIDWORKS is named.
+                Console.WriteLine("== " + one.Key);
                 _folder = Path.Combine(_root, "Edge " + one.Key);
                 Directory.CreateDirectory(_folder);
                 Stopwatch time = Stopwatch.StartNew();
@@ -1223,6 +1230,59 @@ namespace PdmLite.Test
             Actions(new Person()).Do("check-in", null);
             IModelDoc2 made = Doc(At("From released.SLDPRT"));
             Same("one made from a released part isn't approved", "", Property(made, "ApprovedBy") + Property(made, "CheckedBy") + Property(made, "ApprovedDate"));
+        }
+
+        /// <summary>Changes a part that is only open as part of an assembly, without saving it.</summary>
+        static void ChangeInside(string path)
+        {
+            new CadFile(_sw, Doc(path)).WriteProperty("Description", "Only in memory");
+            Doc(path).SetSaveFlag();
+            Say("changed inside its assembly", Doc(path).GetSaveFlag() && !VaultActions.HasWindow(Doc(path)), "");
+        }
+
+        /// <summary>Renaming one part closes its assembly, and with it the other parts that are only open there.</summary>
+        static void RenameBesideUnsaved()
+        {
+            string one = At("RU one.SLDPRT"), two = At("RU two.SLDPRT"), top = At("RU top.SLDASM");
+            Part("RU one.SLDPRT");
+            Part("RU two.SLDPRT");
+            Assembly("RU top.SLDASM", "RU one.SLDPRT", "RU two.SLDPRT");
+            Assembly("RU other.SLDASM", "RU two.SLDPRT");
+            Person user = new Person { NewName = "RU second name.SLDPRT" };
+            Actions(user).Do("check-in", new[] { top });
+            Actions(user).Do("check-in", new[] { At("RU other.SLDASM") });
+
+            // As it is most days: looked at and rebuilt, and nothing changed.
+            _sw.CloseAllDocuments(true);
+            Open(top).EditRebuild3();
+            user.Asked.Clear();
+            Actions(user).Do("rename", new[] { one });
+            Say("an ordinary rename asks nothing", user.Asked.Count == 0, string.Join("; ", user.Asked));
+            one = At("RU second name.SLDPRT");
+            Say("and is done", File.Exists(one), "");
+            user.NewName = "RU third name.SLDPRT";
+
+            _sw.CloseAllDocuments(true);
+            Open(top);
+            ChangeInside(two);
+            user.Yes = false;
+            user.Asked.Clear();
+            string refused = Try(user, "rename", "RU second name.SLDPRT");
+            Say("a part that isn't checked out is asked about", user.Asked.Exists(a => a.Contains("RU two.SLDPRT")), string.Join("; ", user.Asked));
+            Say("no renames nothing", refused.Contains("Nothing was renamed") && File.Exists(one), refused);
+            Same("and keeps the change", "Only in memory", Property(Doc(two), "Description"));
+
+            Actions(user).Do("check-out", new[] { two });
+            refused = Try(user, "rename", "RU second name.SLDPRT");
+            Say("one that is checked out is refused", refused.Contains("Save or close these first") && refused.Contains("RU two.SLDPRT"), refused);
+            Same("with the change kept", "Only in memory", Doc(two) == null ? "(closed)" : Property(Doc(two), "Description"));
+
+            // Another open assembly keeps it open, so nothing is lost.
+            Open(At("RU other.SLDASM"));
+            user.Asked.Clear();
+            refused = Try(user, "rename", "RU second name.SLDPRT");
+            Say("one that stays open is no hindrance", refused == "" && user.Asked.Count == 0 && File.Exists(At("RU third name.SLDPRT")), refused);
+            Same("and has its change", "Only in memory", Doc(two) == null ? "(closed)" : Property(Doc(two), "Description"));
         }
     }
 }

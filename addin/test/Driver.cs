@@ -152,6 +152,8 @@ namespace PdmLite.Test
                 for (int i = 0; i < 600 && !_sw.StartupProcessCompleted; i++) Thread.Sleep(100);
                 _sw.Visible = false;
                 _sw.UserControl = false;
+                // run.ps1 watches this process's memory.
+                File.WriteAllText(Path.Combine(Path.GetDirectoryName(args[1]), "solidworks.pid"), _sw.GetProcessID().ToString());
                 Console.WriteLine("SOLIDWORKS " + _sw.RevisionNumber());
                 Old = new Helper(args[0]).ServerList("/variables") == null;
                 Console.WriteLine(Old ? "An older server." : "A server with variables and workflow.");

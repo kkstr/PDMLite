@@ -5,6 +5,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
@@ -122,6 +123,9 @@ namespace PdmLite
                 bool inside = Inside(root, file.Path) || status.InVault && status.Expected == "";
                 if (inside || !users.ContainsKey(file.Path))
                 {
+                    if (!status.Missing && !inside && IsToolbox(file.Path))
+                        throw new VaultException(file.Name + " is a Toolbox part, at " + file.Path + ", and the files of the Toolbox are never changed. " +
+                            "Check in the assembly or drawing that uses it instead: a copy then goes into the vault with it. Nothing was changed.");
                     if (!status.Missing && status.Refusal("check-in") == null) _editable[file.Path] = !status.InVault;
                     continue;
                 }
@@ -170,7 +174,7 @@ namespace PdmLite
             // SOLIDWORKS says this of a part it only rebuilt, too. There is no telling, so what it has goes into the copy.
             outsider.Unsaved = doc != null && doc.GetSaveFlag();
             Look about = LookAt(outsider.Path);
-            outsider.Toolbox = about.Toolbox || InToolbox(outsider.Path) != null;
+            outsider.Toolbox = IsToolbox(outsider.Path, about);
             outsider.Record = Checksum(outsider.Path) + "|" + about.Created;
 
             // Not counting the vault's own copy, which is what will be used.
@@ -208,11 +212,11 @@ namespace PdmLite
             outsider.Note = "The vault has it in " + where + ", and that one will be used" +
                 (outsider.Unsaved ? ". If you changed the one outside without saving it, save it first" : "");
             Look own = LookAt(outsider.Target);
-            string[] origin = own.Record.Split(new[] { '|' }, 2);
+            string[] origin = own.Record.Split('|');
             // The very same file, or the one that the vault's was copied from. What was added in SOLIDWORKS is only seen in the sizes.
             bool identical = status.HasLocalVersion || origin[0] == Checksum(outsider.Path);
             // Toolbox adds sizes to its own file. That is still the same part.
-            bool grown = outsider.Toolbox && origin.Length == 2 && about.Created != "" && origin[1] == about.Created;
+            bool grown = outsider.Toolbox && origin.Length >= 2 && about.Created != "" && origin[1] == about.Created;
             if (!identical && !grown)
                 throw new VaultException("The vault already has another part called " + name + ", at " + outsider.Target + ". It is not the one at " +
                     outsider.Path + ", or that one was changed since it was copied. Use the vault's one, or save the other one under another name. Nothing was changed.");
@@ -235,6 +239,10 @@ namespace PdmLite
             if (gone.Count > 0)
                 throw new VaultException(lacks + ", and the library's file doesn't have " + Listed(gone) + ", which the vault's has. Add " + sizes +
                     " to the vault's file, or save the library's under another name.");
+            // The library's file would take the place of what was changed since.
+            if (origin.Length < 3 || origin[2] != Names.Untouched)
+                throw new VaultException(lacks + ". It isn't taken from the library, because the vault's one was changed since it was copied, or that isn't known, and those " +
+                    "changes would be lost. Check out " + outsider.Target + ", add " + sizes + " to it in SOLIDWORKS, and check it in. Nothing was changed.");
             string refusal = vault.Refusal("check-out");
             if (refusal != null) throw new VaultException(lacks + ". It can't be added now: " + refusal);
             outsider.How = Taking.Update;
@@ -270,6 +278,10 @@ namespace PdmLite
             return folder.Length > 10 && path.StartsWith(folder, StringComparison.OrdinalIgnoreCase) ? path.Substring(folder.Length) : null;
         }
 
+        bool IsToolbox(string path) { return FileStatus.KindOf(path) == "part" && IsToolbox(path, LookAt(path)); }
+
+        bool IsToolbox(string path, Look about) { return about.Toolbox || InToolbox(path) != null; }
+
         string Category(string path)
         {
             foreach (string folder in Path.GetDirectoryName(InToolbox(path) ?? path).Split('\\').Reverse())
@@ -295,10 +307,16 @@ namespace PdmLite
         {
             IModelDoc2 doc = Loaded(path);
             if (doc != null) return LookAt(doc);
-            string folder = NewFolder("look");
+            // SOLIDWORKS holds on to a folder that it opened something from until it ends, so one is used for every look.
+            if (_looks == null || !Directory.Exists(_looks))
+            {
+                Sweep(Path.GetTempPath());
+                _looks = NewFolder("look");
+            }
+            string folder = Directory.CreateDirectory(_looks).FullName;
             try
             {
-                string copy = Path.Combine(folder, "PDMLite " + Path.GetFileName(folder) + Path.GetExtension(path));
+                string copy = Path.Combine(folder, "PDMLite look-" + Guid.NewGuid().ToString("N").Substring(0, 8) + Path.GetExtension(path));
                 CopyTo(path, copy);
                 return VaultActions.WithHidden(_sw, _open, copy, delegate(IModelDoc2 opened) { return LookAt(opened); });
             }
@@ -382,7 +400,8 @@ namespace PdmLite
             List<Relocator.Window> closed = new List<Relocator.Window>();
             Dictionary<string, FileStream> kept = new Dictionary<string, FileStream>(StringComparer.OrdinalIgnoreCase);
             List<Relocator.Step> steps = new List<Relocator.Step>();
-            bool keepStaging = false;
+            bool keepStaging = false, stored = false;
+            List<string> stayed = new List<string>();
             try
             {
                 // Checking them in saves them anyway, and they may have to be closed first.
@@ -391,7 +410,6 @@ namespace PdmLite
                     IModelDoc2 doc = Loaded(file);
                     if (doc != null && doc.GetSaveFlag() && !doc.IsOpenedReadOnly()) new CadFile(_sw, doc).Save();
                 }
-                RequireSaved(needed, files);
                 // While they are open, because a size can be there and not on the disk.
                 foreach (Outsider outsider in needed) if (outsider.How != Taking.Use) Stage(outsider, Staged(staging, needed, outsider));
                 HashSet<string> affected = new HashSet<string>(needed.Select(o => o.Path).Concat(needed.Select(o => o.Target)).Concat(users), StringComparer.OrdinalIgnoreCase);
@@ -425,7 +443,7 @@ namespace PdmLite
                     {
                         if (kept.ContainsKey(user)) { kept[user].Dispose(); kept.Remove(user); }
                         if (!changed.ContainsKey(user) || before.ContainsKey(user)) return;
-                        string saved = Path.Combine(Path.GetDirectoryName(changed[user]), "before");
+                        string saved = Path.Combine(Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(changed[user]), "before")).FullName, Path.GetFileName(user));
                         CopyTo(user, saved);
                         before[user] = saved;
                         CopyTo(changed[user], user);
@@ -434,20 +452,36 @@ namespace PdmLite
                     catch (Exception)
                     {
                         // One that is stored uses the vault's copy, so then the others have to as well.
-                        if (users.Any(user => before.ContainsKey(user) && _actions.MayBeStored(user, _editable[user]))) foreach (string user in users) swap(user);
-                        else foreach (KeyValuePair<string, string> file in before) CopyTo(file.Value, file.Key);
+                        stored = users.Any(user => before.ContainsKey(user) && _actions.MayBeStored(user, _editable[user]));
+                        if (!stored) foreach (KeyValuePair<string, string> file in before) PutBack(file.Value, file.Key);
+                        else
+                            foreach (string user in users)
+                            {
+                                try { swap(user); }
+                                catch (IOException) { stayed.Add(user); }
+                                catch (UnauthorizedAccessException) { stayed.Add(user); }
+                            }
                         throw;
                     }
                 }
                 catch (Exception ex)
                 {
                     if (!(ex is VaultException)) Ui.Log(ex.ToString());
-                    bool back = !users.Any(user => before.ContainsKey(user) && _actions.MayBeStored(user, _editable[user]));
-                    if (back) steps = new List<Relocator.Step>();
-                    string about = back ? string.Join(", ", users.Select(u => Path.GetFileName(u))) + (users.Count == 1 ? " is" : " are") + " as before, and so are the files outside the vault folder."
-                        : "These use the vault's copies now: " + string.Join(", ", users.Select(u => Path.GetFileName(u))) + ".";
+                    if (!stored) steps = new List<Relocator.Step>();
+                    List<string> good = users.Where(user => !_notBack.ContainsKey(user) && !stayed.Contains(user)).Select(u => Path.GetFileName(u)).ToList();
+                    string about = stored ? "These use the vault's copies now: " + string.Join(", ", good) + "." : good.Count == 0 ? "The files outside the vault folder are as before."
+                        : string.Join(", ", good) + (good.Count == 1 ? " is" : " are") + " as before, and so are the files outside the vault folder.";
+                    if (stayed.Count > 0)
+                        about += " These could not be changed, and may be damaged: " + string.Join(", ", stayed.Select(u => Path.GetFileName(u))) + ". Copies of them are in " + staging + ".";
+                    if (_notBack.Count > 0)
+                    {
+                        about += " These could not be put back as they were: " + string.Join(", ", _notBack.Keys) + ". Close what uses them, and copy them from here: " +
+                            string.Join(", ", _notBack.Values) + ".";
+                    }
+                    if (_left.Count > 0) about += " These copies could not be removed, and are not in the vault: " + string.Join(", ", _left) + ". Delete them.";
+                    keepStaging = stayed.Count > 0 || _notBack.Count > 0;
                     if (added.Count > 0) about += " In the vault by now: " + string.Join(", ", added) + ".";
-                    List<Outsider> lost = back ? needed.Where(o => o.Unsaved && File.Exists(Staged(staging, needed, o))).ToList() : new List<Outsider>();
+                    List<Outsider> lost = !stored ? needed.Where(o => o.Unsaved && File.Exists(Staged(staging, needed, o))).ToList() : new List<Outsider>();
                     if (lost.Count > 0)
                     {
                         keepStaging = true;
@@ -466,15 +500,24 @@ namespace PdmLite
             }
         }
 
-        /// <summary>A file that is open only as part of a closed assembly would go with it, and its changes too.</summary>
-        void RequireSaved(List<Outsider> needed, List<string> files)
+        /// <summary>What could not be put back, with where the copy from before is.</summary>
+        readonly Dictionary<string, string> _notBack = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>New copies that could not be removed again.</summary>
+        readonly List<string> _left = new List<string>();
+
+        /// <summary>Puts back what was in a file. Never fails, because the others have to be put back too.</summary>
+        bool PutBack(string saved, string file)
         {
-            Array docs = _sw.GetDocuments() as Array;
-            if (docs == null) return;
-            List<string> lost = docs.Cast<IModelDoc2>().Where(doc => doc.GetSaveFlag() && !doc.IsOpenedReadOnly() && !VaultActions.HasWindow(doc)).Select(doc => doc.GetPathName())
-                .Where(path => path != "" && !CadFile.IsInside(path) && !needed.Exists(o => Same(o.Path, path)) && !files.Contains(path, StringComparer.OrdinalIgnoreCase))
-                .Select(path => Path.GetFileName(path)).ToList();
-            if (lost.Count > 0) throw new VaultException("Save or close these first: " + string.Join(", ", lost) + ". Nothing was checked in.");
+            try { CopyTo(saved, file); return true; }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            // It may not have been changed yet, when what kept it from being changed keeps it from being put back.
+            try { if (Checksum(saved) == Checksum(file)) return true; }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            _notBack[file] = saved;
+            return false;
         }
 
         static string Staged(string staging, List<Outsider> needed, Outsider outsider)
@@ -499,14 +542,25 @@ namespace PdmLite
             string folder = Path.GetDirectoryName(outsider.Target);
             bool made = !Directory.Exists(folder);
             Directory.CreateDirectory(folder);
+            // The very same file can lie there already.
+            string before = File.Exists(outsider.Target) ? Path.Combine(Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(copy), "before")).FullName, outsider.Name) : null;
+            if (before != null) CopyTo(outsider.Target, before);
             CopyTo(copy, outsider.Target);
             try { return _actions.CheckInCopy(outsider.Target, outsider.Record, comment); }
             catch (Exception)
             {
-                if (!_actions.MayBeStored(outsider.Target, true))
+                if (_actions.MayBeStored(outsider.Target, true)) throw;
+                if (before != null) PutBack(before, outsider.Target);
+                else
                 {
-                    File.Delete(outsider.Target);
-                    if (made && !Directory.EnumerateFileSystemEntries(folder).Any()) Directory.Delete(folder);
+                    try
+                    {
+                        File.Delete(outsider.Target);
+                        if (made && !Directory.EnumerateFileSystemEntries(folder).Any()) Directory.Delete(folder);
+                    }
+                    // What failed first is what has to be said.
+                    catch (IOException) { _left.Add(outsider.Target); }
+                    catch (UnauthorizedAccessException) { _left.Add(outsider.Target); }
                 }
                 throw;
             }
@@ -516,7 +570,7 @@ namespace PdmLite
         string Renew(Outsider outsider, string copy, string comment, string staging)
         {
             _helper.Run("check-out", outsider.Target);
-            string before = Path.Combine(Path.GetDirectoryName(copy), "before");
+            string before = Path.Combine(Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(copy), "before")).FullName, Path.GetFileName(outsider.Target));
             CopyTo(outsider.Target, before);
             try
             {
@@ -525,9 +579,9 @@ namespace PdmLite
             }
             catch (Exception)
             {
-                if (!_actions.MayBeStored(outsider.Target, false))
+                // One that could not be put back stays checked out, because it isn't what the vault has.
+                if (!_actions.MayBeStored(outsider.Target, false) && PutBack(before, outsider.Target))
                 {
-                    CopyTo(before, outsider.Target);
                     try { _helper.Run("undo-check-out", outsider.Target); }
                     // It is as it was, and says itself that it is still checked out.
                     catch (VaultException) { }
@@ -550,6 +604,28 @@ namespace PdmLite
             using (SHA256 sum = SHA256.Create())
             using (FileStream file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 return BitConverter.ToString(sum.ComputeHash(file)).Replace("-", "").ToLowerInvariant();
+        }
+
+        /// <summary>The folder for looks, which only holds a copy while it is looked at.</summary>
+        static string _looks;
+
+        /// <summary>
+        /// Removes what could not be removed at the time, after a week: folders for looks, and empty ones from a release or a
+        /// rename. Never those called library, because the only copy of somebody's work can be in one.
+        /// </summary>
+        internal static void Sweep(string place)
+        {
+            foreach (string folder in Directory.GetDirectories(place, "pdmlite-*"))
+            {
+                string name = Path.GetFileName(folder);
+                try
+                {
+                    if (Directory.GetLastWriteTimeUtc(folder) < DateTime.UtcNow.AddDays(-7) && (Regex.IsMatch(name, "^pdmlite-look-[0-9a-f]{8}$") ||
+                        Regex.IsMatch(name, "^pdmlite-(release|rename)-[0-9A-Za-z]{6}$") && !Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Any())) Remove(folder);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
 
         static string NewFolder(string what)

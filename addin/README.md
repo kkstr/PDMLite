@@ -118,13 +118,16 @@ The panel lists the open file and everything it uses:
     and anything else in `Hardware\Misc Hardware`. The list is at the top of `Library.cs`. Other parts go beside the file that uses
     them. Rename or move can put them elsewhere afterwards.
   - If the vault has the same part already, in any folder, that one is used. If a size that you use is missing in it, it gets a
-    new version from the library. That is refused if the vault's one is released or checked out by someone else.
+    new version from the library. That is refused if the vault's one is released or checked out by someone else, and if it was
+    checked in again since it was copied, because the library's file doesn't have your changes. Then add the size to it yourself.
   - A different part with the same name is refused, and the message says where both are. A size that has the same name but other
     dimensions than in the vault isn't noticed.
   - Everything that uses such a part is changed at once. If something that uses it isn't checked out, check that out first.
     One inside a virtual component is refused: save that component as a file of its own.
   - The copy is an ordinary part, no longer marked as Toolbox's, because SOLIDWORKS looks for those in the Toolbox folder.
-  - The assembly is closed and opened again while this is done.
+  - The assembly is closed and opened again while this is done. If it fails, everything is put back. A file that can't be put back
+    is named, with the folder in Temp that holds it as it was.
+  - A Toolbox part can't be checked in by itself. Check in the assembly or drawing that uses it.
 - A virtual component is stored inside its assembly, and is no file in the vault. The files used by a virtual
   subassembly are, and are offered at check-in like the others.
 - If a part is missing on this computer, at any level, SOLIDWORKS leaves it out of the mass. The weight then stays as it was, and you
@@ -143,7 +146,9 @@ Choose **Rename or move** in the panel's right-click menu, the PDMLite tab or Fi
 folder, or both. The window lists the assemblies and drawings that use the file.
 
 - Those get a new version with the new path in it. Their state and revision stay the same, also when they are released.
-- It is refused, and nothing changes, while the file or anything that uses it is checked out or has unsaved work.
+- It is refused, and nothing changes, while the file or anything that uses it is checked out or has unsaved work. The same goes
+  for unsaved work in another part that is only open inside such an assembly, because closing the assembly would close it too. If
+  that part is read-only, you are asked whether to discard the changes.
 - The drawing with the same name comes along, unless you untick it.
 - Files that are open are closed and opened again. If SOLIDWORKS isn't running, it is started in the background when needed.
 - The old name stays reserved, so old versions keep working. The file itself can have it back.
@@ -204,8 +209,12 @@ the parts an assembly uses. Shift+F10 on a selected file goes straight to that l
     and tries odd names, property types, configurations, two computers, an unreachable server and more.
     `test/Nested.cs` adds assemblies in assemblies, virtual and mirrored parts: `-Suite nested` runs those alone.
     `test/Outside.cs` has Toolbox parts and other files outside the vault folder, with a made-up Toolbox: `-Suite outside`.
-  - Without `-Suite`, everything runs, in four parts of up to 7 minutes with a new SOLIDWORKS for each. SOLIDWORKS keeps about 50 MB
-    for every file it has closed, also without PDMLite (measured on 2026-12-25), and in one go it ran short of memory.
+  - Without `-Suite`, everything runs, in eight parts of up to 7 minutes with a new SOLIDWORKS for each. SOLIDWORKS keeps about 50 MB
+    for every file it has closed, also without PDMLite (measured on 2026-12-25), and in one go it ran short of memory. So
+    `-Suite nested` runs in two parts and `-Suite outside` in four.
+  - What the test says is shown as it goes. SOLIDWORKS is stopped, and the test fails with the name of the case, when it takes
+    more than 12 GB (`-MostGB`) or less than 8 GB can still be committed (`-LeastFreeGB`). `memory.log` beside the results has
+    what it took.
   - Any other word runs the cases whose name has it, such as `-Suite "get latest"`. Commas separate several.
   - A window that SOLIDWORKS or PDMLite leaves open is reported and closed, so a run doesn't hang.
   - After finding a bug, add a case for it first and see it fail.

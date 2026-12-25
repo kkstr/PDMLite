@@ -42,8 +42,23 @@ function Stop-Tray {
     }
 }
 
-# The installed folder while a new one takes its place. It is put back if that fails.
-$before = "$target.before"
+# The installed folder while a new one takes its place. It is put back if that fails, and only if this run moved it there.
+$before = $null
+
+# Those of earlier installations, the one with the newest add-in first. A folder's own time changes when files are removed from it.
+function Get-Before {
+    $name = [regex]::Escape((Split-Path $target -Leaf))
+    @(Get-ChildItem (Split-Path $target) -Directory -Force | Where-Object { $_.Name -match "^$name\.before\d*$" } |
+        Sort-Object { (Get-Item (Join-Path $_.FullName 'PdmLite.dll') -ErrorAction SilentlyContinue).LastWriteTime } -Descending)
+}
+
+# Whether a folder has what the add-in can't do without.
+function Test-Complete([string]$folder) {
+    (Test-Path (Join-Path $folder 'PdmLite.dll')) -and (Test-Path (Join-Path $folder 'pdm-helper.exe'))
+}
+
+# What a program still runs from stays.
+function Remove-Before { Get-Before | ForEach-Object { Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue } }
 
 function Remove-Addin([switch]$Keep) {
     Stop-Tray
@@ -56,10 +71,13 @@ function Remove-Addin([switch]$Keep) {
         if (Test-Path $shortcut) { Remove-Item $shortcut }
     }
     if (-not (Test-Path $target)) { return }
+    # Those of earlier installations are kept until the new one is in place, and then one may be in use still.
+    $free = "$target.before"
+    for ($i = 2; Test-Path $free; $i++) { $free = "$target.before$i" }
     # Moved first, because that is all or nothing, also while a program in it is running. Deleting would stop halfway.
-    if (Test-Path $before) { Remove-Item $before -Recurse -Force }
-    Move-Item $target $before
-    if (-not $Keep) { Remove-Item $before -Recurse -Force -ErrorAction SilentlyContinue }
+    Move-Item $target $free
+    $script:before = $free
+    if (-not $Keep) { Remove-Before }
 }
 
 function Register-Addin {
@@ -155,30 +173,54 @@ try {
     & (Join-Path $net 'csc.exe') /nologo /target:winexe /platform:x64 "/out:$(Join-Path $staging 'PdmLite.Menu.exe')" $references $menuSources
     if ($LASTEXITCODE -ne 0) { throw 'The Explorer menu did not build. Copy the text above into the chat with Claude.' }
 
+    # An installation that was cut off halfway left the old one aside, and nothing or only a part of one in its place.
+    if (-not (Test-Complete $target)) {
+        $aside = Get-Before | Where-Object { Test-Complete $_.FullName } | Select-Object -First 1
+        if ($aside) {
+            if (Test-Path $target) { Remove-Item $target -Recurse -Force }
+            Move-Item $aside.FullName $target
+        }
+    }
+    $had = Test-Path $dll
+    # Copied beside its place first and then moved in, so that there is never a half of one there.
+    $new = "$target.new"
     try {
+        if (Test-Path $new) { Remove-Item $new -Recurse -Force }
+        New-Item $new -ItemType Directory | Out-Null
+        Copy-Item (Join-Path $staging '*') $new
         Remove-Addin -Keep
-        New-Item $target -ItemType Directory | Out-Null
-        Copy-Item (Join-Path $staging '*') $target
+        Move-Item $new $target
         if ($TestFailure) { throw 'failing on purpose' }
         if (-not $TestTarget) { Register-Addin }
     }
     catch {
         $why = $_
-        if (Test-Path $before) {
-            if (Test-Path $target) { Remove-Item $target -Recurse -Force }
-            Move-Item $before $target
+        if (-not $had) { throw "The add-in could not be installed. $why" }
+        try {
+            if ($before) {
+                if (Test-Path $target) { Remove-Item $target -Recurse -Force }
+                Move-Item $before $target
+            }
+            if (-not $TestTarget) {
+                Register-Addin
+                Start-AsUser $explorer
+                Start-AsUser $tray
+            }
         }
-        if (-not $TestTarget -and (Test-Path $dll)) {
-            Register-Addin
-            Start-AsUser $explorer
-            Start-AsUser $tray
+        catch {
+            $kept = if ($before -and (Test-Path $before)) { $before } else { $target }
+            throw "The new version could not be put in place, and the one before could not be put back as it was: $_ " +
+                "It is in $kept. Run this again. What failed first: $why"
         }
         throw "The new version could not be put in place, so the one before is back. $why"
     }
-    # What is still running from it goes with the next installation.
-    if (Test-Path $before) { Remove-Item $before -Recurse -Force -ErrorAction SilentlyContinue }
+    # What is still running from one goes with a later installation.
+    Remove-Before
 }
-finally { Remove-Item $staging -Recurse -Force -ErrorAction SilentlyContinue }
+finally {
+    Remove-Item $staging -Recurse -Force -ErrorAction SilentlyContinue
+    if ($new) { Remove-Item $new -Recurse -Force -ErrorAction SilentlyContinue }
+}
 if ($TestTarget) { return }
 
 Start-AsUser $explorer
