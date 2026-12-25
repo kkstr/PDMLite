@@ -25,8 +25,8 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::io::{StreamReader, SyncIoBridge};
 use vault::{
     Action, Actor, Card, CheckIn, Checksum, ConfigurationValues, Configurations, ContentRelease,
-    Error, Export, FileInfo, Job, JobState, KeyInfo, Reference, Relocation, Right, Said, Vault,
-    Version, Which,
+    Error, Export, FileInfo, Job, JobState, KeyInfo, Reference, Relocation, Right, Said,
+    UpdateDetails, Vault, Version, Which,
 };
 
 mod admin;
@@ -1001,8 +1001,8 @@ async fn relocate(
         root,
         body,
         move |vault, content, mut header: serde_json::Value| {
-            let (change, configurations) = relocation(&mut header)?;
-            vault.relocate_configured(&actor, &change, &configurations, content)
+            let (change, details) = relocation(&mut header)?;
+            vault.relocate_with(&actor, &change, &details, content)
         },
     )
     .await
@@ -1108,27 +1108,27 @@ async fn exports(
     with_vault(root, move |vault| Ok(Json(vault.exports(&name)?))).await
 }
 
-/// Takes what each update says about configurations out of the first line, and reads the rest as
+/// Takes what an update says besides `vault::Update` out of the first line, and reads the rest as
 /// before.
-fn relocation(header: &mut serde_json::Value) -> vault::Result<(Relocation, Vec<Configurations>)> {
+fn relocation(header: &mut serde_json::Value) -> vault::Result<(Relocation, Vec<UpdateDetails>)> {
     let bad = |e: serde_json::Error| {
         Error::Invalid(format!("the first line of the upload is not right: {e}"))
     };
-    let mut configurations = Vec::new();
+    let mut details = Vec::new();
     let updates = header
         .get_mut("updates")
         .and_then(serde_json::Value::as_array_mut);
     for update in updates.into_iter().flatten() {
         let mut stated = serde_json::Map::new();
         if let Some(update) = update.as_object_mut() {
-            for field in ["configurations", "active_configuration"] {
+            for field in ["configurations", "active_configuration", "made_from"] {
                 stated.extend(update.remove(field).map(|value| (field.to_owned(), value)));
             }
         }
-        configurations.push(serde_json::from_value(stated.into()).map_err(bad)?);
+        details.push(serde_json::from_value(stated.into()).map_err(bad)?);
     }
     let change = Relocation::deserialize(&*header).map_err(bad)?;
-    Ok((change, configurations))
+    Ok((change, details))
 }
 
 async fn check_out(

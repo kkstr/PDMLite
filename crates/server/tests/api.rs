@@ -415,6 +415,123 @@ fn a_damaged_file_is_never_a_complete_download() {
     assert!(!get());
 }
 
+/// Replacing a version keeps its number, so the number alone can't tell that what was made from it
+/// is old by now.
+#[test]
+fn what_was_made_from_replaced_content_is_refused() {
+    let s = start();
+    let laptop = s.vault().add_key(&actor("LAPTOP"), true).unwrap();
+    let replace = |name: &str, version: u32, content: &[u8], uses: Value| {
+        let path = format!("/api/v1/files/{name}");
+        let out = s.send(&laptop, "POST", &format!("{path}/check-out"), b"");
+        assert_eq!(out.0, 200);
+        let header = json!({"checksum": sum(content), "version": version, "references": uses});
+        let body = upload(header, content);
+        let (status, reply) = s.send(&laptop, "POST", &format!("{path}/overwrite"), &body);
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&reply));
+    };
+    let latest = |name: &str| {
+        let file = s.json("GET", &format!("/files/{name}"), b"").1;
+        (
+            file["latest_version"].clone(),
+            file["latest_checksum"].clone(),
+        )
+    };
+    let uses = json!([{"name": "P.SLDPRT", "quantity": 1}]);
+    s.json(
+        "POST",
+        "/files/P.SLDPRT/add",
+        &upload(json!({"checksum": sum(b"p")}), b"p"),
+    );
+    let header = json!({"checksum": sum(b"asm"), "references": uses});
+    s.json("POST", "/files/A.SLDASM/add", &upload(header, b"asm"));
+    replace("A.SLDASM", 1, b"asm, better", uses);
+
+    let rename = |made_from: Value| {
+        let mut change = json!({
+            "moves": [{"name": "P.SLDPRT", "new_name": "Q.SLDPRT", "folder": ""}],
+            "updates": [{"name": "A.SLDASM", "version": 1, "checksum": sum(b"new"), "size": 3}],
+        });
+        if !made_from.is_null() {
+            change["updates"][0]["made_from"] = made_from;
+        }
+        s.json("POST", "/relocate", &upload(change, b"new"))
+    };
+    let (status, reply) = rename(json!(sum(b"asm")));
+    assert_eq!(status, 409, "{reply}");
+    assert!(
+        reply["error"].as_str().unwrap().contains("meanwhile"),
+        "{reply}"
+    );
+    assert_eq!(latest("A.SLDASM"), (json!(1), json!(sum(b"asm, better"))));
+    assert_eq!(rename(json!("nonsense")).0, 400);
+    let (status, reply) = rename(json!(sum(b"asm, better")));
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(latest("A.SLDASM"), (json!(2), json!(sum(b"new"))));
+
+    // A program from before this says nothing, and is believed.
+    s.json(
+        "POST",
+        "/files/R.SLDPRT/add",
+        &upload(json!({"checksum": sum(b"r")}), b"r"),
+    );
+    let header =
+        json!({"checksum": sum(b"b"), "references": [{"name": "R.SLDPRT", "quantity": 1}]});
+    s.json("POST", "/files/B.SLDASM/add", &upload(header, b"b"));
+    let change = json!({
+        "moves": [{"name": "R.SLDPRT", "new_name": "S.SLDPRT", "folder": ""}],
+        "updates": [{"name": "B.SLDASM", "version": 1, "checksum": sum(b"b2"), "size": 2}],
+    });
+    assert_eq!(s.json("POST", "/relocate", &upload(change, b"b2")).0, 200);
+
+    // The same for a release that brings content, straight from Minor Edit.
+    let step = |key: &str, values: Value| {
+        let workflow = s.json("GET", "/workflow", b"").1;
+        let all = workflow["transitions"].as_array().unwrap();
+        let id = all.iter().find(|t| t["key"] == key).unwrap()["id"].clone();
+        let request = json!({"transition": id, "values": values}).to_string();
+        let (status, reply) = s.json("POST", "/files/Q.SLDPRT/transition", request.as_bytes());
+        assert_eq!(status, 200, "{reply}");
+    };
+    step("check", signed("Checked"));
+    step("approve", signed("Approved"));
+    step("release", json!({}));
+    step("minor-edit", json!({}));
+    s.json("POST", "/files/Q.SLDPRT/check-out", b"");
+    let fix = upload(json!({"checksum": sum(b"fix"), "references": []}), b"fix");
+    assert_eq!(s.json("POST", "/files/Q.SLDPRT/check-in", &fix).0, 200);
+    replace("Q.SLDPRT", 2, b"fix, better", json!([]));
+    let workflow = s.vault().workflow().unwrap();
+    let finish = workflow
+        .transitions
+        .iter()
+        .find(|t| t.key == "finish-minor-edit");
+    let release = |made_from: &[u8]| {
+        let header = json!({
+            "transition": finish.unwrap().id, "files": ["Q.SLDPRT"], "values": signed("Checked"),
+            "updates": [{"name": "Q.SLDPRT", "version": 2, "made_from": sum(made_from),
+                         "checksum": sum(b"signed"), "size": 6}],
+        });
+        s.json(
+            "POST",
+            "/transition-with-content",
+            &upload(header, b"signed"),
+        )
+    };
+    let (status, reply) = release(b"fix");
+    assert_eq!(status, 409, "{reply}");
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("replaced meanwhile"),
+        "{reply}"
+    );
+    assert_eq!(latest("Q.SLDPRT"), (json!(2), json!(sum(b"fix, better"))));
+    let (status, reply) = release(b"fix, better");
+    assert_eq!(status, 200, "{reply}");
+}
+
 /// The values that checking or approving asks for.
 fn signed(step: &str) -> Value {
     let mut values = serde_json::Map::new();

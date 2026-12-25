@@ -431,3 +431,7 @@ O8. A new part or assembly is checked in twice, the second time with its part nu
     for content to remove when it starts and every hour.
 60. Programs on the PCs from before this take a copy of replaced content for one with changes, and can't download a file that
     was listed before it was replaced. Nothing is lost, but upgrade them right after the server.
+61. Each update in POST /relocate and POST /transition-with-content takes an optional "made_from": the checksum of the vault content
+    that the new content was made from, because a replaced version keeps its number. 409 if the latest version holds something
+    else by now. Left out, only the number is compared, as before. A server from before this refuses the field (400), so upgrade
+    the server before the PCs.

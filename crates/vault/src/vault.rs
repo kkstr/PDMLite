@@ -13,10 +13,10 @@ use crate::db::{Db, Tx};
 use crate::error::{Error, IoContext, Result};
 use crate::store::{Store, sync_dir};
 use crate::{
-    Action, Actor, Card, CheckIn, Checksum, Configurations, ConfiguredUse, Effect, FileInfo,
+    Action, Actor, Card, CheckIn, Checksum, ConfiguredUse, Effect, FileInfo,
     FileKind, KeyInfo, LogEntry, MAX_COMMENT, Reference, Relocation, Revision, Right, Said,
-    StateKind, Transition, UsedVersion, VariableType, Version, Which, WorkedOut, Workflow,
-    WorkflowState, card, name, workflow,
+    StateKind, Transition, UpdateDetails, UsedVersion, VariableType, Version, Which, WorkedOut,
+    Workflow, WorkflowState, card, name, workflow,
 };
 
 const DATABASE: &str = "vault.db";
@@ -457,20 +457,19 @@ impl Vault {
         change: &Relocation,
         content: impl Read,
     ) -> Result<Vec<FileInfo>> {
-        self.relocate_configured(actor, change, &[], content)
+        self.relocate_with(actor, change, &[], content)
     }
 
-    /// `relocate` with what the configurations of the new content hold, one entry for each
-    /// update in the same order. Updates without one keep what their file had.
-    pub fn relocate_configured(
+    /// `relocate` with more about the updates, one entry for each in the same order.
+    pub fn relocate_with(
         &self,
         actor: &Actor,
         change: &Relocation,
-        configurations: &[Configurations],
+        details: &[UpdateDetails],
         mut content: impl Read,
     ) -> Result<Vec<FileInfo>> {
         // Checked twice for the same reason as in `add`.
-        self.db.read(|tx| plan(tx, change))?;
+        self.db.read(|tx| plan(tx, change, details))?;
         let mut stored = Vec::new();
         for update in &change.updates {
             let content = content.by_ref().take(update.size);
@@ -478,7 +477,7 @@ impl Vault {
         }
         self.db.write(|tx| {
             stored.iter().try_for_each(|s| self.store.require(s))?;
-            let plan = plan(tx, change)?;
+            let plan = plan(tx, change, details)?;
             let mut comments = Vec::new();
             for step in &plan.moves {
                 let old = &step.old;
@@ -504,12 +503,12 @@ impl Vault {
                 tx.carry_unread(update.version, id)?;
                 replaced.insert(update.version, id);
             }
-            let not_stated = Configurations::default();
+            let not_stated = UpdateDetails::default();
             for (at, update) in plan.updates.iter().enumerate() {
                 let id = replaced[&update.version];
                 let recorded = configuration::next(
                     tx.configurations(update.version)?,
-                    configurations.get(at).unwrap_or(&not_stated),
+                    &details.get(at).unwrap_or(&not_stated).configurations,
                     &tx.variable_names()?,
                 )?;
                 tx.insert_configurations(id, &recorded)?;
@@ -900,7 +899,7 @@ struct PlannedUpdate {
     number: u32,
 }
 
-fn plan(tx: &Tx, change: &Relocation) -> Result<Plan> {
+fn plan(tx: &Tx, change: &Relocation, details: &[UpdateDetails]) -> Result<Plan> {
     let extension = |name: &str| name::key(name.rsplit_once('.').map_or("", |(_, end)| end));
     let mut moves: Vec<PlannedMove> = Vec::new();
     // Files whose content has to change, with one of the reasons why.
@@ -942,12 +941,16 @@ fn plan(tx: &Tx, change: &Relocation) -> Result<Plan> {
 
     let mut updates: Vec<PlannedUpdate> = Vec::new();
     let mut updated = Vec::new();
-    for update in &change.updates {
+    for (at, update) in change.updates.iter().enumerate() {
         // Deleted files are updated too, so that they still work once they are recovered.
         let (file, name) = find_present(tx, &update.name)?;
         require_free(tx, file, &name)?;
         let (version, latest) = find_version(tx, file, &name, None)?;
-        if latest.number != update.version || !users.iter().any(|(user, _)| *user == name) {
+        let made_from = details.get(at).and_then(|details| details.made_from);
+        if latest.number != update.version
+            || made_from.is_some_and(|content| content != latest.checksum)
+            || !users.iter().any(|(user, _)| *user == name)
+        {
             return Err(Error::Outdated(name));
         }
         if updated.contains(&name) {
