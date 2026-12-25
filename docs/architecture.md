@@ -25,7 +25,7 @@ Use copies of CAD files only until stage 2 has passed its restore test.
 ## Hardware and software architecture
 
 Each outer box is a machine or storage. The boxes inside are the software and data on it. The hosting follows k's home
-setup notes: Linux started inside the main PC, under WSL2, and now runs on a small Dell that is to go in a rack.
+setup notes: Linux started inside the main PC, under WSL2, and is now `vault`, a virtual machine on a Proxmox cluster of two Dells.
 
 ```mermaid
 flowchart TB
@@ -77,7 +77,8 @@ flowchart LR
     PVE -->|planned| CLOUD[("Encrypted cloud copy")]
 ```
 
-- **Storage:** there is no NAS. The mirrored SSDs cover one failed drive, and the USB and cloud copies cover the rest.
+- **Storage:** RAID 10 in `pve` covers one failed drive. The USB and cloud copies are for deletion, theft and fire, and don't exist yet. The shared
+  drive `nas`, a container on `pve`, holds photos and files, never CAD.
 - **Power:** the rack UPS is left out while testing, because the house has its own UPS. Before the vault holds real work,
   check that the house UPS covers this power point, switches over fast enough and can warn the server when it runs low.
 
@@ -109,9 +110,8 @@ flowchart LR
 - **Pi-hole:** it has a container of its own on `pve2`, described in ServerDocumentation. It doesn't use the vault.
 - **Watching:** the Pi already checks from outside and emails k. Now that PDMLite is on the Dell, it can watch the vault too. Nothing depends
   on it.
-- **Memory:** 16 GB should be enough to start, though that is an estimate. Claude Code asks for
-  [4 GB or more](https://code.claude.com/docs/en/setup). The Dell takes
-  [up to 128 GB](https://www.laphard.pl/userdata/public/assets/QuickSpec/optiplex-5000-sff-technical-guidebook.pdf).
+- **Memory:** `vault` has 14 GB of the 64 GB in `pve`. That should be enough to start, though that is an estimate. Claude Code asks for
+  [4 GB or more](https://code.claude.com/docs/en/setup).
 - **Waking:** the Windows PC should sleep or hibernate, because Microsoft
   [doesn't support network wake from a full shutdown](https://learn.microsoft.com/en-US/troubleshoot/windows-client/deployment/wake-on-lan-feature).
 
