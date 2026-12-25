@@ -237,6 +237,8 @@ namespace PdmLite.Test
                 { "drawing first", DrawingFirst }, { "drawing before its part", DrawingBeforePart }, { "drawing of two parts", DrawingOfTwo },
                 { "drawing without views", DrawingWithoutViews }, { "drawing of a configuration", DrawingOfConfiguration },
                 { "drawing with its part closed", DrawingAlone },
+                { "title block as you work", TitleBlockAsYouWork }, { "title block of a locked drawing", TitleBlockLocked },
+                { "title block of two models", TitleBlockOfTwo }, { "title block by itself", TitleBlockByItself },
                 { "walk a part", delegate { Walk("part"); } }, { "walk an assembly", delegate { Walk("assembly"); } }, { "walk a drawing", delegate { Walk("drawing"); } },
                 { "windows", Windows }, { "names", NamesOfFiles }, { "folders", Folders }, { "property types", PropertyTypes },
                 { "property values", PropertyValues }, { "configurations", ManyConfigurations }, { "parts generator", FromGenerator },
@@ -435,6 +437,118 @@ namespace PdmLite.Test
             IModelDoc2 drawing = Open(At("Alone.SLDDRW"));
             Same("number", Now(At("Alone.SLDPRT")).PartNumber, Property(drawing, "PartNo"));
             Say("not changed by only opening it", !Actions(user).Unsaved(new[] { At("Alone.SLDDRW") }).Any(), "");
+        }
+
+        static void Fill(IModelDoc2 drawing) { new CadFile(_sw, drawing).FillTitleBlock(); }
+
+        static void Write(IModelDoc2 doc, string name, string value) { new CadFile(_sw, doc).WriteProperty(name, value); }
+
+        /// <summary>What the add-in does when a drawing is saved or comes to the front. The events themselves aren't run here.</summary>
+        static void TitleBlockAsYouWork()
+        {
+            IModelDoc2 part = Part("Live.SLDPRT");
+            Write(part, "PartName", "First title");
+            Person user = new Person();
+            Actions(user).Do("check-in", null);
+            Actions(user).Do("check-out", new[] { At("Live.SLDPRT") });
+            IModelDoc2 drawing = Drawing("Live.SLDDRW", "Live.SLDPRT");
+            Fill(drawing);
+            Same("a new drawing gets the number before check-in", Now(At("Live.SLDPRT")).PartNumber, Property(drawing, "PartNo"));
+            Same("and the title", "First title", Property(drawing, "PartName"));
+            new CadFile(_sw, drawing).Save();
+            Same("saved", false, drawing.GetSaveFlag());
+            Fill(drawing);
+            Same("nothing is written when nothing changes", false, drawing.GetSaveFlag());
+            Write(part, "PartName", "Second title");
+            Fill(drawing);
+            Same("it follows the model's title", "Second title", Property(drawing, "PartName"));
+            Write(drawing, "PartName", "Typed title");
+            Write(part, "PartName", "Third title");
+            Fill(drawing);
+            Same("a typed title stays", "Typed title", Property(drawing, "PartName"));
+        }
+
+        static void TitleBlockLocked()
+        {
+            IModelDoc2 part = Part("Held.SLDPRT");
+            Write(part, "PartName", "Checked in");
+            Person user = new Person();
+            Actions(user).Do("check-in", null);
+            IModelDoc2 drawing = Drawing("Held.SLDDRW", "Held.SLDPRT");
+            Actions(user).Do("check-in", null);
+            Actions(user).Do("check-out", new[] { At("Held.SLDPRT") });
+            Write(part, "PartName", "Changed since");
+            Say("the drawing may not be written", !new CadFile(_sw, drawing).MayWrite, "");
+            bool changed = drawing.GetSaveFlag();
+            Fill(drawing);
+            Same("a drawing that isn't checked out keeps its title", "Checked in", Property(drawing, "PartName"));
+            Same("and isn't marked as changed by it", changed, drawing.GetSaveFlag());
+            Actions(user).Do("check-out", new[] { At("Held.SLDDRW") });
+            Fill(drawing);
+            Same("checked out, it follows", "Changed since", Property(drawing, "PartName"));
+        }
+
+        static void TitleBlockOfTwo()
+        {
+            IModelDoc2 left = Part("Left.SLDPRT"), right = Part("Right.SLDPRT");
+            Write(left, "PartName", "Left");
+            Write(right, "PartName", "Right");
+            Write(left, "CadNum", "C-1");
+            Write(right, "CadNum", "C-1");
+            IModelDoc2 drawing = Drawing("Pair.SLDDRW", "Left.SLDPRT", "Right.SLDPRT");
+            Fill(drawing);
+            Same("two models that disagree give no title", "", Property(drawing, "PartName"));
+            Same("what they agree on is taken", "C-1", Property(drawing, "CadNum"));
+        }
+
+        static void Pump() { for (int i = 0; i < 20; i++) { Application.DoEvents(); System.Threading.Thread.Sleep(25); } }
+
+        /// <summary>The same, by what SOLIDWORKS says happens, as the add-in hears it.</summary>
+        static void TitleBlockByItself()
+        {
+            IModelDoc2 part = Part("Heard.SLDPRT");
+            Write(part, "PartName", "First title");
+            int errors = 0, warnings = 0;
+            using (TitleBlocks blocks = new TitleBlocks((SldWorks)_sw) { AlsoHidden = true })
+            {
+                IModelDoc2 drawing = New(swUserPreferenceStringValue_e.swDefaultTemplateDrawing, 0);
+                Pump();
+                Say("a new drawing is listened to", blocks.Listening == 1, blocks.Listening + "");
+                Say("a view went in", View(drawing, At("Heard.SLDPRT"), 0.1) != null, "");
+                Pump();
+                Same("its first view gives the title", "First title", Property(drawing, "PartName"));
+                Write(part, "PartName", "Second title");
+                SaveAs(drawing, At("Heard.SLDDRW"));
+                Same("the first save takes a changed title", "Second title", Property(drawing, "PartName"));
+                blocks.Busy = true;
+                _sw.CloseDoc("Heard.SLDDRW");
+                drawing = (IModelDoc2)_sw.OpenDoc6(At("Heard.SLDDRW"), (int)swDocumentTypes_e.swDocDRAWING, (int)swOpenDocOptions_e.swOpenDocOptions_Silent, "", ref errors, ref warnings);
+                Same("in the saved file", "Second title", Property(drawing, "PartName"));
+                blocks.Busy = false;
+                _sw.ActivateDoc3("Heard.SLDDRW", false, 0, ref errors);
+                Pump();
+                Same("the opened one is listened to again", 1, blocks.Listening);
+                part = Doc(At("Heard.SLDPRT")); // it was closed with its drawing
+                Write(part, "PartName", "Third title");
+                drawing.SetSaveFlag();
+                Say("saved", drawing.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings), errors + "");
+                Same("so does the next", "Third title", Property(drawing, "PartName"));
+                Same("in the file too", false, drawing.GetSaveFlag());
+                _sw.ActivateDoc3("Heard.SLDPRT", false, 0, ref errors);
+                Pump();
+                Write(part, "PartName", "Fourth title");
+                _sw.ActivateDoc3("Heard.SLDDRW", false, 0, ref errors);
+                Pump();
+                Same("coming to the front does it", "Fourth title", Property(drawing, "PartName"));
+                blocks.Busy = true;
+                Write(part, "PartName", "Fifth title");
+                drawing.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings);
+                Same("not while a command is at work", "Fourth title", Property(drawing, "PartName"));
+                blocks.Busy = false;
+                _sw.CloseDoc("Heard.SLDDRW");
+                Pump();
+                Say("a closed one is let go", blocks.Listening == 0, blocks.Listening + "");
+            }
         }
 
         /// <summary>Every change of state there is, with a check of everything after each.</summary>
@@ -717,7 +831,7 @@ namespace PdmLite.Test
                 Add(part, "", one[0], swCustomInfoType_e.swCustomInfoText, one[1]);
             ((IPartDoc)part).SetMaterialPropertyName2("", "SOLIDWORKS Materials", "Plain Carbon Steel");
             new CadFile(_sw, part).Save();
-            object answer = Quiet.CheckIn(_helper, _sw, path, "FastLib");
+            object answer = Quiet.CheckIn(_helper, _sw, path, "FastLib", true);
             Sound("checked in without a window", path, Now(path).State, false);
             Say("it answers with the number", answer.ToString().Contains(Now(path).PartNumber), answer.ToString());
             Same("the vault's number wins", Now(path).PartNumber, Property(part, "PartNo"));
@@ -725,7 +839,10 @@ namespace PdmLite.Test
             Same("material", "Plain Carbon Steel", Card(path).Text("Material"));
             Say("weight", Card(path).Text("Weight").StartsWith("0.1"), Card(path).Text("Weight"));
             Same("what has no variable stays in the file", "ISO 4014", Property(part, "Standard"));
-            Denied("again, without a check-out", "not checked out", delegate { Quiet.CheckIn(_helper, _sw, path, ""); });
+            Same("nobody drew it", "", Property(part, "DrawnBy"));
+            Same("nor on the card", "", Card(path).Text("Drawn By"));
+            Say("when is filled in", Property(part, "DateOfDrawing") != "", "");
+            Denied("again, without a check-out", "not checked out", delegate { Quiet.CheckIn(_helper, _sw, path, "", true); });
         }
 
         static void OddAssemblies()

@@ -96,6 +96,9 @@ The panel lists the open file and everything it uses:
   in models; in drawings `PartNo`, `PartName`, `CadNum` and `Number` from the model shown (a value typed over one is
   kept, with a note), `ProjectPath` and the watermark `NOT RELEASED`. `DrawnBy` and `DateOfDrawing` are filled in when a
   file is first added, if empty.
+- A drawing also takes `PartNo`, `PartName`, `CadNum` and `Number` from its models as you work: when it is saved, when it
+  comes to the front and when a view is added. A drawing that is read-only, such as one that isn't checked out, is left as
+  it is, and so is one with a model that isn't loaded. The same rules as at check-in apply.
 - The weight is SOLIDWORKS' mass of the active configuration in kg. A part without a material gets none, unless its mass
   is overridden, and you are told. A weight typed into such a part stays in the file but is not used, and a Weight linked to the mass is never replaced. The other configurations keep their own properties and materials, but no weight,
   because reading it would mean switching configuration.
@@ -197,7 +200,7 @@ the parts an assembly uses. Shift+F10 on a selected file goes straight to that l
   anything and with a made-up vault. It fails on poor contrast, cut-off text or an error in a window. Look at the pictures
   after changing a window.
 - Another program can check in a file it made with `PdmLite.Menu.exe --quiet check-in FILE`, and `{"comment": "..."}` on standard
-  input. It does what the Explorer menu does without a window, and answers with one line of JSON. SOLIDWORKS must be running
+  input. With `"no_author": true` beside it, a new file's `DrawnBy` isn't filled in. It does what the Explorer menu does without a window, and answers with one line of JSON. SOLIDWORKS must be running
   for its own files. `test/quiet.ps1` tests it with other files, without SOLIDWORKS.
 - What was refused or went wrong in SOLIDWORKS or the Explorer menu is also written to `window-errors.log`.
 - The folder itself is in `crates/helper/src/explorer.rs`, on the Windows Cloud Files API. Its test runs with `cargo test`, only

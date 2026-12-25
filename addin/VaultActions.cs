@@ -82,6 +82,9 @@ namespace PdmLite
         FileTree _tree;
         bool _started;
 
+        /// <summary>A new file made by a program, so nobody drew it: DrawnBy isn't filled in.</summary>
+        public bool NoAuthor;
+
         public VaultActions(ISldWorks sw, Helper helper, IUser user) : this(sw, helper, user, null) { }
 
         /// <param name="sw">SOLIDWORKS, or null if it isn't running.</param>
@@ -615,7 +618,7 @@ namespace PdmLite
             if (added)
             {
                 string by;
-                if (!present.TryGetValue(Names.DrawnBy, out by) || by == "")
+                if (!NoAuthor && (!present.TryGetValue(Names.DrawnBy, out by) || by == ""))
                 {
                     Answer me = _helper.Run("session");
                     string name = me.Text("full_name") != "" ? me.Text("full_name") : me.Text("user");

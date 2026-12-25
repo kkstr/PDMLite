@@ -30,6 +30,7 @@ namespace PdmLite
         Dialogs _dialogs;
         VaultActions _actions;
         ExportRunner _exports;
+        TitleBlocks _titleBlocks;
 
         public bool ConnectToSW(object ThisSW, int Cookie)
         {
@@ -46,6 +47,7 @@ namespace PdmLite
                 AddPanel();
                 _sw.ActiveModelDocChangeNotify += Refresh;
                 _sw.FileCloseNotify += FileClosed;
+                _titleBlocks = new TitleBlocks(_sw);
                 _exports = new ExportRunner(_sw, _helper);
                 Refresh();
                 return true;
@@ -64,6 +66,8 @@ namespace PdmLite
                 _sw.ActiveModelDocChangeNotify -= Refresh;
                 _sw.FileCloseNotify -= FileClosed;
             }
+            if (_titleBlocks != null) _titleBlocks.Dispose();
+            _titleBlocks = null;
             if (_exports != null) _exports.Dispose();
             _exports = null;
             if (_pane != null) _pane.DeleteView();
@@ -197,9 +201,12 @@ namespace PdmLite
         void Run(Action action)
         {
             Cursor.Current = Cursors.WaitCursor;
+            bool busy = _titleBlocks != null && _titleBlocks.Busy;
+            if (_titleBlocks != null) _titleBlocks.Busy = true;
             try { action(); }
             catch (VaultException ex) { Failed(ex); }
             catch (Exception ex) { Ui.Log(ex.ToString()); _dialogs.Tell("Something went wrong inside PDMLite.\n\n" + ex); }
+            finally { if (_titleBlocks != null) _titleBlocks.Busy = busy; }
             Cursor.Current = Cursors.Default;
             Refresh();
         }

@@ -316,8 +316,34 @@ namespace PdmLite
                 Write(_doc.Extension.get_CustomPropertyManager(configuration), name, value);
         }
 
+        /// <summary>
+        /// Whether it may be written in while somebody works on it. The vault keeps a file that isn't checked out here read-only,
+        /// so a released one is never written.
+        /// </summary>
+        public bool MayWrite
+        {
+            get
+            {
+                if (_doc.IsOpenedReadOnly()) return false;
+                string path = FilePath;
+                return path == "" || !File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReadOnly) == 0;
+            }
+        }
+
+        /// <summary>
+        /// Fills a drawing's title block from its models as you work, before it is checked in. Nothing is loaded for it, and
+        /// nothing is written if nothing would change.
+        /// </summary>
+        public void FillTitleBlock()
+        {
+            if (_doc is IDrawingDoc && MayWrite) CopyFromModel(new List<string>(), true);
+        }
+
         /// <summary>The number, name and so on of the model that a drawing shows, written into the drawing.</summary>
-        public void CopyFromModel(List<string> notes)
+        public void CopyFromModel(List<string> notes) { CopyFromModel(notes, false); }
+
+        /// <param name="whole">Whether to leave all as it is unless every model shown is loaded, so that they can all be asked.</param>
+        void CopyFromModel(List<string> notes, bool whole)
         {
             IDrawingDoc drawing = _doc as IDrawingDoc;
             if (drawing == null) return;
@@ -326,7 +352,11 @@ namespace PdmLite
             foreach (IView view in Views(drawing))
             {
                 IModelDoc2 model = view.ReferencedDocument;
-                if (model == null) continue;
+                if (model == null)
+                {
+                    if (whole && !string.IsNullOrEmpty(view.GetReferencedModelName())) return;
+                    continue;
+                }
                 CadFile shown = new CadFile(_sw, model);
                 string configuration = view.ReferencedConfiguration ?? "";
                 if (seen.Add(model.GetPathName() + "|" + configuration)) models.Add(shown.Effective(configuration));
@@ -345,9 +375,14 @@ namespace PdmLite
             foreach (string name in Names.FromModel)
             {
                 string value = First(models[0], new[] { name });
-                // Several models: only what they agree on.
-                if (value == "" || models.Exists(model => First(model, new[] { name }) != value)) continue;
                 string present = First(own, new[] { name }), taken;
+                // Several models: only what they agree on.
+                if (value == "" || models.Exists(model => First(model, new[] { name }) != value))
+                {
+                    // What was taken before is still noted, so that it can follow the model again later.
+                    if (before.TryGetValue(name, out taken) && present == taken) copied.Add(name + "=" + taken);
+                    continue;
+                }
                 if (present == "" || present == value || (before.TryGetValue(name, out taken) && present == taken))
                 {
                     if (present != value) WriteProperty(name, value);
@@ -355,7 +390,13 @@ namespace PdmLite
                 }
                 else differ.Add(name + " (" + present + " here, " + value + " in the model)");
             }
-            if (copied.Count > 0) WriteProperty(Names.Copied, string.Join("\n", copied));
+            bool noted = copied.All(line =>
+            {
+                int equals = line.IndexOf('=');
+                string taken;
+                return before.TryGetValue(line.Substring(0, equals), out taken) && taken == line.Substring(equals + 1);
+            });
+            if (copied.Count > 0 && !(noted && copied.Count == before.Count)) WriteProperty(Names.Copied, string.Join("\n", copied));
             if (differ.Count > 0) notes.Add(Name + " keeps what was typed, although it differs from the model: " + string.Join(", ", differ) + ".");
         }
 

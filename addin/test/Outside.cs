@@ -617,7 +617,7 @@ namespace PdmLite.Test
         {
             string library = Standard("bearings", "QU 608.SLDPRT", "608"), before = Print(library);
             AssemblyOf("QU top.SLDASM", library + "|608");
-            object answer = Quiet.CheckIn(_helper, _sw, At("QU top.SLDASM"), "From a program");
+            object answer = Quiet.CheckIn(_helper, _sw, At("QU top.SLDASM"), "From a program", false);
             Sound("the assembly", At("QU top.SLDASM"), Now(At("QU top.SLDASM")).State, false);
             Sound("the bearing", Hardware(@"Bearings\QU 608.SLDPRT"), Now(At("QU top.SLDASM")).State, false);
             AllInside("without a window", Doc(At("QU top.SLDASM")));
