@@ -51,11 +51,26 @@ install -d -o pdmlite -g pdmlite -m 750 /var/lib/pdmlite
 as_pdmlite() { (cd / && umask 027 && runuser -u pdmlite -- env PDM_VAULT="$PDM_VAULT" "$@"); }
 
 # The new program changes the database as soon as it opens it, so without backups a copy made here is
-# the only way back. Stored files are only ever added, so the database is enough. The old programs go
-# with it, because an old database needs them.
+# the only way back. The old programs go with it, because an old database needs them. It also needs the
+# stored files, and the server removes those that a check-in replaced. So the copy has a second name (a
+# hard link) for each, which takes no space until the vault removes the file. That is enough, because
+# a stored file is never changed, only added, removed or replaced as a whole.
 copies=/var/lib/pdmlite/before-upgrade
 # The marker last, so that a removal cut short is taken up again next time.
-copy_holds=(vault.db vault.db-wal vault.db-shm pdm pdm-server made-by-install)
+copy_holds=(can-link vault.db vault.db-wal vault.db-shm pdm pdm-server made-by-install)
+
+link_objects() { # FOLDER
+    local one
+    one=$(as_pdmlite find "$PDM_VAULT/objects/" -type f -print -quit) || return
+    [ -n "$one" ] || return 0
+    if ! as_pdmlite ln "$one" "$1/can-link" 2>/dev/null; then
+        echo "warning: the copy holds no stored files, because the vault is on another file system than $copies." >&2
+        echo "What a check-in replaces is gone a day later, also if you go back to this copy" >&2
+        return 0
+    fi
+    as_pdmlite rm "$1/can-link" && as_pdmlite mkdir "$1/objects" &&
+        as_pdmlite cp -al "$PDM_VAULT/objects/." "$1/objects/"
+}
 
 save_old() { # FOLDER
     local new=$1.partial file
@@ -64,13 +79,21 @@ save_old() { # FOLDER
     for file in vault.db-wal vault.db-shm; do
         [ ! -e "$PDM_VAULT/$file" ] || as_pdmlite cp "$PDM_VAULT/$file" "$new/" || return
     done
+    link_objects "$new" || return
     # On disk before anything is changed. The name without .partial means that it is complete.
-    as_pdmlite sync "$new"/* "$new" && as_pdmlite mv "$new" "$1" && as_pdmlite sync "$copies" /var/lib/pdmlite
+    as_pdmlite sync "$new"/* "$new" && as_pdmlite sync -f "$new" && as_pdmlite mv "$new" "$1" && as_pdmlite sync "$copies" /var/lib/pdmlite
 }
 
 # Only the files put there by save_old. Anything else in the folder keeps the folder.
 remove_copy() { # FOLDER
     local file
+    if [ -d "$1/objects" ] && [ ! -L "$1/objects" ]; then
+        # Named by their checksums, in folders named by the first two characters.
+        as_pdmlite find "$1/objects" -mindepth 2 -maxdepth 2 -type f -regextype posix-extended \
+            -regex '.*/[0-9a-f]{2}/[0-9a-f]{64}' -delete || return
+        as_pdmlite find "$1/objects" -depth -type d -empty -delete || return
+        [ ! -e "$1/objects" ] || return
+    fi
     for file in "${copy_holds[@]}"; do as_pdmlite rm -f "$1/$file" || return; done
     as_pdmlite rmdir "$1"
 }

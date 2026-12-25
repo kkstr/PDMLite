@@ -155,6 +155,9 @@ These come from the draft [spec](spec.md) and stand as working assumptions until
   restic and is off until k picks a provider. Nothing about backups runs or warns until k connects them. Until then, an
   upgrade first copies the database and the old programs aside and keeps the newest 3, and the server removes temporary files
   left by cut-off uploads once they are a day old.
+- The copy before an upgrade also gets a hard link to every stored file (Claude's proposal, 2026-12-25). Otherwise content that a
+  check-in replaced would be missing after going back. So without backups, replaced content stays on the drive until 3 more upgrades
+  have been made, though nobody can reach it through the vault.
 - Optional check-in comments, and revisions 0, 1, 2 set by the system.
 - Details Claude chose for signing in (2026-12-24): keys stay underneath. Signing in makes a key for that computer, and only
   the key is stored there. The server keeps an Argon2id hash of the password, set with `pdm password-set`, which needs at
