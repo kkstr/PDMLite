@@ -23,13 +23,14 @@ struct Cli {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    // Also brings an older vault up to date before the first request.
+    // Also brings an older vault up to date before the first request. It stays open until the end,
+    // because SQLite removes the files beside the database with the last connection. On a full disk
+    // it couldn't make them again, and then nothing could be downloaded either.
     let vault = vault::Vault::open(&cli.vault)?;
     // Housekeeping only, so a failure is no reason to stay down.
     if let Err(e) = vault.clean_incoming(Duration::from_secs(24 * 60 * 60)) {
         eprintln!("could not remove old temporary files: {e}");
     }
-    drop(vault);
     let root = cli.vault.clone();
     tokio::spawn(async move {
         loop {
@@ -49,6 +50,7 @@ async fn main() -> Result<()> {
     axum::serve(listener, pdm_server::app(cli.vault))
         .with_graceful_shutdown(stop_requested())
         .await?;
+    drop(vault);
     Ok(())
 }
 
