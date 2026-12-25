@@ -29,7 +29,7 @@ use cloud_filter::utility::WriteAt;
 use serde::{Deserialize, Serialize};
 use vault::{Actor, Checksum, FileInfo, State, StateKind, Version};
 use windows_registry::LOCAL_MACHINE;
-use working::{Source, Standing};
+use working::{Source, Standing, Turn};
 
 use crate::client::Client;
 use crate::dropped::{Adder, Listing};
@@ -709,8 +709,10 @@ impl Folder {
         // What is left isn't in the vault. Only entries without content go: the rest is k's.
         for path in local_files.into_values().flatten() {
             if local(&path).is_ok_and(|local| local.online_only) {
-                let gone =
-                    working::set_writable(&path, true).and_then(|()| Ok(fs::remove_file(&path)?));
+                let turn = Turn::take();
+                let gone = turn
+                    .set_writable(&path, true)
+                    .and_then(|()| Ok(fs::remove_file(&path)?));
                 if let Err(e) = gone {
                     problems.push(format!("{}: {e:#}", path.display()));
                 }
@@ -762,7 +764,12 @@ impl Folder {
             {
                 left.push(old.clone());
             }
+            // Renamed or removed since the folders here were read. The next look finds where it went.
+            if mark == Mark::None && !folder.exists() {
+                continue;
+            }
             let gone = mark == Mark::Ours || mark == Mark::At(low.clone());
+            let mut added = false;
             if !there.contains(&low) {
                 // Removed in the vault, which is seen to below.
                 if gone {
@@ -772,6 +779,7 @@ impl Folder {
                 match self.client.request("POST", "/folders", Some(&body))? {
                     (200, _) => {
                         there.insert(low.clone());
+                        added = true;
                     }
                     (_, answer) => {
                         let why = answer["error"].as_str().unwrap_or("the server said no");
@@ -780,9 +788,17 @@ impl Folder {
                     }
                 }
             }
-            if mark != Mark::At(low)
+            if mark != Mark::At(low.clone())
                 && let Err(e) = set_mark(folder, &inside)
             {
+                if !folder.exists() {
+                    // Renamed just now, such as from "New folder". Without a mark nothing would
+                    // tell later that the vault has it under its old name.
+                    if added {
+                        left.push(low);
+                    }
+                    continue;
+                }
                 problems.push(format!("{}: {e:#}", folder.display()));
             }
         }
@@ -807,12 +823,30 @@ impl Folder {
                 there.remove(old);
             }
         }
-        for inside in vault {
-            let folder = self.settings.place_for(&inside);
-            if there.contains(&inside.to_lowercase())
-                && !folder.exists()
-                && let Err(e) = self.make_folders(&folder)
-            {
+        let missing: Vec<PathBuf> = vault
+            .iter()
+            .filter(|inside| there.contains(&inside.to_lowercase()))
+            .map(|inside| self.settings.place_for(inside))
+            .filter(|folder| !folder.exists())
+            .collect();
+        if missing.is_empty() {
+            return Ok(problems);
+        }
+        // Some may be missing because they were renamed or removed during this look. Made again, they
+        // would stay under the old name too. The next look sorts them out.
+        let mut now = Vec::new();
+        walk(&root, &mut HashMap::new(), &mut now)?;
+        let renamed: HashSet<String> = now
+            .iter()
+            .filter_map(|folder| match mark_of(folder) {
+                Mark::At(old) => Some(old),
+                _ => None,
+            })
+            .collect();
+        for folder in missing {
+            let just_left = here.iter().any(|path| same_folder(path, &folder))
+                || vault_path(&root, &folder).is_some_and(|p| renamed.contains(&p.to_lowercase()));
+            if !just_left && let Err(e) = self.make_folders(&folder) {
                 problems.push(format!("{}: {e:#}", folder.display()));
             }
         }
@@ -890,12 +924,8 @@ impl Folder {
 
         // Another user's work in progress on this computer is read-only until they are back, and
         // theirs again then. Only the attribute changes, never the content.
-        if here_checked_out
-            && !is_online_only(&path)
-            && protected(&path) == held
-            && self.still_so(file)?
-        {
-            working::set_writable(&path, held)?;
+        if here_checked_out && !is_online_only(&path) && protected(&path) == held {
+            self.set_writable_if_still_so(&path, file, held)?;
         }
 
         // Again, in case it was renamed just now.
@@ -919,7 +949,7 @@ impl Folder {
                 )?;
             }
             if protected(&path) == held {
-                working::set_writable(&path, held)?;
+                self.set_writable_if_still_so(&path, file, held)?;
             }
         }
         let mut version = self.version_of(&path, file)?;
@@ -928,7 +958,6 @@ impl Folder {
             && !here_checked_out
             && !now.online_only
             && !protected(&path)
-            && self.still_so(file)?
         {
             self.protect(&path, file)?;
         }
@@ -962,8 +991,17 @@ impl Folder {
         self.show(&path, status(file, held, version))
     }
 
-    /// Whether a file is checked out, or not, as it was when the list was fetched. Asked before its
-    /// protection changes, because pdm-helper may have been at work since.
+    /// Changes the protection, unless pdm-helper has checked the file out or in since the list was
+    /// fetched. Asked in the same turn: whatever it does after the answer, its own change comes last.
+    fn set_writable_if_still_so(&self, path: &Path, file: &FileInfo, writable: bool) -> Result<()> {
+        let turn = Turn::take();
+        if self.still_so(file)? {
+            turn.set_writable(path, writable)?;
+        }
+        Ok(())
+    }
+
+    /// Whether a file is checked out, or not, as it was when the list was fetched.
     fn still_so(&self, file: &FileInfo) -> Result<bool> {
         let who = |file: &FileInfo| {
             let out = file.checkout.as_ref();
@@ -983,12 +1021,13 @@ impl Folder {
             self.sums.remove(path);
             return Ok(());
         }
+        let turn = Turn::take();
         // Held, so that nothing is written between the look and the change.
-        let Ok(file) = hold(path) else {
+        let Ok(held) = hold(path) else {
             return Ok(());
         };
-        if seen(file.metadata()?)? == before {
-            working::set_writable(path, false)?;
+        if seen(held.metadata()?)? == before && self.still_so(file)? {
+            turn.set_writable(path, false)?;
         }
         Ok(())
     }
@@ -1065,15 +1104,18 @@ impl Folder {
         if self.shown.get(path) == Some(&status) || open_details(path, 0)?.state()?.is_none() {
             return Ok(());
         }
-        // Windows refuses this for read-only files, so the protection is lifted for a moment.
+        // Windows refuses this for read-only files, so the protection is lifted for a moment. In a
+        // turn, because pdm-helper may be checking this very file out.
+        let turn = Turn::take();
         let protect = protected(path);
         if protect {
-            working::set_writable(path, true)?;
+            turn.set_writable(path, true)?;
         }
         let set = set_item_properties(path, &status);
         if protect {
-            working::set_writable(path, false)?;
+            turn.set_writable(path, false)?;
         }
+        drop(turn);
         set?;
         self.shown.insert(path.to_owned(), status);
         Ok(())

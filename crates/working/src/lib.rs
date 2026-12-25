@@ -72,7 +72,16 @@ pub fn matching_version(vault: &impl Source, name: &str, path: &Path) -> Result<
 /// Refuses if putting a file at `path` would lose edits that were never checked in. A copy of what a
 /// check-in replaced holds none.
 pub fn check_replaceable(vault: &impl Source, name: &str, path: &Path) -> Result<()> {
-    if path.try_exists()? && standing(vault, name, path)? == Standing::Changed {
+    if path.try_exists()? {
+        // Read after asking, so that the answer is about the file as it is now.
+        let history = vault.history(name)?;
+        refuse_changed(path, &history)?;
+    }
+    Ok(())
+}
+
+fn refuse_changed(path: &Path, history: &[Version]) -> Result<()> {
+    if Standing::of(&checksum(path)?, history) == Standing::Changed {
         bail!(
             "{} has changes that are not in the vault. Move it somewhere else first",
             path.display()
@@ -107,18 +116,31 @@ pub fn place(
     }
     let mut tries = 0;
     loop {
-        // Again each time, because a large file takes a while, and work may have been saved meanwhile.
-        check_replaceable(vault, name, &path)?;
+        // Asked for before the turn is taken, because a slow server would keep others waiting.
+        let history = match path.try_exists()? {
+            true => Some(vault.history(name)?),
+            false => None,
+        };
+        let turn = Turn::take();
         if path.try_exists()? {
+            let Some(history) = history else {
+                continue; // It appeared just now.
+            };
+            // Again each time, because a large file takes a while, and work may have been saved meanwhile.
+            refuse_changed(&path, &history)?;
             // Windows refuses to replace a read-only file.
-            set_writable(&path, true)?;
+            turn.set_writable(&path, true)?;
         }
         match temp.persist(&path) {
-            Ok(_) => break,
-            // pdm-explorer protects a file again after writing its status, which can come in between.
+            Ok(_) => {
+                turn.set_writable(&path, writable)?;
+                return Ok(path);
+            }
+            // Something may have it open for a moment, such as a virus scanner.
             Err(e) if e.error.kind() == io::ErrorKind::PermissionDenied && tries < 5 => {
                 temp = e.file;
                 tries += 1;
+                drop(turn);
                 std::thread::sleep(Duration::from_millis(40));
             }
             Err(e) => {
@@ -131,21 +153,73 @@ pub fn place(
             }
         }
     }
-    set_writable(&path, writable)?;
-    Ok(path)
 }
 
 /// Renames or moves a local copy, which stays read-only.
 pub fn rename(from: &Path, to: &Path) -> Result<()> {
+    let turn = Turn::take();
     // The File Explorer folder refuses to let go of files that are read-only.
-    set_writable(from, true)?;
+    turn.set_writable(from, true)?;
     let moved = fs::rename(from, to).with_context(|| format!("moving it to {}", to.display()));
-    set_writable(if moved.is_ok() { to } else { from }, false)?;
+    turn.set_writable(if moved.is_ok() { to } else { from }, false)?;
     moved
 }
 
-/// Like SOLIDWORKS PDM, a file is read-only unless it is checked out here.
+/// The turn to change the protection of local files, which one PDMLite program of this user has at a
+/// time. pdm-explorer lifts the protection of a file for a moment to write its status. Without
+/// turns, it put it back on a file that pdm-helper had just made writable: a check-out left the file
+/// read-only, and replacing it failed with "Access is denied".
+///
+/// Taking a second turn while holding one waits for nothing, so change the protection through the
+/// turn, not with [`set_writable`].
+pub struct Turn {
+    /// Closing it ends the turn, also when the program is stopped.
+    _lock: Option<File>,
+}
+
+impl Turn {
+    /// Waits for the turn, but not for ever: a program that hangs must not stop all the others.
+    pub fn take() -> Self {
+        // On Linux nothing works in the folder in the background.
+        #[cfg(windows)]
+        let lock = Self::wait(Duration::from_secs(5));
+        #[cfg(not(windows))]
+        let lock = None;
+        Self { _lock: lock }
+    }
+
+    #[cfg(windows)]
+    fn wait(patience: Duration) -> Option<File> {
+        let folder = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("PDMLite");
+        fs::create_dir_all(&folder).ok()?;
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(folder.join("protection.lock"))
+            .ok()?;
+        let end = std::time::Instant::now() + patience;
+        while lock.try_lock().is_err() {
+            if std::time::Instant::now() > end {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Some(lock)
+    }
+
+    /// Like SOLIDWORKS PDM, a file is read-only unless it is checked out here.
+    pub fn set_writable(&self, path: &Path, writable: bool) -> Result<()> {
+        change_protection(path, writable)
+    }
+}
+
+/// Changes the protection of one file, when it is this program's [`Turn`].
 pub fn set_writable(path: &Path, writable: bool) -> Result<()> {
+    Turn::take().set_writable(path, writable)
+}
+
+fn change_protection(path: &Path, writable: bool) -> Result<()> {
     let change = || {
         let mut permissions = fs::metadata(path)?.permissions();
         #[cfg(unix)]
