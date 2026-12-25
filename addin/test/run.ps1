@@ -2,8 +2,9 @@
 # It doesn't install anything. The menu and side panel are not covered.
 # -Suite basic is the everyday round, edges the unusual cases, unusual those without nested assemblies and outside parts, and any other word only
 # the unusual cases whose name has it.
-# SOLIDWORKS is stopped, and the test fails, when it takes more than MostGB or less than LeastFreeGB can still be committed.
-param([int]$LimitSeconds = 2400, [string]$Suite = 'all', [double]$MostGB = 8, [double]$LeastFreeGB = 8)
+# SOLIDWORKS is stopped, and the test fails, when it takes more than MostGB or less than LeastFreeGB can still be committed. Some
+# cases take it close to 10 GB by themselves, and it crashed at 14.
+param([int]$LimitSeconds = 2400, [string]$Suite = 'all', [double]$MostGB = 12, [double]$LeastFreeGB = 8)
 $ErrorActionPreference = 'Stop'
 # With SOLIDWORKS already open, the test would take over that session and close its files.
 if (Get-Process SLDWORKS -ErrorAction SilentlyContinue) { throw 'Close SOLIDWORKS first.' }
