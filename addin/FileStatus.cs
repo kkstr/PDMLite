@@ -46,6 +46,8 @@ namespace PdmLite
         public bool Old { get { return !Changed && _row.Has("local_version") && (Replaced || _row.Number("local_version") != Latest); } }
         /// <summary>This copy is what its version held before a check-in replaced that. The number is still the same.</summary>
         public bool Replaced { get { return _row.Is("replaced"); } }
+        /// <summary>The vault has or had this very content under this name.</summary>
+        public bool HasLocalVersion { get { return InVault && _row.Has("local_version"); } }
         public int Latest { get { return _file.Number("latest_version"); } }
         /// <summary>What the vault calls it now, if this copy still has a name from before.</summary>
         public string NewName

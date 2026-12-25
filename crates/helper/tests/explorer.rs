@@ -375,9 +375,9 @@ fn a_folder_registered_under_an_earlier_name_is_taken_over() {
 fn files_are_listed_first_and_downloaded_when_opened() {
     let s = Setup::new("list");
     let large: Vec<u8> = (0..3_000_001_u32).map(|i| (i % 251) as u8).collect();
-    s.add("Bærearm 1.SLDPRT", "Projects/Bracket", &large);
+    s.add("Bærearm 1.SLDPRT", "Projects/Bolts & Screws", &large);
     s.add("Empty.txt", "", b"");
-    let part = s.path(r"Projects\Bracket\Bærearm 1.SLDPRT");
+    let part = s.path(r"Projects\Bolts & Screws\Bærearm 1.SLDPRT");
     s.wait("the listing", || {
         part.exists() && s.path("Empty.txt").exists()
     });
@@ -422,7 +422,7 @@ fn files_are_listed_first_and_downloaded_when_opened() {
     let moved = s.path(r"Done\Bærearm 1.SLDPRT");
     s.wait("the move", || moved.exists());
     assert!(s.path("Projects").is_dir());
-    for folder in ["Projects/Bracket", "Projects"] {
+    for folder in ["Projects/Bolts & Screws", "Projects"] {
         s.vault().remove_folder(folder).unwrap();
     }
     // Folders go after all the files of a look at the vault are done with, and the protection is

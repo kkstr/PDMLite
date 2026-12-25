@@ -19,6 +19,8 @@ namespace PdmLite
         public static readonly string[] FromModel = { PartNo, "PartName", "CadNum", "Number" };
         /// <summary>Where a drawing records what was taken, so that a value typed over it is left alone.</summary>
         public const string Copied = "PDMLiteCopied";
+        /// <summary>In a copy of a library part: the checksum of the file it was copied from, and when that was first made.</summary>
+        public const string Library = "PDMLiteLibrary";
         public const string NotReleased = "NOT RELEASED";
     }
 
@@ -436,6 +438,46 @@ namespace PdmLite
             }
         }
 
+        /// <summary>
+        /// Makes a copy of a library part a part like any other. SOLIDWORKS looks for one that is marked as Toolbox's in the Toolbox
+        /// folder, so on another computer the assembly could end up with that one.
+        /// </summary>
+        public void MarkCopied(string record)
+        {
+            if (_doc is IPartDoc && _doc.Extension.ToolboxPartType != (int)swToolBoxPartType_e.swNotAToolboxPart)
+            {
+                _doc.Extension.ToolboxPartType = (int)swToolBoxPartType_e.swNotAToolboxPart;
+                if (_doc.Extension.ToolboxPartType != (int)swToolBoxPartType_e.swNotAToolboxPart)
+                    throw new VaultException("SOLIDWORKS could not make the copy of " + Name + " an ordinary part instead of a Toolbox part.");
+            }
+            WriteProperty(Names.Library, record);
+        }
+
+        /// <summary>
+        /// The configurations of one part that an open assembly or drawing uses, in any configuration of its own. Null if that
+        /// can't be told.
+        /// </summary>
+        public static HashSet<string> ConfigurationsUsed(IModelDoc2 doc, string part)
+        {
+            Func<string, bool> same = path => string.Equals(path, part, StringComparison.OrdinalIgnoreCase);
+            HashSet<string> used = new HashSet<string>();
+            if (doc is IDrawingDoc)
+            {
+                foreach (IView view in Views((IDrawingDoc)doc)) if (same(view.GetReferencedModelName())) used.Add(view.ReferencedConfiguration ?? "");
+                return used;
+            }
+            if (!(doc is IAssemblyDoc)) return null;
+            foreach (string name in Strings(doc.GetConfigurationNames()))
+            {
+                IConfiguration configuration = doc.GetConfigurationByName(name) as IConfiguration;
+                IComponent2 root = configuration == null ? null : configuration.GetRootComponent3(false) as IComponent2;
+                Array components = root == null ? null : root.GetChildren() as Array;
+                if (components == null) return null;
+                foreach (IComponent2 component in components) if (same(component.GetPathName())) used.Add(component.ReferencedConfiguration);
+            }
+            return used;
+        }
+
         /// <summary>What an open file uses as it is in SOLIDWORKS now, which can be more than was saved.</summary>
         public static List<string> InMemory(IModelDoc2 doc)
         {
@@ -525,7 +567,7 @@ namespace PdmLite
         /// Whether this is a virtual component, which is stored inside the assembly itself. It is called Name^Assembly, and
         /// SOLIDWORKS unpacks it in a temporary folder VC~~. The name alone says little, because any file may have a caret in it.
         /// </summary>
-        static bool IsInside(string path)
+        internal static bool IsInside(string path)
         {
             return Path.GetFileName(path).Contains("^") && path.IndexOf("\\VC~~\\", StringComparison.OrdinalIgnoreCase) >= 0;
         }

@@ -1,6 +1,6 @@
 # Tests the add-in's code in a hidden SOLIDWORKS, with a temporary vault and new files only.
 # It doesn't install anything. The menu and side panel are not covered.
-# -Suite basic is the everyday round, edges the unusual cases, unusual those without the nested assemblies, and any other word only
+# -Suite basic is the everyday round, edges the unusual cases, unusual those without nested assemblies and outside parts, and any other word only
 # the unusual cases whose name has it.
 param([int]$LimitSeconds = 2400, [string]$Suite = 'all')
 $ErrorActionPreference = 'Stop'
@@ -11,12 +11,12 @@ if (Get-Process SLDWORKS -ErrorAction SilentlyContinue) { throw 'Close SOLIDWORK
 # and after 20 minutes it warned that memory was running out.
 if ($Suite -eq 'all') {
     $failed = 0
-    foreach ($part in 'basic', 'unusual', 'nested') {
+    foreach ($part in 'basic', 'unusual', 'nested', 'outside') {
         Write-Host "== $part"
         & powershell -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -LimitSeconds $LimitSeconds -Suite $part
         if ($LASTEXITCODE -ne 0) { $failed++ }
     }
-    Write-Host $(if ($failed) { "$failed OF 3 PARTS FAILED" } else { 'ALL PARTS PASSED' })
+    Write-Host $(if ($failed) { "$failed OF 4 PARTS FAILED" } else { 'ALL PARTS PASSED' })
     exit $failed
 }
 
@@ -32,7 +32,7 @@ $references = 'sldworks', 'swconst' | ForEach-Object {
     Copy-Item (Join-Path $interop "SolidWorks.Interop.$_.dll") $temp
     '/reference:' + (Join-Path $temp "SolidWorks.Interop.$_.dll")
 }
-$sources = 'Helper.cs', 'CadFile.cs', 'VaultActions.cs', 'Relocator.cs', 'FileTree.cs', 'FileStatus.cs', 'Icons.cs', 'Theme.cs', 'Ui.cs', 'Windows.cs', 'Menu.cs', 'Exporter.cs', 'test\Driver.cs', 'test\Edges.cs', 'test\Nested.cs' | ForEach-Object { Join-Path "$root\addin" $_ }
+$sources = 'Helper.cs', 'CadFile.cs', 'VaultActions.cs', 'Relocator.cs', 'Library.cs', 'FileTree.cs', 'FileStatus.cs', 'Icons.cs', 'Theme.cs', 'Ui.cs', 'Windows.cs', 'Menu.cs', 'Exporter.cs', 'test\Driver.cs', 'test\Edges.cs', 'test\Nested.cs', 'test\Outside.cs' | ForEach-Object { Join-Path "$root\addin" $_ }
 $driver = Join-Path $temp 'driver.exe'
 & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /main:PdmLite.Test.Driver "/out:$driver" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll $references $sources
 if ($LASTEXITCODE -ne 0) { throw 'The test did not build.' }

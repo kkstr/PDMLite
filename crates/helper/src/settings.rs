@@ -250,6 +250,12 @@ mod tests {
         let deep = root.join("Projects").join("Bracket");
         assert_eq!(settings.place_for("Projects/Bracket"), deep);
         assert_eq!(settings.place_for(""), root);
+        let screws = root.join("Hardware").join("Bolts & Screws");
+        assert_eq!(settings.place_for("Hardware/Bolts & Screws"), screws);
+        assert_eq!(
+            settings.vault_folder(&screws.join("A")).unwrap(),
+            "Hardware/Bolts & Screws"
+        );
         let folder = |path: &Path| settings.vault_folder(path);
         assert_eq!(folder(&deep.join("A.SLDPRT")).unwrap(), "Projects/Bracket");
         assert_eq!(folder(&root.join("A.SLDPRT")).unwrap(), "");

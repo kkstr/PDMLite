@@ -315,6 +315,16 @@ namespace PdmLite.Test
                 question.Files[i].Replaces = about[i].Has("reason") ? 0 : about[i].Number("version");
             }
             dialogs.Ask(question);
+            next = "check-in-outside";
+            FileQuestion outside = new FileQuestion { Title = "Check in", Button = "Check in", AsksComment = true, AsksKeep = true, Files = question.Files.Take(2).ToList(),
+                Hint = "Parts from outside the vault folder get a copy in it, which is used from then on. The files outside stay as they are." };
+            string[] places = { "Will be copied to Hardware\\Bolts & Screws and added to the vault", "The vault has it in Hardware\\Nuts & Washers, and that one will be used",
+                "The vault's copy in Hardware\\Bearings gets 6204 from the library, as a new version" };
+            string[] parts = { "hex bolt_iso.SLDPRT", "plain washer_iso.SLDPRT", "ball bearing_iso.SLDPRT" };
+            statuses = helper.Overview(parts.Select(n => @"C:\Library\" + n));
+            for (int i = 0; i < parts.Length; i++)
+                outside.Files.Add(new FileChoice { Status = statuses[i], Depth = 1, Ticked = true, Outside = new Outsider { Path = @"C:\Library\" + parts[i], How = Taking.Copy, Note = places[i] } });
+            dialogs.Ask(outside);
             next = "check-in-bound";
             dialogs.Ask(new FileQuestion { Title = "Check in", Button = "Check in", AsksComment = true, AsksKeep = true, AsksReplace = true,
                 Files = new List<FileChoice> { question.Files[1] },

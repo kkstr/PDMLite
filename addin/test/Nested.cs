@@ -1,5 +1,5 @@
 // Assemblies in assemblies, and the kinds of component that aren't a plain file in the vault folder: inside the assembly
-// itself, mirrored, made in place, missing, outside the folder, or from a Toolbox. Same rules as Edges.cs.
+// itself, mirrored, made in place, or missing. Outside.cs has those from outside the folder. Same rules as Edges.cs.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -25,8 +25,7 @@ namespace PdmLite.Test
                 { "nested shared part in configurations", SharedPart }, { "nested suppressed and lightweight", SuppressedLevels },
                 { "nested virtual part made a file", VirtualMadeFile }, { "nested files inside a virtual assembly", InsideVirtual },
                 { "nested rename inside a virtual assembly", RenameInsideVirtual }, { "nested caret in a name", CaretInName },
-                { "nested missing two levels down", MissingBelow }, { "nested outside the vault folder", Outside },
-                { "nested same name outside", SameNameOutside }, { "nested toolbox part", ToolboxPart },
+                { "nested missing two levels down", MissingBelow },
                 { "nested rename two levels up", RenameTwoUp }, { "nested pattern and mirror", PatternAndMirror },
                 { "nested made in context", MadeInContext }, { "nested subassembly in context", AssemblyInContext },
                 { "nested assembly drawing", AssemblyDrawing }, { "nested drawing of a virtual part", DrawingOfVirtual },
@@ -486,109 +485,6 @@ namespace PdmLite.Test
         {
             ((IPartDoc)Doc(At(part))).SetMaterialPropertyName2("", "SOLIDWORKS Materials", "Plain Carbon Steel");
             new CadFile(_sw, Doc(At(part))).Save();
-        }
-
-        static string Beyond(string name)
-        {
-            string folder = Path.Combine(Path.GetDirectoryName(_root), "beyond the vault");
-            Directory.CreateDirectory(folder);
-            return Path.Combine(folder, name);
-        }
-
-        static IModelDoc2 PartBeyond(string name)
-        {
-            IModelDoc2 part = New(swUserPreferenceStringValue_e.swDefaultTemplatePart, 0);
-            Block(part);
-            SaveAs(part, Beyond(name));
-            return part;
-        }
-
-        static void Outside()
-        {
-            string far = Beyond("Far.SLDPRT");
-            PartBeyond("Far.SLDPRT");
-            IModelDoc2 assembly = New(swUserPreferenceStringValue_e.swDefaultTemplateAssembly, 0);
-            Say("a component from outside went in", ((IAssemblyDoc)assembly).AddComponent5(far, 0, "", false, "", 0, 0, 0) != null, "");
-            SaveAs(assembly, At("Reaches out.SLDASM"));
-            Person user = new Person();
-            Actions(user).Do("check-in", null);
-            Sound("the assembly", At("Reaches out.SLDASM"), Now(At("Reaches out.SLDASM")).State, false);
-            Same("records the part", "Far.SLDPRT 1 x1", Uses("Reaches out.SLDASM"));
-            Same("which the vault puts at the top", "", _helper.Run("status", far).Part("file").Text("folder"));
-            Say("the panel says that this copy isn't the vault's", Now(far).Warning.Contains("Not the vault's copy"), Now(far).Warning);
-            Say("the assembly goes on using the one outside", CadFile.StoredPaths(_sw, At("Reaches out.SLDASM")).Contains(far), string.Join(", ", CadFile.StoredPaths(_sw, At("Reaches out.SLDASM"))));
-            // Again, now that the vault has it.
-            Actions(user).Do("check-out", null);
-            Actions(user).Do("check-in", null);
-            Sound("again", At("Reaches out.SLDASM"), Now(At("Reaches out.SLDASM")).State, false);
-            Denied("the part is worked on in the vault folder", "not the vault's copy", delegate { Actions(user).Do("check-out", new[] { far }); });
-            _sw.CloseAllDocuments(true);
-            // Moving it is the way to make the assembly use the vault's copy.
-            user.NewFolder = "Edge " + _case;
-            string refused = "";
-            Actions(user).Do("get-latest", new[] { Path.Combine(_root, "Far.SLDPRT") });
-            try { Actions(user).Do("rename", new[] { Path.Combine(_root, "Far.SLDPRT") }); } catch (VaultException ex) { refused = ex.Message; }
-            Same("moved in the vault", "", refused);
-            Say("the assembly uses the vault's copy from then on", CadFile.StoredPaths(_sw, At("Reaches out.SLDASM")).Contains(At("Far.SLDPRT")), string.Join(", ", CadFile.StoredPaths(_sw, At("Reaches out.SLDASM"))));
-            Sound("after the move", At("Reaches out.SLDASM"), Now(At("Reaches out.SLDASM")).State, false);
-            Sound("and the part", At("Far.SLDPRT"), Now(At("Far.SLDPRT")).State, false);
-        }
-
-        static void SameNameOutside()
-        {
-            Part("Twin.SLDPRT");
-            Actions(new Person()).Do("check-in", null);
-            _sw.CloseAllDocuments(true);
-            string other = Beyond("Twin.SLDPRT");
-            new CadFile(_sw, PartBeyond("Twin.SLDPRT")).WriteProperty("Description", "Another part");
-            IModelDoc2 assembly = New(swUserPreferenceStringValue_e.swDefaultTemplateAssembly, 0);
-            Say("the other one went in", ((IAssemblyDoc)assembly).AddComponent5(other, 0, "", false, "", 0, 0, 0) != null, "");
-            SaveAs(assembly, At("Mistaken.SLDASM"));
-            Person user = new Person();
-            string refused = Try(user, "check-in", "Mistaken.SLDASM");
-            Say("refused", refused != "" && !Now(At("Mistaken.SLDASM")).InVault, refused);
-            Say("and it says which file is meant, and where the vault's is", refused.Contains(other) && refused.Contains(At("Twin.SLDPRT")), refused);
-            Say("the other one is left alone", !new FileInfo(other).IsReadOnly && Property(Doc(other), "Description") == "Another part" && Property(Doc(other), "PartNo") == "", "");
-        }
-
-        /// <summary>
-        /// A part marked the way Toolbox marks its own. It is made here, because the Toolbox that is installed must not change.
-        /// </summary>
-        static void ToolboxPart()
-        {
-            IModelDoc2 copied = Part("TB copied M8.SLDPRT");
-            copied.Extension.ToolboxPartType = (int)swToolBoxPartType_e.swToolboxCopiedPart;
-            new CadFile(_sw, copied).Save();
-            IModelDoc2 standard = PartBeyond("TB standard M8.SLDPRT");
-            string library = Beyond("TB standard M8.SLDPRT");
-            Say("sizes are configurations", standard.AddConfiguration3("M8 x 30", "", "", 0) != null && standard.AddConfiguration3("M8 x 40", "", "", 0) != null, "");
-            standard.Extension.ToolboxPartType = (int)swToolBoxPartType_e.swToolboxStandardPart;
-            new CadFile(_sw, standard).Save();
-            IModelDoc2 assembly = Assembly("TB top.SLDASM", "TB copied M8.SLDPRT");
-            for (int i = 1; i < 4; i++) Say("a size went in", ((IAssemblyDoc)assembly).AddComponent5(library, 0, "", true, i < 3 ? "M8 x 30" : "M8 x 40", 0.1 * i, 0, 0) != null, "");
-            foreach (IComponent2 one in Components(assembly, true).Where(c => c.GetPathName() == library).Take(1).ToList()) one.ReferencedConfiguration = "M8 x 40";
-            foreach (IComponent2 one in Components(assembly, true).Where(c => c.GetPathName() == library).Skip(1).ToList()) one.ReferencedConfiguration = "M8 x 30";
-            new CadFile(_sw, assembly).Save();
-            Person user = new Person();
-            Actions(user).Do("check-in", null);
-            Say("both kinds are offered", user.Offered.Contains("+TB copied M8.SLDPRT") && user.Offered.Contains("+TB standard M8.SLDPRT"), user.Offered);
-            Same("and recorded by size", "TB copied M8.SLDPRT 1 x1, TB standard M8.SLDPRT 1 x1 M8 x 40, TB standard M8.SLDPRT 1 x2 M8 x 30", Uses("TB top.SLDASM"));
-            Same("they are still marked", "2 1", copied.Extension.ToolboxPartType + " " + standard.Extension.ToolboxPartType);
-            // What happens to the library's own file. k hasn't said what should.
-            Console.WriteLine("       the library's file is " + (new FileInfo(library).IsReadOnly ? "read-only" : "writable") + " and has PartNo \"" + Property(standard, "PartNo") + "\"");
-            // The library's file is not the vault's copy, so the assembly can't take it along through the workflow.
-            Steps(user, "TB top.SLDASM", "Check", "Approve");
-            user.Yes = false;
-            string refused = Try(user, "step:Release", "TB top.SLDASM") + string.Join(" ", user.Asked);
-            Say("not released before the library's part", refused.Contains("TB standard M8.SLDPRT is In Work"), refused);
-            user.Yes = true;
-            _sw.CloseAllDocuments(true);
-            string own = Path.Combine(_root, "TB standard M8.SLDPRT");
-            Actions(user).Do("get-latest", new[] { own });
-            foreach (string step in new[] { "Check", "Approve", "Release" }) Actions(user).Do("step:" + step, new[] { own });
-            Steps(user, "TB top.SLDASM", "Release");
-            Same("released after it", "Released Released", Now(At("TB top.SLDASM")).State + " " + Now(own).State);
-            Say("and the library's file has nothing of the release in it", Property(Open(library), "ApprovedBy") == "", "");
         }
 
         static void RenameTwoUp()

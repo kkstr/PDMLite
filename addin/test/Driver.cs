@@ -119,7 +119,9 @@ namespace PdmLite.Test
             Console.OpenStandardInput().CopyTo(input);
             Stream output = Console.OpenStandardOutput();
             string fails = Environment.GetEnvironmentVariable(FailsOn);
-            if (fails != null ? args[0] == fails : args[0] == "overwrite" || args[0] == "check-in" && Encoding.UTF8.GetString(input.ToArray()).Contains("Part number added"))
+            string[] one = (fails ?? "").Split(':');
+            // Told apart by the name of the file: "check-in:Part.SLDPRT".
+            if (one.Length == 2 ? args[0] == one[0] && Encoding.UTF8.GetString(input.ToArray()).Contains(one[1] + "\",\"comment") : fails != null ? args[0] == fails : args[0] == "overwrite" || args[0] == "check-in" && Encoding.UTF8.GetString(input.ToArray()).Contains("Part number added"))
             {
                 byte[] error = Encoding.UTF8.GetBytes("{\"error\":\"made to fail by the test\"}");
                 output.Write(error, 0, error.Length);

@@ -7,12 +7,12 @@ $interop = Join-Path (Get-ItemProperty 'HKLM:\SOFTWARE\SolidWorks\SOLIDWORKS 202
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('pdmlite-quiet-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 $programs = Join-Path $temp 'programs'
 $work = Join-Path $temp 'work'
-New-Item $programs, "$work\Hardware\Weldments" -ItemType Directory | Out-Null
+New-Item $programs, "$work\Hardware\Nuts & Washers" -ItemType Directory | Out-Null
 $references = 'sldworks', 'swconst' | ForEach-Object {
     Copy-Item (Join-Path $interop "SolidWorks.Interop.$_.dll") $programs
     '/reference:' + (Join-Path $programs "SolidWorks.Interop.$_.dll")
 }
-$sources = 'Helper.cs', 'CadFile.cs', 'VaultActions.cs', 'Relocator.cs', 'FileTree.cs', 'FileStatus.cs', 'Icons.cs', 'Theme.cs', 'Ui.cs', 'Windows.cs', 'Menu.cs' | ForEach-Object { Join-Path "$root\addin" $_ }
+$sources = 'Helper.cs', 'CadFile.cs', 'VaultActions.cs', 'Relocator.cs', 'Library.cs', 'FileTree.cs', 'FileStatus.cs', 'Icons.cs', 'Theme.cs', 'Ui.cs', 'Windows.cs', 'Menu.cs' | ForEach-Object { Join-Path "$root\addin" $_ }
 & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 "/out:$programs\PdmLite.Menu.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll $references $sources
 if ($LASTEXITCODE -ne 0) { throw 'The program did not build.' }
 Copy-Item "$build\pdm-helper.exe" $programs
@@ -49,13 +49,13 @@ try {
     @{ server = $address; username = 'tester'; password = $password; folder = $work; computer = 'TEST-PC' } |
         ConvertTo-Json -Compress | & "$build\pdm-helper.exe" setup | Out-Null
 
-    $file = "$work\Hardware\Weldments\SHS 50.sldlfp"
+    $file = "$work\Hardware\Nuts & Washers\SHS 50.sldlfp"
     Set-Content $file 'one'
     $comment = 'From a program: ' + [char]0xD8 + '10'
     $answer = Quiet "--quiet check-in `"$file`"" (@{ comment = $comment } | ConvertTo-Json -Compress)
     Check 'a new file is added' ($null -ne $answer.ok) $answer.error
     $about = (& "$build\pdm-helper.exe" status $file | ConvertFrom-Json).ok
-    Check 'in the folder it lies in' ($about.file.folder -eq 'Hardware/Weldments') $about.file.folder
+    Check 'in the folder it lies in' ($about.file.folder -eq 'Hardware/Nuts & Washers') $about.file.folder
     Check 'and is read-only' (Get-Item $file).IsReadOnly ''
     $versions = @((& "$build\pdm-helper.exe" details 'SHS 50.sldlfp' | ConvertFrom-Json).ok.versions)
     Check 'with its comment' ($versions[0].comment -like 'From a program*') $versions[0].comment

@@ -69,7 +69,7 @@ namespace PdmLite
     class Relocator
     {
         internal class Window { public string Path; public bool WasActive; }
-        class Step { public string From, To; }
+        internal class Step { public string From, To; }
 
         readonly ISldWorks _sw;
         readonly Helper _helper;
@@ -137,7 +137,7 @@ namespace PdmLite
         }
 
         /// <summary>Changes the paths stored in a closed file, and reads them back to be sure.</summary>
-        void Repoint(string file, List<Step> steps)
+        internal void Repoint(string file, List<Step> steps)
         {
             string name = Path.GetFileName(file);
             RequireOutside(file, steps);
@@ -188,7 +188,10 @@ namespace PdmLite
         /// <summary>
         /// Closes the affected files and everything open that uses them, because SOLIDWORKS holds on to files by their path.
         /// </summary>
-        internal void Close(HashSet<string> affected, List<Window> closed)
+        internal void Close(HashSet<string> affected, List<Window> closed) { Close(affected, closed, new List<string>()); }
+
+        /// <param name="copied">Files whose changes are taken care of, so that they can be closed without asking.</param>
+        internal void Close(HashSet<string> affected, List<Window> closed, List<string> copied)
         {
             // Every open file that is affected or uses something that is, with the number of files it uses. The affected files
             // themselves may be missing from SOLIDWORKS' list, if an assembly loaded them as lightweight.
@@ -201,7 +204,7 @@ namespace PdmLite
             }
             List<IModelDoc2> involved = uses.Keys.ToList();
 
-            List<IModelDoc2> changed = involved.Where(doc => doc.GetSaveFlag()).ToList();
+            List<IModelDoc2> changed = involved.Where(doc => doc.GetSaveFlag() && !copied.Contains(doc.GetPathName(), StringComparer.OrdinalIgnoreCase)).ToList();
             List<string> unsaved = Names(changed.Where(doc => !doc.IsOpenedReadOnly()));
             if (unsaved.Count > 0) throw new VaultException("Save or close these first: " + string.Join(", ", unsaved) + ".");
             List<string> lost = Names(changed);
@@ -234,7 +237,7 @@ namespace PdmLite
         /// <summary>Opens again what was closed, where it was.</summary>
         internal void Reopen(List<Window> closed, List<string> notes) { Reopen(closed, new List<Step>(), notes); }
 
-        void Reopen(List<Window> closed, List<Step> steps, List<string> notes)
+        internal void Reopen(List<Window> closed, List<Step> steps, List<string> notes)
         {
             // The one that was in front goes last, so that it ends up there again.
             foreach (Window window in closed.OrderBy(w => w.WasActive))

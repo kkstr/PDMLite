@@ -26,7 +26,7 @@ namespace PdmLite
         readonly ToolStrip _buttons = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Top, Padding = new Padding(4, 3, 4, 3) };
         readonly ToolStripDropDownButton _state = new ToolStripDropDownButton("State") { ToolTipText = "Change state" };
         readonly ListView _files, _card, _history, _uses, _exports;
-        readonly Label _message = new Label { Dock = DockStyle.Bottom, AutoEllipsis = true, Padding = new Padding(6, 5, 6, 5) };
+        readonly Label _message = new Label { Dock = DockStyle.Bottom, AutoEllipsis = true, UseMnemonic = false, Padding = new Padding(6, 5, 6, 5) };
         readonly Dictionary<string, FileStatus> _statuses = new Dictionary<string, FileStatus>(StringComparer.OrdinalIgnoreCase);
         /// <summary>Branches the user closed, by the path from the top, so they stay closed after a refresh.</summary>
         readonly HashSet<string> _closed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

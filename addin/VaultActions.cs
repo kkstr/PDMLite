@@ -17,6 +17,8 @@ namespace PdmLite
         /// <summary>The version that checking in may replace, or 0 if it can't. The reason is then in Bound.</summary>
         public int Replaces;
         public string Bound = "";
+        /// <summary>Set for a file outside the vault folder that a listed file uses. The vault's copy is used from then on.</summary>
+        public Outsider Outside;
         public string Path { get { return Status.Path; } }
     }
 
@@ -33,6 +35,8 @@ namespace PdmLite
     public class FileQuestion
     {
         public string Title, Button, Hint;
+        /// <summary>At check-in, what is to be taken into the vault folder.</summary>
+        public Library Library;
         /// <summary>In the order of the assembly's tree.</summary>
         public List<FileChoice> Files;
         public bool AsksComment, AsksKeep, CommentRequired;
@@ -180,6 +184,17 @@ namespace PdmLite
             if ((action != "check-out" || question.Files.Count > 1) && !_user.Ask(question)) return;
             List<string> ticked = question.Files.Where(f => f.Ticked).Select(f => f.Path).ToList();
             if (ticked.Count == 0) return;
+            List<Outsider> outside = new List<Outsider>();
+            if (question.Library != null)
+            {
+                ticked = question.Files.Where(f => f.Ticked && f.Outside == null).Select(f => f.Path).ToList();
+                outside = question.Library.Needed(ticked);
+                Outsider left = outside.Find(o => question.Files.Exists(f => f.Outside == o && !f.Ticked));
+                if (left != null)
+                    throw new VaultException(left.Name + " is not in the vault folder, and " + Path.GetFileName(left.Users[0]) + " uses it. Tick it too, so that " +
+                        "the vault's copy is used. Nothing was changed.");
+                if (ticked.Count == 0) throw new VaultException("Parts from outside the vault folder are only taken in with a file that uses them. Tick that one too.");
+            }
             // Asked before the first check-out, so that "no" leaves everything as it was.
             if (action == "check-out" && !MayReload(ticked.Where(path => Loaded(path) != null &&
                 _helper.Overview(new[] { path })[0].Old).ToList())) return;
@@ -188,14 +203,20 @@ namespace PdmLite
 
             Action goBack = Front();
             List<string> done = new List<string>(), notes = new List<string>();
-            try
+            Action<Action<string>> work = delegate(Action<string> before)
             {
                 foreach (string path in ordered)
                 {
+                    if (before != null) before(path);
                     string note = One(action, path, question);
                     if (note != null) notes.Add(note);
                     done.Add(Path.GetFileName(path));
                 }
+            };
+            try
+            {
+                if (outside.Count == 0) work(null);
+                else question.Library.Run(outside, ordered, question.Comment, work, notes);
             }
             catch (VaultException ex)
             {
@@ -395,7 +416,15 @@ namespace PdmLite
 
             List<FileChoice> files = new List<FileChoice>();
             HashSet<string> listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string path in chosen) Offer(action, _tree.Read(path), 0, asked, statuses, listed, files);
+            Library library = null;
+            if (action == "check-in" && _sw != null)
+            {
+                library = new Library(this, _sw, _helper, _user, OpenDocument);
+                library.Plan(chosen.Select(path => _tree.Read(path)).ToList(), statuses);
+                // Said before anything is asked, as far as the user hasn't got a choice in it.
+                library.Problems(chosen);
+            }
+            foreach (string path in chosen) Offer(action, _tree.Read(path), 0, asked, statuses, listed, files, library);
             Step first = statuses.ContainsKey(chosen[0]) ? statuses[chosen[0]].Step(action) : null;
             if (first != null)
             {
@@ -404,7 +433,7 @@ namespace PdmLite
                         throw new VaultException("These files are in different states, so choose " + first.Name + " for one state at a time.");
                 files.RemoveAll(file => file.Status.Step(action).Id != first.Id);
             }
-            FileQuestion question = new FileQuestion { Title = Sentence(action), Button = Sentence(action), Files = files, Hint = "" };
+            FileQuestion question = new FileQuestion { Title = Sentence(action), Button = Sentence(action), Files = files, Hint = "", Library = library };
             switch (action)
             {
                 case "check-in":
@@ -419,6 +448,9 @@ namespace PdmLite
                     break;
             }
             if (files.Count == 1) question.Hint = action == "undo-check-out" ? question.Hint : "";
+            if (files.Exists(f => f.Outside != null))
+                question.Hint = (question.Hint + "\nParts from outside the vault folder get a copy in it, which is used from then on. The files outside stay as they are.").Trim();
+            if (library != null) question.Hint = (question.Hint + "\n" + library.Left()).Trim();
             if (action == "check-in") OfferReplacing(question);
             return question;
         }
@@ -426,7 +458,7 @@ namespace PdmLite
         /// <summary>Finds out which of the files may have their latest version replaced.</summary>
         void OfferReplacing(FileQuestion question)
         {
-            List<FileChoice> stored = question.Files.Where(f => f.Status.InVault).ToList();
+            List<FileChoice> stored = question.Files.Where(f => f.Status.InVault && f.Outside == null).ToList();
             if (stored.Count == 0) return;
             question.AsksReplace = true;
             try
@@ -447,17 +479,25 @@ namespace PdmLite
         }
 
         static void Offer(string action, FileNode node, int depth, HashSet<string> asked, Dictionary<string, FileStatus> statuses,
-            HashSet<string> listed, List<FileChoice> files)
+            HashSet<string> listed, List<FileChoice> files, Library library)
         {
             if (!listed.Add(node.Path)) return;
             FileStatus status = statuses[node.Path];
+            Outsider outside = library == null ? null : library.Find(node.Path);
+            if (outside != null)
+            {
+                bool taken = outside.How != Taking.Leave;
+                if (taken) files.Add(new FileChoice { Status = status, Depth = depth, Ticked = true, Outside = outside });
+                foreach (FileNode child in node.Children) Offer(action, child, taken ? depth + 1 : depth, asked, statuses, listed, files, library);
+                return;
+            }
             Step step = status.Step(action);
             bool needed = action == "release" || (action == "check-in" && (!status.InVault || status.Changed)) || (step != null && step.Approves);
             bool offered = status.Refusal(action) == null;
             if (offered)
                 files.Add(new FileChoice { Status = status, Depth = depth, Ticked = needed || asked.Contains(node.Path) });
             foreach (FileNode child in node.Children)
-                Offer(action, child, offered ? depth + 1 : depth, asked, statuses, listed, files);
+                Offer(action, child, offered ? depth + 1 : depth, asked, statuses, listed, files, library);
         }
 
         void CheckOut(string path)
@@ -468,6 +508,33 @@ namespace PdmLite
             if (doc != null && status.Old) Reload(new[] { path });
             _helper.Run("check-out", path);
             if (doc != null) new CadFile(_sw, Loaded(path)).SetReadOnly(false);
+        }
+
+        /// <summary>What copies of library parts are to say about where they came from, until they are checked in.</summary>
+        readonly Dictionary<string, string> _records = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>The files that were sent to the vault, whether or not that went well.</summary>
+        readonly HashSet<string> _sent = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Checks in a copy of a library part, which becomes a part like any other.</summary>
+        internal string CheckInCopy(string path, string record, string comment)
+        {
+            _records[path] = record;
+            try { return CheckIn(path, comment, false, 0); }
+            finally { _records.Remove(path); }
+        }
+
+        /// <summary>Whether a check-in from a moment ago that went wrong may have been stored all the same.</summary>
+        internal bool MayBeStored(string path, bool wasNew)
+        {
+            if (!_sent.Contains(path)) return false;
+            try
+            {
+                FileStatus now = _helper.Overview(new[] { path })[0];
+                // Kept checked out, it is stored if the vault has this very content.
+                return now.InVault && (wasNew || !now.HeldHere || !now.Changed);
+            }
+            // Without knowing, it is taken for stored: then nothing is undone that the vault may count on.
+            catch (VaultException) { return true; }
         }
 
         /// <param name="replaces">The version to replace, or 0 to add one.</param>
@@ -481,6 +548,8 @@ namespace PdmLite
             {
                 WithDocument(path, delegate(CadFile file)
                 {
+                    string record;
+                    if (_records.TryGetValue(path, out record)) file.MarkCopied(record);
                     // The vault's variables say what the data card holds. A server from before them has a fixed card.
                     List<Answer> variables = _helper.ServerList("/variables");
                     // Written before saving, so that a title block shows what the release will make true.
@@ -592,6 +661,7 @@ namespace PdmLite
         Answer SendContent(Dictionary<string, object> request, int replaces)
         {
             if (replaces > 0) request["version"] = replaces;
+            _sent.Add((string)request["file"]);
             return _helper.Send(request, replaces > 0 ? "overwrite" : "check-in");
         }
 
@@ -816,6 +886,9 @@ namespace PdmLite
             IModelDoc2 doc = Loaded(path);
             if (doc != null) return work(new CadFile(_sw, doc));
             doc = OpenDocument(path);
+            // SOLIDWORKS has a name open only once, and answers with that one. It could be a library's.
+            if (!string.Equals(doc.GetPathName(), path, StringComparison.OrdinalIgnoreCase))
+                throw new VaultException("SOLIDWORKS has another file called " + Path.GetFileName(path) + " open, at " + doc.GetPathName() + ". Close it first.");
             try { return work(new CadFile(_sw, doc)); }
             finally { _sw.CloseDoc(doc.GetTitle()); }
         }
