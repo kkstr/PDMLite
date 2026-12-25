@@ -155,7 +155,7 @@ configuration, and a reference can name the `configuration` it uses. `references
 {"checksum": "ab12...", "comment": "Thicker flange", "references": [{"name": "Bracket.SLDPRT", "version": 2, "quantity": 4}]}
 ```
 
-An upload or download in which nothing moves for a minute is given up. A slow one isn't.
+An upload in which nothing moves for a minute is given up, and so is a download after ten. A slow one isn't.
 
 If the reply to an upload is lost, sending it again is safe: it is refused, because the file is no longer checked out.
 

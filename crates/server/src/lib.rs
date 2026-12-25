@@ -188,6 +188,10 @@ pub fn routes() -> Vec<(&'static str, &'static str, Needs)> {
 /// PCs wait as long for the server.
 const SILENCE: Duration = Duration::from_secs(60);
 
+/// Sending gets this many times as long. The server only sees a download move when much of what the
+/// system holds for the connection has gone out, which on a slow line takes minutes.
+const SEND_SILENCE: u32 = 10;
+
 pub fn app(vault: PathBuf) -> Router {
     app_with(vault, SILENCE)
 }
@@ -847,7 +851,7 @@ fn send_stored(root: Root, checksum: Checksum, size: u64, Silence(silence): Sile
     tokio::task::spawn_blocking(move || {
         let mut response = ToResponse {
             sender,
-            silence,
+            silence: silence * SEND_SILENCE,
             held: Bytes::new(),
         };
         let last = match Vault::open(&root)

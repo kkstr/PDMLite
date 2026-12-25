@@ -118,7 +118,7 @@ fn a_slow_upload_that_keeps_moving_is_not() {
 }
 
 #[test]
-fn a_download_that_nobody_reads_is_given_up() {
+fn a_download_is_given_up_only_when_nobody_reads_it_for_long() {
     let s = start();
     // More than the system keeps for a connection by itself.
     let size = 100_000_000;
@@ -134,8 +134,13 @@ fn a_download_that_nobody_reads_is_given_up() {
     let get = "GET /api/v1/files/a/versions/1/content";
     let whole = rest(s.connect(&s.key, get, 0)).len() as u64;
     assert!(whole > size);
+    // On a slow line, the server sees nothing move until much of what the system holds for the
+    // connection has gone out, which can take longer than a silence while uploading may.
     let stream = s.connect(&s.key, get, 0);
-    sleep(SILENCE * 4);
+    sleep(SILENCE * 3);
+    assert_eq!(rest(stream).len() as u64, whole, "a slow one was cut off");
+    let stream = s.connect(&s.key, get, 0);
+    sleep(SILENCE * 15);
     let got = rest(stream).len() as u64;
     assert!(got < size, "{got} bytes came");
 }
