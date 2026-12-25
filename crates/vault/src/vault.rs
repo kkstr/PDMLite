@@ -313,9 +313,8 @@ impl Vault {
 
     /// The changes of state of a file, each with the version it was made on, oldest first.
     pub fn state_changes(&self, name: &str) -> Result<Vec<LogEntry>> {
-        let uid = self.file(name)?.uid;
-        let mut log = self.log(0)?;
-        log.retain(|entry| entry.file_uid == uid && entry.transition.is_some());
+        let mut log = self.db.read(|tx| tx.log(0, Some(find(tx, name)?.0)))?;
+        log.retain(|entry| entry.transition.is_some());
         Ok(log)
     }
 
@@ -711,7 +710,7 @@ impl Vault {
 
     /// The change log after entry `after`, oldest first. Pass 0 for all of it.
     pub fn log(&self, after: i64) -> Result<Vec<LogEntry>> {
-        self.db.read(|tx| tx.log(after))
+        self.db.read(|tx| tx.log(after, None))
     }
 
     /// Makes a key that lets one computer in over the network. This is the only time it is shown.

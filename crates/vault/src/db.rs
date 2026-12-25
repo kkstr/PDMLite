@@ -775,14 +775,15 @@ impl Tx<'_> {
     }
 
     /// The change log after entry `after`, oldest first.
-    pub fn log(&self, after: i64) -> Result<Vec<LogEntry>> {
+    /// What happened after an entry, to every file or only this one.
+    pub fn log(&self, after: i64, file: Option<i64>) -> Result<Vec<LogEntry>> {
         let mut query = self.0.prepare(
             "SELECT l.seq, l.at, l.user, l.computer, l.action, f.uid, f.name, v.number, l.was,
                  l.transition, l.from_state, l.to_state, l.comment
              FROM log l JOIN files f ON f.id = l.file_id LEFT JOIN versions v ON v.id = l.version_id
-             WHERE l.seq > ?1 ORDER BY l.seq",
+             WHERE l.seq > ?1 AND (?2 IS NULL OR l.file_id = ?2) ORDER BY l.seq",
         )?;
-        let rows = query.query_map([after], |row| {
+        let rows = query.query_map(params![after, file], |row| {
             Ok(LogEntry {
                 seq: row.get(0)?,
                 at: row.get(1)?,
@@ -801,7 +802,7 @@ impl Tx<'_> {
             })
         })?;
         let mut entries = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        self.fill_log_values(after, &mut entries)?;
+        self.fill_log_values(after, file, &mut entries)?;
         Ok(entries)
     }
 
