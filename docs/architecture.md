@@ -83,15 +83,16 @@ flowchart LR
 
 ## How the vault connects to the rest of the home setup
 
-The Dell also runs k's automation and AI agents, which k has decided, and the Windows PC sleeps until it is needed. The vault only meets the rest at
-the arrows into it. The read-only key is a proposal.
+The Dell also runs k's AI agents, which k has decided, and the Windows PC sleeps until it is needed. k's automation, n8n, has a container of its own
+on `pve` (k, 2026-12-26). The vault only meets the rest at the arrows into it. The read-only key is a proposal.
 
 ```mermaid
 flowchart LR
     subgraph BRAIN["vault, a virtual machine, always on"]
-        AUTO["Automation: n8n, Claude Code, job queue"] --> MCP["MCP servers in Docker"]
+        AUTO["Claude Code, job queue"] --> MCP["MCP servers in Docker"]
         MCP -->|"read-only key"| VAULT["PDM vault API"]
     end
+    N8N["n8n, in its own container on pve"] -.->|"planned: starts jobs"| AUTO
     subgraph SHOP["Main Windows PC, asleep until needed"]
         WORK["CAD worker, SOLIDWORKS MCP, Ollama"]
         CLIENT["PDM add-in and helper"]
@@ -109,8 +110,7 @@ flowchart LR
 - **Watching:** the Pi already checks from outside and emails k. Now that PDMLite is on the Dell, it can watch the vault too. Nothing depends
   on it.
 - **Memory:** 16 GB should be enough to start, though that is an estimate. Claude Code asks for
-  [4 GB or more](https://code.claude.com/docs/en/setup) and n8n for
-  [320 MB to 2 GB](https://docs.n8n.io/deploy/host-n8n/deploy-as-an-oem-integration/prerequisites). The Dell takes
+  [4 GB or more](https://code.claude.com/docs/en/setup). The Dell takes
   [up to 128 GB](https://www.laphard.pl/userdata/public/assets/QuickSpec/optiplex-5000-sff-technical-guidebook.pdf).
 - **Waking:** the Windows PC should sleep or hibernate, because Microsoft
   [doesn't support network wake from a full shutdown](https://learn.microsoft.com/en-US/troubleshoot/windows-client/deployment/wake-on-lan-feature).
