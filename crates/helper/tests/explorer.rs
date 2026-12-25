@@ -218,9 +218,10 @@ impl Setup {
             .unwrap();
     }
 
+    /// Far longer than it takes, for when the computer is busy with other things.
     #[track_caller]
     fn wait(&self, what: &str, done: impl Fn() -> bool) {
-        let end = Instant::now() + Duration::from_secs(15);
+        let end = Instant::now() + Duration::from_secs(60);
         while !done() {
             if Instant::now() > end {
                 let log = fs::read_to_string(self.dir.join("helper.log")).unwrap_or_default();
