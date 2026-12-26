@@ -264,10 +264,20 @@ namespace PdmLite
             return ok;
         }
 
-        /// <summary>Shows a window whose button runs a helper command, without the window standing still.</summary>
+        /// <summary>
+        /// Shows a window whose button runs a helper command, without the window standing still. It can't be closed until the
+        /// answer is there, because the command can't be called back and what came of it would never be seen.
+        /// </summary>
         bool Working(PdmForm form, Button ok, string command, Func<Dictionary<string, object>> request)
         {
             Control said = form.Controls.Find("said", true)[0];
+            Control cancel = (Control)form.CancelButton;
+            bool running = false;
+            form.FormClosing += delegate(object sender, FormClosingEventArgs e)
+            {
+                // Not when Windows or the program is closing.
+                if (running && (e.CloseReason == CloseReason.UserClosing || e.CloseReason == CloseReason.None)) e.Cancel = true;
+            };
             ok.Click += delegate
             {
                 Ui.Guard(delegate
@@ -275,7 +285,8 @@ namespace PdmLite
                     Dictionary<string, object> asked;
                     try { asked = request(); }
                     catch (VaultException ex) { Say(form, said, ex.Message); return; }
-                    ok.Enabled = false;
+                    running = true;
+                    ok.Enabled = cancel.Enabled = false;
                     Say(form, said, "");
                     IntPtr handle = form.Handle;
                     ThreadPool.QueueUserWorkItem(delegate
@@ -289,7 +300,8 @@ namespace PdmLite
                             {
                                 Ui.Guard(delegate
                                 {
-                                    ok.Enabled = true;
+                                    running = false;
+                                    ok.Enabled = cancel.Enabled = true;
                                     if (error == null) form.DialogResult = DialogResult.OK;
                                     else Say(form, said, char.ToUpper(error[0]) + error.Substring(1) + ".");
                                 });

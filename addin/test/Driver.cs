@@ -895,6 +895,11 @@ namespace PdmLite.Test
         static IModelDoc2 New(swUserPreferenceStringValue_e template, int paper)
         {
             string path = _sw.GetUserPreferenceStringValue((int)template);
+            // The settings can name a template that is gone, such as one of an earlier SOLIDWORKS. Then the standard one is used.
+            if (!File.Exists(path))
+                path = Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.CommonApplicationData), @"SOLIDWORKS\SOLIDWORKS 2026\templates",
+                    template == swUserPreferenceStringValue_e.swDefaultTemplatePart ? "Part.prtdot"
+                    : template == swUserPreferenceStringValue_e.swDefaultTemplateAssembly ? "Assembly.asmdot" : "Drawing.drwdot");
             IModelDoc2 doc = _sw.NewDocument(path, paper, 0, 0) as IModelDoc2;
             if (doc == null) throw new InvalidOperationException("No new file from the template " + path);
             return doc;

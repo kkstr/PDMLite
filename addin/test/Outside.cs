@@ -23,6 +23,7 @@ namespace PdmLite.Test
                 { "outside same name", SameNameOutside }, { "outside library grows", LibraryGrows }, { "outside closed levels", ClosedLevels },
                 { "outside in a pattern", OutsidePattern }, { "outside not checked out", UserNotCheckedOut }, { "outside in a drawing", OutsideDrawing },
                 { "outside a subassembly", OutsideSubassembly }, { "outside in a virtual assembly", OutsideInVirtual },
+                { "outside bought with a virtual one", BoughtWithVirtual },
                 { "outside cancelled or failed", OutsideFails }, { "outside not saved", OutsideUnsaved }, { "outside without a window", OutsideQuiet },
                 { "outside on another computer", OutsideElsewhere },
                 { "outside alone", LibraryAlone }, { "outside edited in the vault", EditedInVault }, { "outside beside unsaved work", BesideUnsaved },
@@ -494,6 +495,35 @@ namespace PdmLite.Test
                 Same(how + ", nothing has changed", before + mine, Print(library) + Print(At("VI top.SLDASM")));
             }
             Say("nor is anything in the vault", !Now(At("VI top.SLDASM")).InVault && !Now(library).InVault, "");
+        }
+
+        /// <summary>An assembly from outside that has a virtual one in it, with a size of the library that the vault's copy lacks.</summary>
+        static void BoughtWithVirtual()
+        {
+            string library = Standard("nuts", "BV M2.SLDPRT", "M2"), unit = Beyond("bought\\BV unit.SLDASM");
+            Person user = new Person();
+            AssemblyOf("BV first.SLDASM", library + "|M2");
+            Actions(user).Do("check-in", null);
+            _sw.CloseAllDocuments(true);
+            Grow(library, "M3");
+            SaveAs(AssemblyOf("BV made here.SLDASM", library + "|M3"), Beyond("bought\\BV inner.SLDASM"));
+            IModelDoc2 bought = AssemblyOf("BV also made here.SLDASM", Beyond("bought\\BV inner.SLDASM"));
+            Say("taken inside", Component(bought, "BV inner.SLDASM").MakeVirtual2(false), "");
+            SaveAs(bought, unit);
+            _sw.CloseAllDocuments(true);
+            string before = Print(library) + Print(unit), version = Now(Hardware(@"Nuts & Washers\BV M2.SLDPRT")).Version;
+            foreach (string how in new[] { "closed", "open" })
+            {
+                if (how == "open") Open(unit);
+                string top = "BV top " + how + ".SLDASM";
+                AssemblyOf(top, unit);
+                string mine = Print(At(top));
+                string refused = Try(user, "check-in", top);
+                Say(how + ", refused with the reason", refused.Contains("BV M2.SLDPRT") && refused.Contains("virtual"), refused);
+                Same(how + ", nothing has changed", before + mine, Print(library) + Print(unit) + Print(At(top)));
+                Same(how + ", nor in the vault", version + " False", Now(Hardware(@"Nuts & Washers\BV M2.SLDPRT")).Version + " " + Now(At(top)).InVault);
+                _sw.CloseAllDocuments(true);
+            }
         }
 
         /// <summary>A vault that refuses one command, or a check-in of one file.</summary>

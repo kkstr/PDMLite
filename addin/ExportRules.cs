@@ -31,12 +31,15 @@ namespace PdmLite
         /// back to the vault. An older server can't take it back and counts every take as an attempt, so then it is held,
         /// and in the end its lease is left to run out.
         /// </summary>
-        public static Next Taken(bool still, bool unsaved, bool namesFree, DateTime now, DateTime end, bool canGiveBack)
+        public static Next Taken(bool suits, bool still, bool unsaved, bool namesFree, DateTime now, DateTime end, bool canGiveBack)
         {
             if (now > end) return Next.LetGo;
-            if (MayTake(still, unsaved) && namesFree) return Next.Export;
-            return canGiveBack ? Next.GiveBack : Next.Hold;
+            if (suits && MayTake(still, unsaved) && namesFree) return Next.Export;
+            return NotNow(canGiveBack);
         }
+
+        /// <summary>What to do with a job that can't be done at this moment.</summary>
+        public static Next NotNow(bool canGiveBack) { return canGiveBack ? Next.GiveBack : Next.Hold; }
     }
 
     /// <summary>
@@ -51,10 +54,26 @@ namespace PdmLite
 
         public bool There { get { return File.Exists(_file); } }
 
-        public void Write(int job, int process)
+        /// <summary>
+        /// Makes the mark, unless there is one already: that belongs to another SOLIDWORKS, which is exporting or went down
+        /// while it did. It appears in one go, so that two can't both make it and none is ever seen half written.
+        /// </summary>
+        /// <returns>Whether it was made. If not, the one that is there stays as it is.</returns>
+        public bool Make(int job, int process)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_file));
-            File.WriteAllText(_file, job + " " + process);
+            string mine = _file + "." + process;
+            File.WriteAllText(mine, job + " " + process);
+            try
+            {
+                File.Move(mine, _file); // Fails if there is one.
+                return true;
+            }
+            catch (IOException)
+            {
+                File.Delete(mine);
+                return false;
+            }
         }
 
         public void Clear()

@@ -508,7 +508,8 @@ namespace PdmLite
 
         /// <summary>
         /// The configurations of one part that an open assembly or drawing uses, in any configuration of its own. Null if that
-        /// can't be told.
+        /// can't be told. What is inside a virtual assembly isn't looked at: one that uses a part from outside the vault folder
+        /// is refused before this matters (Library.Plan).
         /// </summary>
         public static HashSet<string> ConfigurationsUsed(IModelDoc2 doc, string part)
         {

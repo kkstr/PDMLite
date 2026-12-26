@@ -65,6 +65,7 @@ namespace PdmLite.Test
             OwnAccordRule();
             ExportRule();
             UnreadRule();
+            AccountRule(helper);
             StateImagesRule();
             foreach (bool dark in new[] { true, false })
             {
@@ -106,6 +107,44 @@ namespace PdmLite.Test
             Console.WriteLine("{0} state images: closing a window leaves other pictures alone ({1} lost)", killed == 0 ? "ok  " : "FAIL", killed);
         }
 
+        /// <summary>While a command runs, its window stays: it can't be called back, and its answer has to be seen.</summary>
+        static void AccountRule(Helper helper)
+        {
+            Action<string, bool> need = delegate(string what, bool good)
+            {
+                if (!good) _failures++;
+                Console.WriteLine("{0} account window: {1}", good ? "ok  " : "FAIL", what);
+            };
+            Ui.Forced = 1;
+            AccountWindows account = new AccountWindows(helper, delegate { return true; });
+            foreach (string password in new[] { "right", "wrong" })
+            {
+                account.ShowForm = delegate(PdmForm form)
+                {
+                    form.Prepare(1, Away);
+                    form.Show();
+                    form.Controls.OfType<TableLayoutPanel>().First().Controls.OfType<TextBox>().Last().Text = password;
+                    Button ok = (Button)form.AcceptButton, cancel = (Button)form.CancelButton;
+                    ok.PerformClick();
+                    // Nothing has been pumped yet, so the answer can't have come in.
+                    cancel.PerformClick();
+                    form.Close();
+                    need(password + ", stays while it runs", form.Visible && !ok.Enabled && !cancel.Enabled && form.DialogResult == DialogResult.None);
+                    for (int i = 0; i < 100 && !ok.Enabled; i++) Pump(100);
+                    if (password == "right") need("then it is done", form.DialogResult == DialogResult.OK);
+                    else
+                    {
+                        need("a refusal is shown", form.Visible && form.Controls.Find("said", true)[0].Text == "The password is wrong.");
+                        cancel.PerformClick();
+                        need("and Cancel works again", form.DialogResult == DialogResult.Cancel);
+                    }
+                    return form.DialogResult;
+                };
+                need(password + ", the caller is told", account.SignIn(new Session { User = "tester" }) == (password == "right"));
+            }
+            Ui.Forced = null;
+        }
+
         /// <summary>A file that nothing has read can be checked out and in, but not moved on.</summary>
         static void UnreadRule()
         {
@@ -142,23 +181,29 @@ namespace PdmLite.Test
             need("not in a hidden SOLIDWORKS, nor behind an open window",
                 ExportRules.Suits(true, false) && !ExportRules.Suits(false, false) && !ExportRules.Suits(true, true));
             DateTime now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc), end = now.AddMinutes(30);
-            need("done when all is still clear", ExportRules.Taken(true, false, true, now, end, false) == ExportRules.Next.Export);
+            need("done when all is still clear", ExportRules.Taken(true, true, false, true, now, end, false) == ExportRules.Next.Export);
             need("held while the user is back, has unsaved work or has the file open",
-                ExportRules.Taken(false, false, true, now, end, false) == ExportRules.Next.Hold &&
-                ExportRules.Taken(true, true, true, now, end, false) == ExportRules.Next.Hold &&
-                ExportRules.Taken(true, false, false, now, end, false) == ExportRules.Next.Hold);
-            need("let go of after the limit", ExportRules.Taken(true, false, true, end.AddSeconds(1), end, true) == ExportRules.Next.LetGo);
+                ExportRules.Taken(true, false, false, true, now, end, false) == ExportRules.Next.Hold &&
+                ExportRules.Taken(true, true, true, true, now, end, false) == ExportRules.Next.Hold &&
+                ExportRules.Taken(true, true, false, false, now, end, false) == ExportRules.Next.Hold);
+            need("let go of after the limit", ExportRules.Taken(true, true, false, true, end.AddSeconds(1), end, true) == ExportRules.Next.LetGo);
             need("given back while the user is at work, where the server can",
-                ExportRules.Taken(false, false, true, now, end, true) == ExportRules.Next.GiveBack &&
-                ExportRules.Taken(true, true, true, now, end, true) == ExportRules.Next.GiveBack &&
-                ExportRules.Taken(true, false, false, now, end, true) == ExportRules.Next.GiveBack &&
-                ExportRules.Taken(true, false, true, now, end, true) == ExportRules.Next.Export);
+                ExportRules.Taken(true, false, false, true, now, end, true) == ExportRules.Next.GiveBack &&
+                ExportRules.Taken(true, true, true, true, now, end, true) == ExportRules.Next.GiveBack &&
+                ExportRules.Taken(true, true, false, false, now, end, true) == ExportRules.Next.GiveBack &&
+                ExportRules.Taken(true, true, false, true, now, end, true) == ExportRules.Next.Export);
+
+            need("nor done behind a window that was opened since",
+                ExportRules.Taken(false, true, false, true, now, end, true) == ExportRules.Next.GiveBack &&
+                ExportRules.Taken(false, true, false, true, now, end, false) == ExportRules.Next.Hold);
 
             string file = Path.Combine(_out, "rule.exporting");
             ExportMark mark = new ExportMark(file);
             mark.Clear();
             need("no mark, no stopped job", !mark.There && mark.Left(process => false) == 0);
-            mark.Write(7, 1234);
+            need("the first one makes the mark", mark.Make(7, 1234));
+            need("another one can't, and leaves it alone", !new ExportMark(file).Make(8, 5678) && File.ReadAllText(file) == "7 1234" &&
+                Directory.GetFiles(_out, "rule.exporting*").Length == 1);
             need("a mark of a running SOLIDWORKS is left alone", new ExportMark(file).Left(process => process == 1234) == 0 && mark.There);
             need("a mark left by one that is gone names its job", new ExportMark(file).Left(process => false) == 7 && mark.There);
             mark.Clear();
