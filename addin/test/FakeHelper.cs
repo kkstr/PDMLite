@@ -83,6 +83,10 @@ static class FakeHelper
             case "api":
                 if (input.Contains("/folders")) answer = new[] { "Projects", "Projects/Bracket", "Projects/Workbench", "Projects/Empty", "Templates" };
                 break;
+            case "sign-in":
+                if (!input.Contains("wrong")) break;
+                Console.Write(json.Serialize(new { error = "the password is wrong" }));
+                return 0;
             case "sign-out":
                 answer = new { signed_out = false, held = new[] { "Bracket left.SLDPRT", "Workbench frame.SLDASM" } };
                 break;

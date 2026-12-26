@@ -153,16 +153,15 @@ namespace PdmLite
         void Try()
         {
             Held held = _held;
-            ExportRules.Next next = ExportRules.Taken(Idle(), Unsaved(), May(held.Job), DateTime.UtcNow, held.End, !held.Stays);
-            if (next == ExportRules.Next.Hold) return;
-            if (next == ExportRules.Next.GiveBack) { GiveBack(held); return; }
-            if (next == ExportRules.Next.LetGo)
-            {
-                Drop(held);
-                return;
-            }
-            _working = true;
-            Do(held);
+            ExportRules.Next next = ExportRules.Taken(Suits(), Idle(), Unsaved(), May(held.Job), DateTime.UtcNow, held.End, !held.Stays);
+            if (next == ExportRules.Next.LetGo) Drop(held);
+            else if (next == ExportRules.Next.Export) Do(held);
+            else NotNow(held);
+        }
+
+        void NotNow(Held held)
+        {
+            if (ExportRules.NotNow(!held.Stays) == ExportRules.Next.GiveBack) GiveBack(held);
         }
 
         /// <summary>Puts the job back for later. Without an answer it stays held, and this is tried again.</summary>
@@ -191,9 +190,16 @@ namespace PdmLite
             int id = held.Id;
             string made = null, why = null;
             bool skipped = false;
+            _working = true;
             try
             {
-                _mark.Write(id, Process.GetCurrentProcess().Id);
+                if (!_mark.Make(id, Process.GetCurrentProcess().Id))
+                {
+                    // Another SOLIDWORKS began an export since this job was taken.
+                    _working = false;
+                    NotNow(held);
+                    return;
+                }
                 try { made = new Exporter(_sw).Make(held.Taken); }
                 finally { _mark.Clear(); } // Not reached if SOLIDWORKS goes down, which is the point.
             }
